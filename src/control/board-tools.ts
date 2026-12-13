@@ -1,0 +1,217 @@
+// What a coding agent's integration does with pi-fab boards: find the running boards (through
+// their control sockets), start the daemon of the repo the agent runs in, and the texts and
+// actions of the board tools. Shared by the pi extension (extension/pi-fab.ts) and the opencode
+// plugin (opencode-plugin/).
+
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
+import { repoRoot } from "../exec/git.ts";
+import { BoardClient, type FoundBoard, findBoards } from "./client.ts";
+import { type BoardInfo, type RunSummary, type TicketSummary, boardLabels, matchesBoard } from "./protocol.ts";
+import { startDaemonProcess } from "./start.ts";
+
+/** Stage output per question in the overview; board_status with run shows all of it */
+const DETAILS_PREVIEW = 600;
+
+export const COLUMN_TITLES: Record<RunSummary["column"], string> = { working: "Working", pending: "Pending", verify: "Verify", merge: "Merge" };
+
+export function optionList(q: NonNullable<RunSummary["question"]>): string {
+  const opts = q.options.map((o) => (o.key ? `[${o.key}] ${o.text}` : o.text));
+  if (q.freeform) opts.push(q.options.length > 0 ? "or free text" : "free text");
+  return opts.join(", ");
+}
+
+export function formatRun(r: RunSummary, full: boolean): string[] {
+  const lines = [`  #${r.id} [${COLUMN_TITLES[r.column]}] ${r.title} — ${r.workflow}${r.node ? ` › ${r.node}` : ""} (${r.status})`];
+  if (r.error && r.status === "failed") lines.push(`     error: ${r.error}`);
+  if (r.prUrl) lines.push(`     PR: ${r.prUrl}`);
+  if (r.base) {
+    const conflicts = r.base.conflicts.length > 0 ? `, conflicts in ${r.base.conflicts.join(", ")}` : "";
+    lines.push(`     ⚠ ${r.base.branch} moved (+${r.base.behind})${conflicts}: update it on the board with u before merging`);
+  }
+  const q = r.question;
+  if (q) {
+    lines.push(`     ? ${q.title}${q.message ? ` — ${q.message}` : ""}`);
+    lines.push(`       answer with: ${optionList(q)}`);
+    if (q.details) {
+      const details = full || q.details.length <= DETAILS_PREVIEW ? q.details : `${q.details.slice(0, DETAILS_PREVIEW)} … (board_status with run=${r.id} shows all)`;
+      lines.push(`       context:\n${details.replace(/^/gm, "         ")}`);
+    }
+  }
+  return lines;
+}
+
+export function boardHead(info: BoardInfo, label: string, runs: RunSummary[]): string {
+  const where = info.demo ? "simulated runs" : info.repo;
+  const running = runs.filter((r) => r.status === "running").length;
+  const waiting = runs.filter((r) => r.status === "waiting").length;
+  return `pi-fab ${label} · ${where} · ${runs.length} run(s), ${running} running, ${waiting} waiting`;
+}
+
+export function ticketState(t: TicketSummary): string {
+  if (t.run) return `run #${t.run.id} ${t.run.status}`;
+  if (t.state === "blocked") return `blocked by ${t.blockedBy.join(", ")}`;
+  return t.status || "no status";
+}
+
+export function formatTicket(t: TicketSummary): string {
+  const notes = [t.criteria.total > 0 ? `criteria ${t.criteria.done}/${t.criteria.total}` : "", t.uncommitted ? "not committed" : "", ...t.warnings].filter(Boolean);
+  const startable = t.startBlocker ? "" : ", startable";
+  return `  ticket ${t.id} ${t.title} (${ticketState(t)}${startable})${notes.length ? ` — ${notes.join(", ")}` : ""}`;
+}
+
+export function formatBacklog(tickets: TicketSummary[]): string[] {
+  return tickets.length === 0 ? [] : ["  Backlog:", ...tickets.map((t) => `  ${formatTicket(t)}`)];
+}
+
+export function formatBoard(info: BoardInfo, label: string, runs: RunSummary[], onlyRun?: string, tickets: TicketSummary[] = []): string {
+  const shown = onlyRun ? runs.filter((r) => r.id === onlyRun) : runs;
+  const head = boardHead(info, label, runs);
+  const backlog = onlyRun ? [] : formatBacklog(tickets);
+  if (shown.length === 0) return [head, "  (no runs)", ...backlog].join("\n");
+  return [head, ...shown.flatMap((r) => formatRun(r, onlyRun !== undefined)), ...backlog].join("\n");
+}
+
+/** For people (/board): one line per run, waiting runs first with their question */
+export function formatBoardCompact(info: BoardInfo, label: string, runs: RunSummary[], tickets: TicketSummary[] = []): string {
+  const head = boardHead(info, label, runs);
+  const backlog = tickets.map((t) => `  ${t.startBlocker ? " " : "●"} ${t.id} ${t.title}  (${ticketState(t)})`);
+  if (runs.length === 0) return [head, "  (no runs)", ...backlog].join("\n");
+  const waiting = runs.filter((r) => r.question);
+  const others = runs.filter((r) => !r.question);
+  const lines = [
+    ...waiting.map((r) => `  ? #${r.id} ${r.title}: ${r.question!.title}  ${optionList(r.question!)}`),
+    ...others.map((r) => {
+      const state = r.status === "running" && r.node ? `running: ${r.node}` : r.status;
+      return `    #${r.id} ${r.title}  (${COLUMN_TITLES[r.column]}, ${state})`;
+    }),
+  ];
+  return [head, ...lines, ...backlog].join("\n");
+}
+
+export async function withClient<T>(board: FoundBoard, fn: (c: BoardClient) => Promise<T>): Promise<T> {
+  const client = await BoardClient.connect(board.path);
+  try {
+    return await fn(client);
+  } finally {
+    client.close();
+  }
+}
+
+/** The board's backlog; [] from a board that predates it (unknown method) */
+export async function backlogOf(client: BoardClient): Promise<TicketSummary[]> {
+  try {
+    return await client.backlog();
+  } catch {
+    return [];
+  }
+}
+
+export const NO_BOARD = "No pi-fab is running. Start one in another terminal: pi-fab <repo> (or pi-fab --demo).";
+
+/** Where pi runs, to start the daemon of its repo when needed; with notify, the user hears of it */
+export interface Here {
+  cwd: string;
+  notify?: (message: string) => void;
+}
+
+/**
+ * The repo pi runs in, when it is set up for pi-fab (has .board/), no board serves it and the
+ * query (if any) names it: start its daemon. Returns the repo when it started one.
+ */
+export async function startDaemonHere(here: Here | undefined, found: readonly FoundBoard[], query?: string): Promise<string | undefined> {
+  if (!here || process.env.PI_FAB_AUTOSTART === "0") return undefined;
+  let repo: string;
+  try {
+    repo = await repoRoot(here.cwd);
+  } catch {
+    return undefined;
+  }
+  if (!existsSync(join(repo, ".board")) || found.some((b) => b.info.repo === repo)) return undefined;
+  const name = basename(repo);
+  if (query && !matchesBoard({ repo, repoName: name } as BoardInfo, name, query)) return undefined;
+  await startDaemonProcess(repo);
+  here.notify?.(`pi-fab: started the daemon for ${repo}`);
+  return repo;
+}
+
+/**
+ * The running boards with their names, narrowed to the ones matching query (if given). With
+ * here, the daemon of pi's repo is started first if it is not running (see startDaemonHere).
+ */
+export async function boardsWithLabels(query?: string, here?: Here): Promise<{ boards: (FoundBoard & { label: string })[]; error?: string; started?: string }> {
+  let found = await findBoards();
+  const started = await startDaemonHere(here, found, query);
+  if (started) found = await findBoards();
+  const result = await labelled(found, query);
+  return started ? { ...result, started } : result;
+}
+
+export async function labelled(found: FoundBoard[], query?: string): Promise<{ boards: (FoundBoard & { label: string })[]; error?: string }> {
+  if (found.length === 0) return { boards: [], error: NO_BOARD };
+  const labels = boardLabels(found.map((b) => b.info));
+  const all = found.map((b) => ({ ...b, label: labels.get(b.info.repo) ?? b.info.repoName }));
+  if (!query) return { boards: all };
+  // an exact name wins: "demo" means the board named demo, not also "demo 2" (whose repo name is demo too)
+  const q = query.trim().replace(/\/+$/, "").toLowerCase();
+  const exact = all.filter((b) => b.label.toLowerCase() === q);
+  const boards = exact.length > 0 ? exact : all.filter((b) => matchesBoard(b.info, b.label, query));
+  if (boards.length > 0) return { boards };
+  return { boards, error: `No running pi-fab matches "${query}". Running: ${all.map((b) => b.label).join(", ")}` };
+}
+
+
+export const startedNote = (repo: string | undefined) => (repo ? ` (started the pi-fab daemon for ${repo} first)` : "");
+
+export async function overview(boardQuery?: string, run?: string, compact = false, here?: Here): Promise<string> {
+  const { boards, error, started } = await boardsWithLabels(boardQuery, here);
+  const note = started ? `Started the pi-fab daemon for ${started}; it stops after 10 minutes without a run and without an open board.\n\n` : "";
+  if (error) return note + error;
+  const parts = await Promise.all(
+    boards.map(async (b) => {
+      try {
+        const [runs, tickets] = await withClient(b, async (c) => [await c.list(), await backlogOf(c)] as const);
+        if (run && !runs.some((r) => r.id === run)) return undefined;
+        return compact ? formatBoardCompact(b.info, b.label, runs, tickets) : formatBoard(b.info, b.label, runs, run, tickets);
+      } catch (err) {
+        return `pi-fab ${b.label}: ${(err as Error).message}`;
+      }
+    }),
+  );
+  const text = parts.filter((p) => p !== undefined).join("\n\n");
+  return note + (text || `No run #${run} on the running boards.`);
+}
+
+/** The board that has the ticket, and the ticket; refuses when several boards have it */
+export async function findTicketBoard(
+  query: string,
+  boardQuery?: string,
+  here?: Here,
+): Promise<{ board: FoundBoard & { label: string }; ticket: TicketSummary; started?: string }> {
+  const { boards, error, started } = await boardsWithLabels(boardQuery, here);
+  if (error) throw new Error(error);
+  const hits = (
+    await Promise.all(
+      boards.map(async (b) => {
+        try {
+          const [ticket] = await withClient(b, (c) => c.backlog(query));
+          return ticket ? { board: b, ticket } : undefined;
+        } catch {
+          return undefined;
+        }
+      }),
+    )
+  ).filter((h) => h !== undefined);
+  if (hits.length === 0) throw new Error(`No ticket ${query} on ${boardQuery ? `board "${boardQuery}"` : "the running boards"}`);
+  if (hits.length > 1) {
+    throw new Error(`Ticket ${query} exists on several boards: ${hits.map((h) => `${h.board.label} (${h.ticket.id} ${h.ticket.title})`).join(", ")}. Ask the user which one and pass it as board.`);
+  }
+  return started ? { ...hits[0]!, started } : hits[0]!;
+}
+
+export async function ticketText(query: string, boardQuery?: string, here?: Here): Promise<string> {
+  const { board, ticket } = await findTicketBoard(query, boardQuery, here);
+  const head = [`pi-fab ${board.label} · ${formatTicket(ticket).trim()}`, `  file: ${ticket.path}`];
+  if (ticket.startBlocker) head.push(`  cannot start: ${ticket.startBlocker}`);
+  return `${head.join("\n")}\n\n${ticket.text ?? ""}`;
+}

@@ -27,6 +27,7 @@ node scripts/e2e.ts         # quick workflow with real pi in a throwaway repo
 | `src/dot/parse.ts` | DOT parser for the supported subset |
 | `src/workflow/` | loading (incl. `@file` and sub-workflows), model, validation, conditions, edge selection, stylesheet, templates, human gates, routing JSON, pi resources |
 | `src/engine/runner.ts` | execution of a run |
+| `opencode-plugin/` | opencode plugin (server part): board tools for opencode sessions, sharing `src/control/board-tools.ts` with the pi extension |
 | `src/exec/` | pi backend and its RPC client, shell, git (worktrees, merge with conflict and collision checks) |
 | `src/board/` | RunManager (worktrees, state, logs, base check, model check), column mapping, lock, templates for `check.sh`, backlog (tickets, creating them) |
 | `src/tui/` | board, detail, watch, diff, ticket view, dialogs, Markdown, scroll keys |
