@@ -1,12 +1,10 @@
-// Real executors: pi over RPC, shell commands in the worktree, checkpoints via git.
+// Real executors: the agent backends (pi, see pi-backend.ts), shell commands in the worktree, checkpoints via git.
 
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import type { CommandOptions, CommandResult, Executors } from "../engine/types.ts";
+import { type AgentBackend, type CommandOptions, type CommandResult, type Executors, ModelError } from "../engine/types.ts";
 import { commitAll, headCommit, tagHead } from "./git.ts";
-import { PiSession } from "./pi-rpc.ts";
 import { KILL_GRACE_MS, signalProcessGroup } from "./process-group.ts";
+import { FAB_MARKER } from "../env.ts";
 
 export { KILL_GRACE_MS };
 
@@ -20,8 +18,8 @@ export function runShell(options: CommandOptions): Promise<CommandResult> {
     // running, and they keep stdout/stderr open, so "close" would wait for them.
     const child = spawn(cmd, args, {
       cwd: options.cwd,
-      // PI_FAB last: the marker cannot be overridden (same order as for pi in pi-rpc.ts)
-      env: { ...process.env, ...options.env, PI_FAB: "1" },
+      // the marker last: it cannot be overridden (same order as for pi in pi-rpc.ts)
+      env: { ...process.env, ...options.env, ...FAB_MARKER },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
@@ -64,18 +62,25 @@ export function runShell(options: CommandOptions): Promise<CommandResult> {
 }
 
 export interface LocalExecutorOptions {
-  /** Directory for this run's pi sessions */
-  sessionDir: string;
-  piCommand?: string;
+  /** Run the agent and prompt nodes; the first is the default (a node picks another with agent=) */
+  backends: readonly AgentBackend[];
+}
+
+/** The backend an agent attribute names; undefined names the first (the default) */
+export function pickBackend(backends: readonly AgentBackend[], agent: string | undefined): AgentBackend {
+  const backend = agent === undefined ? backends[0] : backends.find((b) => b.id === agent);
+  if (!backend) {
+    const known = backends.map((b) => b.id).join(", ") || "none";
+    throw new ModelError(agent === undefined ? "No agent backend configured" : `Unknown agent "${agent}" (available: ${known})`);
+  }
+  return backend;
 }
 
 export function createLocalExecutors(options: LocalExecutorOptions): Executors {
+  const { backends } = options;
   return {
-    async openSession(sessionOptions) {
-      const dir = join(options.sessionDir, sessionOptions.runId);
-      mkdirSync(dir, { recursive: true });
-      return PiSession.open(sessionOptions, dir, options.piCommand);
-    },
+    ...(backends[0] ? { defaultAgent: backends[0].id } : {}),
+    openSession: (sessionOptions) => pickBackend(backends, sessionOptions.agent).openSession(sessionOptions),
     runCommand: runShell,
     checkpoint: (cwd, message) => commitAll(cwd, message),
     tag: (cwd, name, message) => tagHead(cwd, name, message),

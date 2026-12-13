@@ -8,17 +8,17 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { WorkflowRunner } from "../engine/runner.ts";
 import { DELIVERY_NODE_KEY, UPDATE_NODE_KEY, createRunState, deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
-import type { Executors, LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
+import type { AgentBackend, Executors, LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import type { Board } from "./board.ts";
 import { type LockInfo, acquireLock } from "./lock.ts";
-import { createLocalExecutors } from "../exec/local.ts";
+import { createLocalExecutors, pickBackend } from "../exec/local.ts";
+import { createBuiltinBackends } from "../exec/agents.ts";
 import { DELIVERY_UNAVAILABLE, type LoadResult, UPDATE_UNAVAILABLE, deliveryUnavailableReason, isFile, loadRunWorkflow, loadWorkflowFile, workflowFile } from "../workflow/load.ts";
-import { hasErrors } from "../workflow/validate.ts";
+import { hasErrors, validateAgents } from "../workflow/validate.ts";
 import { placeholders } from "../workflow/template.ts";
 import { type Workflow, bool, parseDuration, str } from "../workflow/model.ts";
 import { type ModelRef, describeModel, modelKey, workflowModels } from "../workflow/models.ts";
-import { checkModel } from "../exec/pi-rpc.ts";
 
 export const BOARD_DIR = ".board";
 const MAX_LOG = 3000;
@@ -27,7 +27,7 @@ const PERSIST_DELAY = 250;
 export interface WorkflowInfo {
   path: string;
   name: string;
-  /** Example bundled with pi-fab instead of from the repo */
+  /** Example bundled with agent-fab instead of from the repo */
   bundled: boolean;
   load: LoadResult;
   /** Names of the inputs.X placeholders in the graph */
@@ -44,10 +44,15 @@ export interface ManagedRun {
 
 export interface ManagerOptions {
   repo: string;
-  /** Custom executors (demo, tests); otherwise pi + shell + git */
+  /** Custom executors (demo, tests); otherwise the agent backend + shell + git */
   executors?: (run: RunState) => Executors;
+  /** Agent backends of the real executors, the first is the default; default: pi and opencode */
+  backends?: readonly AgentBackend[];
+  /** Default agent among the built-in backends (pi, opencode); default pi */
+  defaultAgent?: string;
   /** Without git: no worktree, no merge (demo) */
   noGit?: boolean;
+  /** pi command of the built-in pi backend */
   piCommand?: string;
   /**
    * Directory for the worktrees of new runs (absolute, or relative to the repo). Default: next
@@ -55,8 +60,8 @@ export interface ManagerOptions {
    */
   worktreeDir?: string;
   /**
-   * Checks one model before a run starts (throws with the provider's error). Default: a tiny
-   * prompt through pi, but only with the real executors; custom executors (demo, tests) skip it
+   * Checks one model before a run starts (throws with the provider's error). Default: the check of
+   * the model's agent backend (pi: a tiny prompt), but only with the real executors; custom executors (demo, tests) skip it
    * unless they pass their own check.
    */
   checkModel?: (ref: ModelRef, cwd: string) => Promise<void>;
@@ -89,7 +94,7 @@ function markInterrupted(state: RunState): void {
     delete state.activeSince;
   }
   state.status = "interrupted";
-  state.error = "pi-fab was quit while the run was active";
+  state.error = "agent-fab was quit while the run was active";
   state.finishedAt = end;
   delete state.pending;
   const last = state.history.at(-1);
@@ -198,11 +203,40 @@ export class RunManager implements Board {
   private notifyScheduled = false;
   private shuttingDown = false;
   private releaseLock: (() => void) | undefined;
+  private agentBackends: readonly AgentBackend[] | undefined;
 
   constructor(options: ManagerOptions) {
     this.options = options;
     this.repo = options.repo;
     this.repoName = basename(options.repo);
+  }
+
+  /** Agent backends of the real executors: options.backends, otherwise pi and opencode; the first is the default */
+  get backends(): readonly AgentBackend[] {
+    this.agentBackends ??= this.options.backends?.length
+      ? this.options.backends
+      : createBuiltinBackends({
+          sessionDir: join(this.boardDir, "sessions"),
+          ...(this.options.piCommand ? { piCommand: this.options.piCommand } : {}),
+          ...(this.options.defaultAgent ? { defaultAgent: this.options.defaultAgent } : {}),
+        });
+    return this.agentBackends;
+  }
+
+  /** Agent of nodes without an agent attribute */
+  get defaultAgent(): string | undefined {
+    return this.backends[0]?.id;
+  }
+
+  /** Errors for agents the board does not have; with custom executors (demo, tests) nothing is known */
+  private checkAgents(load: LoadResult): LoadResult {
+    if (load.workflow && !this.options.executors) load.diagnostics.push(...validateAgents(load.workflow, this.backends));
+    return load;
+  }
+
+  /** A run's workflow with its attached delivery and update, checked against the board's agents */
+  private loadRun(path: string): LoadResult {
+    return this.checkAgents(loadRunWorkflow(path, this.deliveryPath(), this.updatePath()));
   }
 
   /** Absolute directory for new worktrees, undefined = next to the repo */
@@ -359,7 +393,7 @@ export class RunManager implements Board {
   // ---------------------------------------------------------------- Workflows
 
   listWorkflows(): WorkflowInfo[] {
-    return listWorkflowsOf(this.boardDir);
+    return listWorkflowsOf(this.boardDir).map((info) => ({ ...info, load: this.checkAgents(info.load) }));
   }
 
   // ---------------------------------------------------------------- Creating and controlling runs
@@ -382,7 +416,7 @@ export class RunManager implements Board {
   }
 
   private async createRunUnchecked(workflowPath: string, title: string, inputs: Record<string, string>): Promise<RunState> {
-    const load = loadRunWorkflow(workflowPath, this.deliveryPath(), this.updatePath());
+    const load = this.loadRun(workflowPath);
     if (!load.workflow || load.diagnostics.some((d) => d.level === "error")) {
       throw new Error(`Invalid workflow: ${load.diagnostics.filter((d) => d.level === "error").map((d) => d.message).join("; ")}`);
     }
@@ -449,20 +483,24 @@ export class RunManager implements Board {
   checkAllModels(): Promise<ModelCheckState> {
     if (this.modelCheck) return this.modelCheck;
     const check = this.options.checkModel
-      ?? (this.options.executors ? undefined : (ref: ModelRef, cwd: string) => checkModel({ cwd, ...ref, ...(this.options.piCommand ? { command: this.options.piCommand } : {}) }));
+      ?? (this.options.executors ? undefined : async (ref: ModelRef, cwd: string) => pickBackend(this.backends, ref.agent).checkModel?.(ref, cwd));
     const run = async (): Promise<ModelCheckState> => {
       const refs = new Map<string, ModelRef>();
       for (const info of this.listWorkflows()) {
         if (!info.load.workflow || hasErrors(info.load.diagnostics)) continue;
-        for (const ref of workflowModels(info.load.workflow, { inputs: {}, vars: {} })) refs.set(modelKey(ref), ref);
+        for (const found of workflowModels(info.load.workflow, { inputs: {}, vars: {} })) {
+          // agent=pi and no agent are the same backend: check the model once
+          const ref = { ...found, ...(this.defaultAgent && !found.agent ? { agent: this.defaultAgent } : {}) };
+          refs.set(modelKey(ref), ref);
+        }
       }
       const list = [...refs.values()];
-      if (!check || list.length === 0) return { state: "ok", models: list.map(describeModel), at: Date.now() };
+      if (!check || list.length === 0) return { state: "ok", models: list.map((ref) => describeModel(ref, this.defaultAgent)), at: Date.now() };
       this.modelState = { state: "checking" };
       this.notify();
       const results = await Promise.allSettled(list.map((ref) => check(ref, this.repo)));
-      const failures = results.flatMap((r, i) => (r.status === "rejected" ? [{ model: describeModel(list[i]!), error: (r.reason as Error).message }] : []));
-      return failures.length > 0 ? { state: "failed", failures, at: Date.now() } : { state: "ok", models: list.map(describeModel), at: Date.now() };
+      const failures = results.flatMap((r, i) => (r.status === "rejected" ? [{ model: describeModel(list[i]!, this.defaultAgent), error: (r.reason as Error).message }] : []));
+      return failures.length > 0 ? { state: "failed", failures, at: Date.now() } : { state: "ok", models: list.map((ref) => describeModel(ref, this.defaultAgent)), at: Date.now() };
     };
     this.modelCheck = run().then(
       (result) => {
@@ -492,7 +530,7 @@ export class RunManager implements Board {
     if (!existsSync(s.workflowPath)) return `The workflow file ${s.workflowPath} no longer exists`;
     // interrupted in the delivery: it needs the delivery file to continue
     if (inDelivery(s)) {
-      const load = loadRunWorkflow(s.workflowPath, this.deliveryPath(), this.updatePath());
+      const load = this.loadRun(s.workflowPath);
       if (load.workflow?.delivery !== s.context[DELIVERY_NODE_KEY]) {
         const why = deliveryUnavailableReason(load) ?? `the delivery node is now ${load.workflow?.delivery}, not ${String(s.context[DELIVERY_NODE_KEY])}`;
         return `The run stopped in its delivery as PR/MR, which cannot continue: ${why}`;
@@ -500,7 +538,7 @@ export class RunManager implements Board {
     }
     // interrupted in the update: it needs the update file to continue
     if (inUpdate(s)) {
-      const load = loadRunWorkflow(s.workflowPath, this.deliveryPath(), this.updatePath());
+      const load = this.loadRun(s.workflowPath);
       if (load.workflow?.update !== s.context[UPDATE_NODE_KEY]) {
         return `The run stopped in its update with ${s.baseBranch}, which cannot continue: lib/update.dot is missing or changed; use u to start the update again`;
       }
@@ -516,7 +554,7 @@ export class RunManager implements Board {
     const blocker = this.resumeBlocker(id);
     if (blocker) throw new Error(blocker);
     const run = this.runs.get(id)!;
-    const load = loadRunWorkflow(run.state.workflowPath, this.deliveryPath(), this.updatePath());
+    const load = this.loadRun(run.state.workflowPath);
     if (!load.workflow || load.diagnostics.some((d) => d.level === "error")) {
       throw new Error(`Invalid workflow: ${load.diagnostics.filter((d) => d.level === "error").map((d) => d.message).join("; ")}`);
     }
@@ -565,7 +603,7 @@ export class RunManager implements Board {
     if (s.status !== "succeeded" && !retry) return { blocker: "Only successfully finished runs can be updated (or a failed update tried again)" };
     if (!existsSync(s.worktree)) return { blocker: `The worktree ${s.worktree} no longer exists` };
     if (!existsSync(s.workflowPath)) return { blocker: `The workflow file ${s.workflowPath} no longer exists` };
-    const load = loadRunWorkflow(s.workflowPath, this.deliveryPath(), this.updatePath());
+    const load = this.loadRun(s.workflowPath);
     if (!load.workflow || hasErrors(load.diagnostics)) {
       return { blocker: `Invalid workflow: ${load.diagnostics.filter((d) => d.level === "error").map((d) => d.message).join("; ")}` };
     }
@@ -647,7 +685,7 @@ export class RunManager implements Board {
       }
     }
     if (!existsSync(s.workflowPath)) return { blocker: `The workflow file ${s.workflowPath} no longer exists` };
-    const load = loadRunWorkflow(s.workflowPath, this.deliveryPath(), this.updatePath());
+    const load = this.loadRun(s.workflowPath);
     if (!load.workflow || hasErrors(load.diagnostics)) {
       return { blocker: `Invalid workflow: ${load.diagnostics.filter((d) => d.level === "error").map((d) => d.message).join("; ")}` };
     }
@@ -659,10 +697,7 @@ export class RunManager implements Board {
   /** Start the runner for a run and connect it to persistence, diff and log */
   private startRunner(managed: ManagedRun, workflow: Workflow, extra: { deliver?: boolean; update?: boolean } = {}): void {
     const state = managed.state;
-    const executors = this.options.executors?.(state) ?? createLocalExecutors({
-      sessionDir: join(this.boardDir, "sessions"),
-      ...(this.options.piCommand ? { piCommand: this.options.piCommand } : {}),
-    });
+    const executors = this.options.executors?.(state) ?? createLocalExecutors({ backends: this.backends });
     let lastHistoryLength = 0;
     const runner = new WorkflowRunner(workflow, state, executors, {
       onChange: (s) => {
@@ -827,9 +862,9 @@ export class RunManager implements Board {
         );
       }
       // without versions the whole branch is merged, so commit pending changes first
-      if (!s.versions?.length && existsSync(s.worktree)) await gitOps.commitAll(s.worktree, `pi-fab(${s.id}): final changes`);
+      if (!s.versions?.length && existsSync(s.worktree)) await gitOps.commitAll(s.worktree, `agent-fab(${s.id}): final changes`);
       const what = s.versions?.length ? `, ${target.label}` : "";
-      await gitOps.mergeRun(this.repo, target.ref, s.baseBranch, `pi-fab: ${s.title} (${s.workflowName}, run ${s.id}${what})`);
+      await gitOps.mergeRun(this.repo, target.ref, s.baseBranch, `agent-fab: ${s.title} (${s.workflowName}, run ${s.id}${what})`);
       await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true);
     }
     s.merged = true;

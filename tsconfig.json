@@ -12,5 +12,7 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "bin", "test", "extension"]
+  "include": ["src", "bin", "test", "extension", "opencode-plugin"],
+  // opencode compiles the TUI part (Solid JSX); it is checked against opencode's types separately
+  "exclude": ["opencode-plugin/tui.tsx"]
 }

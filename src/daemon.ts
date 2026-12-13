@@ -1,6 +1,6 @@
-// The daemon of a repo (pi-fab serve): owns its RunManager, the runners and their pi processes,
+// The daemon of a repo (agent-fab serve): owns its RunManager, the runners and their pi processes,
 // and serves them on the repo's control socket, to the TUI (RemoteBoard) and the pi extension.
-// Quitting a TUI only disconnects it; the runs keep going until the daemon stops (pi-fab stop,
+// Quitting a TUI only disconnects it; the runs keep going until the daemon stops (agent-fab stop,
 // Q on the board, SIGTERM, or idle: no active run and no TUI for idleMs).
 
 import { Backlog } from "./board/backlog.ts";
@@ -14,10 +14,12 @@ const IDLE_CHECK_MS = 30_000;
 export interface DaemonOptions {
   repo: string;
   piCommand?: string;
+  /** Default agent (--agent) */
+  agent?: string;
   worktreeDir?: string;
   /** Stop after this long without an active run and without a connected TUI; 0 = never */
   idleMs?: number;
-  /** Socket path (tests); default: the repo's socket in ~/.pi-fab/boards */
+  /** Socket path (tests); default: the repo's socket in ~/.agent-fab/boards */
   socket?: string;
   /** A RunManager to serve (tests); default: one for repo with the real executors */
   manager?: RunManager;
@@ -37,7 +39,7 @@ export interface Daemon {
 
 const isActive = (status: string) => status === "running" || status === "waiting";
 
-/** Start the daemon for a repo; throws LockError when another pi-fab holds the repo */
+/** Start the daemon for a repo; throws LockError when another agent-fab holds the repo */
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? ((m: string) => console.error(`${new Date().toISOString()} ${m}`));
   const manager =
@@ -45,6 +47,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     new RunManager({
       repo: options.repo,
       ...(options.piCommand ? { piCommand: options.piCommand } : {}),
+      ...(options.agent ? { defaultAgent: options.agent } : {}),
       ...(options.worktreeDir ? { worktreeDir: options.worktreeDir } : {}),
     });
   const tookOver = manager.lock();
@@ -72,7 +75,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     control = await startControlServer(manager, {
       backlog,
       ...(options.socket ? { path: options.socket } : {}),
-      daemon: { onShutdown: () => void stop("pi-fab stop") },
+      daemon: { onShutdown: () => void stop("agent-fab stop") },
     });
   } catch (err) {
     manager.unlock();

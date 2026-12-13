@@ -8,7 +8,7 @@ function readVersion(): string {
     if (!existsSync(url)) continue;
     try {
       const pkg = JSON.parse(readFileSync(url, "utf8")) as { name?: string; version?: string };
-      if (pkg.name === "pi-fab" && pkg.version) return pkg.version;
+      if ((pkg.name === "agent-fab" || pkg.name === "pi-fab") && pkg.version) return pkg.version;
     } catch {
       // try the next one
     }

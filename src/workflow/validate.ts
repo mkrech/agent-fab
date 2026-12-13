@@ -1,6 +1,6 @@
-// Validation following Fabro's rules plus pi-fab v1 limits.
+// Validation following Fabro's rules plus agent-fab v1 limits.
 
-import { type Workflow, SUPPORTED_TYPES, bool, int, isLlmNode, outgoing, parseDuration, str } from "./model.ts";
+import { type Workflow, type WorkflowNode, SUPPORTED_TYPES, agentOf, bool, graphAttrs, int, isLlmNode, outgoing, parseDuration, str } from "./model.ts";
 import { PHASES } from "../engine/types.ts";
 import { PI_RESOURCE_ATTRS } from "./pi-resources.ts";
 import { parseStylesheet } from "./stylesheet.ts";
@@ -75,7 +75,7 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
       continue;
     }
     if (!SUPPORTED_TYPES.has(node.type)) {
-      error(`Node type "${node.type}" (${node.id}) is not supported in pi-fab v1`, node.line);
+      error(`Node type "${node.type}" (${node.id}) is not supported in agent-fab v1`, node.line);
     }
     const hasPrompt = node.attrs.prompt !== undefined;
     const hasScript = node.attrs.script !== undefined;
@@ -87,7 +87,7 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
       if (quoted.length > 0) {
         warn(
           `"${node.id}": ${quoted.map((n) => `{{ ${n} }}`).join(", ")} stands inside quotes in the script. ` +
-            "pi-fab quotes placeholder values itself; inside '…' or \"…\" that no longer protects, so $(…) in the value would run. " +
+            "agent-fab quotes placeholder values itself; inside '…' or \"…\" that no longer protects, so $(…) in the value would run. " +
             "Remove the quotes around the placeholder (e.g. spec={{ inputs.spec }}).",
           node.line,
         );
@@ -136,6 +136,9 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
     }
     const mcp = str(node.attrs, "pi.mcp");
     if (mcp !== undefined && bool(node.attrs, "pi.mcp") === undefined) error(`"${node.id}": pi.mcp must be true or false`, node.line);
+    if (!isLlmNode(node) && str(node.attrs, "agent") !== undefined) {
+      warn(`"${node.id}": agent only applies to agent and prompt nodes`, node.line);
+    }
     if (!isLlmNode(node) && PI_RESOURCE_ATTRS.some((k) => node.attrs[k] !== undefined)) {
       warn(`"${node.id}": pi.extensions/pi.skills/pi.mcp only apply to agent and prompt nodes`, node.line);
     }
@@ -161,7 +164,7 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
         }
       }
       if (str(node.attrs, "manager.poll_interval") !== undefined) {
-        warn(`"${node.id}": manager.poll_interval is ignored (pi-fab runs the child inline, there is nothing to poll)`, node.line);
+        warn(`"${node.id}": manager.poll_interval is ignored (agent-fab runs the child inline, there is nothing to poll)`, node.line);
       }
     } else if (Object.keys(node.attrs).some((k) => k.startsWith("inputs.") || k.startsWith("stack.") || k.startsWith("manager."))) {
       warn(`"${node.id}": inputs.*, stack.* and manager.* only apply to sub-workflow nodes (shape=house)`, node.line);
@@ -202,7 +205,7 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
   // Nodes of a thread share one pi session; only the first node's resources take effect
   const threads = new Map<string, string[]>();
   for (const node of nodes) {
-    const t = node.type === "agent" && str(node.attrs, "fidelity") === "full" ? str(node.attrs, "thread_id") : undefined;
+    const t = threadOf(node);
     if (!t) continue;
     const key = PI_RESOURCE_ATTRS.map((k) => str(node.attrs, k) ?? "").join("|");
     threads.set(t, [...(threads.get(t) ?? []), key]);
@@ -227,6 +230,52 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
 
 function workflowUsesBudgetKeys(workflow: Workflow): boolean {
   return workflow.edges.some((e) => /internal\.(remaining_min|budget_exhausted)/.test(e.conditionText ?? ""));
+}
+
+/** Explicit thread of a node whose session continues (fidelity=full and thread_id) */
+function threadOf(node: WorkflowNode): string | undefined {
+  return node.type === "agent" && str(node.attrs, "fidelity") === "full" ? str(node.attrs, "thread_id") : undefined;
+}
+
+/** An agent backend as the validation sees it */
+export interface AgentInfo {
+  id: string;
+  /** Its own workflow attributes (e.g. pi.extensions) */
+  attrs?: readonly string[];
+}
+
+/**
+ * Checks a workflow against the agent backends a board has (the first is the default): agents
+ * it does not have, threads across agents, and attributes of another backend than a node's own.
+ */
+export function validateAgents(workflow: Workflow, agents: readonly AgentInfo[]): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  const known = agents.map((a) => a.id);
+  const threadAgents = new Map<string, Set<string>>();
+  for (const node of workflow.nodes.values()) {
+    if (!isLlmNode(node)) continue;
+    const line = node.line ? { line: node.line } : {};
+    const agent = agentOf(node.attrs, graphAttrs(workflow, node)) ?? known[0];
+    if (agent === undefined) continue;
+    const thread = threadOf(node);
+    if (thread) threadAgents.set(thread, (threadAgents.get(thread) ?? new Set()).add(agent));
+    if (!known.includes(agent)) {
+      out.push({ level: "error", message: `"${node.id}": unknown agent "${agent}" (available: ${known.join(", ") || "none"})`, ...line });
+      continue;
+    }
+    for (const other of agents) {
+      if (other.id === agent) continue;
+      const foreign = (other.attrs ?? []).filter((k) => node.attrs[k] !== undefined);
+      if (foreign.length > 0) {
+        out.push({ level: "warning", message: `"${node.id}": ${foreign.join(", ")} only apply to agent=${other.id}; the node runs with ${agent}`, ...line });
+      }
+    }
+  }
+  // the nodes of a thread share one session, which belongs to one agent
+  for (const [t, used] of threadAgents) {
+    if (used.size > 1) out.push({ level: "error", message: `Thread "${t}": nodes use different agents (${[...used].join(", ")}); a thread is one session of one agent` });
+  }
+  return out;
 }
 
 export function hasErrors(diagnostics: Diagnostic[]): boolean {

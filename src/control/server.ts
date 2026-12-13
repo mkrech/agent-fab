@@ -1,4 +1,4 @@
-// Control server: serves a RunManager on a Unix socket (see protocol.ts). Runs inside the pi-fab
+// Control server: serves a RunManager on a Unix socket (see protocol.ts). Runs inside the agent-fab
 // process next to the TUI; both act on the same manager, so the board shows every change at once.
 
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
@@ -43,7 +43,7 @@ export interface ControlServerOptions {
   /** The board's backlog; without it backlog returns no tickets and start_ticket is refused */
   backlog?: Backlog;
   /**
-   * Served by the daemon (pi-fab serve): also serve the board to TUIs (subscribe_board,
+   * Served by the daemon (agent-fab serve): also serve the board to TUIs (subscribe_board,
    * watch_log, call) and accept shutdown, which calls this
    */
   daemon?: { onShutdown: () => void };
@@ -158,7 +158,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
   if (dir === socketDir()) chmodSync(dir, 0o700);
   if (existsSync(path)) {
     // the repo lock keeps a second board away; a live socket here means the lock was bypassed
-    if (await socketAlive(path)) throw new Error(`Another pi-fab already serves ${manager.repo} (${path})`);
+    if (await socketAlive(path)) throw new Error(`Another agent-fab already serves ${manager.repo} (${path})`);
     unlinkSync(path);
   }
 
@@ -310,7 +310,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
         case "unwatch_log":
         case "call":
         case "shutdown":
-          if (!options.daemon) throw new Error(`${msg.method} is only served by pi-fab serve`);
+          if (!options.daemon) throw new Error(`${msg.method} is only served by agent-fab serve`);
           return handleDaemon(socket, id, msg.method, msg.params);
         default:
           throw new Error(`Unknown method: ${String(msg.method)}`);

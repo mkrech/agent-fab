@@ -47,16 +47,16 @@ Runs started from the same base branch may change the same files, e.g. tickets 0
 
 ## Runs in the background
 
-The runs of a repo live in its daemon, not in the board. `pi-fab` starts the daemon when none runs for the repo and connects to it; `q` or closing the terminal only closes the board, and the runs keep going. `pi-fab` opens them again, also in a second terminal at the same time. The [pi extension](control-from-pi.md) talks to the same daemon, so gates can be answered from pi while no board is open; in a repo with `.board/` it starts the daemon itself when needed.
+The runs of a repo live in its daemon, not in the board. `agent-fab` starts the daemon when none runs for the repo and connects to it; `q` or closing the terminal only closes the board, and the runs keep going. `agent-fab` opens them again, also in a second terminal at the same time. The [pi extension](control-from-pi.md) talks to the same daemon, so gates can be answered from pi while no board is open; in a repo with `.board/` it starts the daemon itself when needed.
 
 | Command | Effect |
 |---|---|
-| `pi-fab status [repo]` | is a daemon running, its version, PID and runs |
-| `pi-fab stop [repo]` or `Q` on the board | stop the daemon: active runs are saved as interrupted, resume them with `r` |
-| `pi-fab serve [repo]` | run the daemon in the foreground, e.g. in a herdr pane or under launchd (log on stderr) |
-| `pi-fab --no-daemon` | the runs live in the board's process and end when it quits, as before 0.6 (also `PI_FAB_DAEMON=0`) |
+| `agent-fab status [repo]` | is a daemon running, its version, PID and runs |
+| `agent-fab stop [repo]` or `Q` on the board | stop the daemon: active runs are saved as interrupted, resume them with `r` |
+| `agent-fab serve [repo]` | run the daemon in the foreground, e.g. in a herdr pane or under launchd (log on stderr) |
+| `agent-fab --no-daemon` | the runs live in the board's process and end when it quits, as before 0.6 (also `AGENT_FAB_DAEMON=0`) |
 
-The daemon logs to `.board/daemon.log` and stops by itself after 10 minutes without an active run and without an open board (`PI_FAB_IDLE_MINUTES`, `0` = never). After an update of pi-fab the board refuses a daemon of the old version: `pi-fab stop`, then `pi-fab`. The status for Herdr (below) comes from the board, so it shows only while a board is open.
+The daemon logs to `.board/daemon.log` and stops by itself after 10 minutes without an active run and without an open board (`AGENT_FAB_IDLE_MINUTES`, `0` = never). After an update of agent-fab the board refuses a daemon of the old version: `agent-fab stop`, then `agent-fab`. The status for Herdr (below) comes from the board, so it shows only while a board is open.
 
 ## Resuming after a restart
 
@@ -75,14 +75,14 @@ Costs are shown as pi reports them. If a provider supplies no prices (e.g. Kiro 
 
 ## Status in the terminal (Herdr)
 
-pi-fab reports the board as one program to terminals that support the Program Status Protocol (OSC 7501), such as the [Herdr](https://herdr.dev) desktop app, which lists it with its agents and sorts the ones that need you to the top:
+agent-fab reports the board as one program to terminals that support the Program Status Protocol (OSC 7501), such as the [Herdr](https://herdr.dev) desktop app, which lists it with its agents and sorts the ones that need you to the top:
 
 | Board | Status | Terminal title |
 |---|---|---|
-| a run waits at a gate or a question | `blocked` ("needs you"), message `Gate: <run>` | `pi-fab · Gate: <run>`, with several `pi-fab · <n> gates: <run>, …` |
-| a run failed during this session, as long as it stays failed: until you discard it with `d` (a failed delivery also until you retry it with `p` or merge with `m`) | `blocked`, message `Failed: <run>` (Herdr knows no error state), also while other runs are running | `pi-fab · Failed: <run>`, with several `pi-fab · <n> failed: <run>, …` |
-| runs are running | `working` | `pi-fab · <run>` or `pi-fab · <n> runs` |
-| a run succeeded and nothing else is going on | `done` (the terminal turns it into idle once you look; Herdr plays its sound) | `pi-fab` |
-| nothing to do, also after runs you cancelled | `idle` | `pi-fab` |
+| a run waits at a gate or a question | `blocked` ("needs you"), message `Gate: <run>` | `agent-fab · Gate: <run>`, with several `agent-fab · <n> gates: <run>, …` |
+| a run failed during this session, as long as it stays failed: until you discard it with `d` (a failed delivery also until you retry it with `p` or merge with `m`) | `blocked`, message `Failed: <run>` (Herdr knows no error state), also while other runs are running | `agent-fab · Failed: <run>`, with several `agent-fab · <n> failed: <run>, …` |
+| runs are running | `working` | `agent-fab · <run>` or `agent-fab · <n> runs` |
+| a run succeeded and nothing else is going on | `done` (the terminal turns it into idle once you look; Herdr plays its sound) | `agent-fab` |
+| nothing to do, also after runs you cancelled | `idle` | `agent-fab` |
 
-Runs that had already failed or succeeded when pi-fab started are no news. The status goes only to terminals that answer the protocol's query, and is cleared when pi-fab quits. `PI_PROGRAM_STATUS=0` turns the status off, `=1` forces it on; the terminal title is set either way.
+Runs that had already failed or succeeded when agent-fab started are no news. The status goes only to terminals that answer the protocol's query, and is cleared when agent-fab quits. `PI_PROGRAM_STATUS=0` turns the status off, `=1` forces it on; the terminal title is set either way.

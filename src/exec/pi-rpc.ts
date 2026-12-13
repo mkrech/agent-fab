@@ -6,10 +6,11 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { type LlmResult, type LlmSession, type LlmSessionOptions, ModelError, type RunStats, type UiRequest } from "../engine/types.ts";
-import { KILL_GRACE_MS, signalProcessGroup } from "./process-group.ts";
+import { stopProcessGroup } from "./process-group.ts";
+import { FAB_MARKER, fabEnv } from "../env.ts";
 
 export interface PiRpcOptions {
-  /** pi command, default "pi" (override with PI_FAB_PI) */
+  /** pi command, default "pi" (override with AGENT_FAB_PI) */
   command?: string;
   cwd: string;
   args: string[];
@@ -57,11 +58,11 @@ export class PiRpcProcess {
   }
 
   start(): Promise<void> {
-    const command = this.options.command ?? process.env.PI_FAB_PI ?? "pi";
+    const command = this.options.command ?? fabEnv("PI") ?? "pi";
     const child = spawn(command, ["--mode", "rpc", ...this.options.args], {
       cwd: this.options.cwd,
-      // PI_FAB last: the marker cannot be overridden (same order as for commands in local.ts)
-      env: { ...process.env, ...this.options.env, PI_FAB: "1" },
+      // the marker last: it cannot be overridden (same order as for commands in local.ts)
+      env: { ...process.env, ...this.options.env, ...FAB_MARKER },
       stdio: ["pipe", "pipe", "pipe"],
       // own process group, so stop() also ends what pi's tools started (dev servers, watchers)
       detached: true,
@@ -137,31 +138,7 @@ export class PiRpcProcess {
    * stage or run ends and on cancel; background processes of a session do not outlive it.
    */
   async stop(): Promise<void> {
-    const child = this.child;
-    if (!child) return;
-    const signal = (sig: NodeJS.Signals) => {
-      if (!signalProcessGroup(child.pid, sig) && child.exitCode === null && child.signalCode === null) child.kill(sig);
-    };
-    if (child.exitCode === null && child.signalCode === null) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          signal("SIGKILL");
-          resolve();
-        }, KILL_GRACE_MS);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-        child.stdin.end();
-        signal("SIGTERM");
-      });
-    } else {
-      // pi is gone already, but processes its tools started may still run in its group
-      signalProcessGroup(child.pid, "SIGTERM");
-    }
-    // whatever ignores SIGTERM is killed after the grace period (unref: does not delay quitting)
-    const killTimer = setTimeout(() => signalProcessGroup(child.pid, "SIGKILL"), KILL_GRACE_MS);
-    killTimer.unref();
+    if (this.child) await stopProcessGroup(this.child);
   }
 
   private handleLine(line: string): void {
@@ -233,23 +210,26 @@ export class PiSession implements LlmSession {
   private readonly proc: PiRpcProcess;
   private readonly options: LlmSessionOptions;
   private running = false;
-  sessionFile: string | undefined;
+  /** pi's session file: the resume token for pi --session */
+  resume: string | undefined;
   resumed = false;
+  settings: string | undefined;
 
   private constructor(proc: PiRpcProcess, options: LlmSessionOptions) {
     this.proc = proc;
     this.options = options;
   }
 
-  static async open(options: LlmSessionOptions, sessionDir: string, command?: string): Promise<PiSession> {
-    const resume = options.resumeSessionFile && existsSync(options.resumeSessionFile) ? options.resumeSessionFile : undefined;
+  /** extraArgs: pi arguments for extensions, skills and MCP (see workflow/pi-resources.ts) */
+  static async open(options: LlmSessionOptions, sessionDir: string, command?: string, extraArgs: string[] = []): Promise<PiSession> {
+    const resume = options.resume && existsSync(options.resume) ? options.resume : undefined;
     const args = ["--session-dir", sessionDir, "--name", options.sessionName];
     if (resume) args.push("--session", resume);
     if (options.kind === "prompt") args.push("--no-tools");
     if (options.provider) args.push("--provider", options.provider);
     if (options.model) args.push("--model", options.model);
     if (options.thinking) args.push("--thinking", options.thinking);
-    if (options.resourceArgs) args.push(...options.resourceArgs);
+    args.push(...extraArgs);
     const proc = new PiRpcProcess({ cwd: options.cwd, args, ...(options.env ? { env: options.env } : {}), ...(command ? { command } : {}) });
     proc.onUiRequest = async (req) => ({ ...(await options.onUiRequest(req)) });
     await proc.start();
@@ -257,11 +237,11 @@ export class PiSession implements LlmSession {
     proc.onEvent((event) => session.handleEvent(event));
     try {
       const state = (await proc.request({ type: "get_state" })) as { sessionFile?: string } | undefined;
-      if (typeof state?.sessionFile === "string") session.sessionFile = state.sessionFile;
+      if (typeof state?.sessionFile === "string") session.resume = state.sessionFile;
     } catch {
       // without a session file the thread just cannot be resumed
     }
-    session.resumed = resume !== undefined && session.sessionFile !== undefined;
+    session.resumed = resume !== undefined && session.resume !== undefined;
     return session;
   }
 

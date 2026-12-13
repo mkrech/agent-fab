@@ -9,7 +9,7 @@ import { type Workflow, type WorkflowNode, bool, buildWorkflow } from "./model.t
 import { expandSubflows, inlineSubflow, isDeliverySubflow } from "./subflow.ts";
 import { type Diagnostic, hasErrors, validateWorkflow } from "./validate.ts";
 
-/** Extensions of workflow files: .dot, and .fabro from earlier versions of pi-fab */
+/** Extensions of workflow files: .dot, and .fabro from earlier versions of agent-fab */
 export const WORKFLOW_EXTENSIONS = [".dot", ".fabro"] as const;
 
 /**

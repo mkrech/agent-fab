@@ -1,7 +1,7 @@
 {
-  "name": "pi-fab",
-  "version": "0.6.1",
-  "description": "Terminal Kanban board that runs your tickets through pi coding-agent workflows: worktrees, human gates, PRs",
+  "name": "agent-fab",
+  "version": "0.7.0",
+  "description": "Terminal Kanban board that runs your tickets through coding-agent workflows (pi, opencode): worktrees, human gates, PRs",
   "keywords": [
     "pi-package",
     "pi",
@@ -10,7 +10,9 @@
     "kanban",
     "tui",
     "workflow",
-    "agents"
+    "agents",
+    "opencode",
+    "opencode-plugin"
   ],
   "homepage": "https://github.com/mkrech/pi-fab#readme",
   "bugs": {
@@ -24,13 +26,20 @@
   "author": "Michael Krech",
   "type": "module",
   "bin": {
-    "pi-fab": "./bin/pi-fab.js"
+    "agent-fab": "./bin/agent-fab.js",
+    "pi-fab": "./bin/agent-fab.js"
+  },
+  "exports": {
+    ".": "./opencode-plugin/server.ts",
+    "./tui": "./opencode-plugin/tui.tsx",
+    "./package.json": "./package.json"
   },
   "files": [
     "bin/",
     "dist/",
     "src/",
     "extension/",
+    "opencode-plugin/",
     "examples/",
     "README.md",
     "CHANGELOG.md",
@@ -40,9 +49,9 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "start": "node bin/pi-fab.ts",
-    "demo": "node bin/pi-fab.ts --demo",
-    "check": "node bin/pi-fab.ts check",
+    "start": "node bin/agent-fab.ts",
+    "demo": "node bin/agent-fab.ts --demo",
+    "check": "node bin/agent-fab.ts check",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.build.json",
@@ -51,20 +60,18 @@
   },
   "pi": {
     "extensions": [
-      "./extension/pi-fab.ts"
+      "./extension/agent-fab.ts"
     ],
     "image": "https://raw.githubusercontent.com/mkrech/pi-fab/main/docs/demo.png",
     "video": "https://raw.githubusercontent.com/mkrech/pi-fab/main/docs/demo.mp4"
   },
-  "peerDependencies": {
-    "@earendil-works/pi-tui": "*",
-    "typebox": "*"
+  "dependencies": {
+    "@earendil-works/pi-tui": "^1.6.0",
+    "typebox": "^1.3.27"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-tui": "1.6.0",
     "@types/node": "26.6.11",
-    "typebox": "1.3.27",
     "typescript": "7.0.2"
   }
 }

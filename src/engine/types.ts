@@ -1,10 +1,12 @@
-// State of a run and the interface to the executors (pi, shell, git).
+// State of a run and the interface to the executors (agent backend, shell, git).
 
+import type { Attrs } from "../dot/parse.ts";
+import type { ModelRef } from "../workflow/models.ts";
 import type { Outcome } from "../workflow/routing.ts";
 
 export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
-/** Phase of a node for the board column (node attribute phase, pi-fab extension) */
+/** Phase of a node for the board column (node attribute phase, agent-fab extension) */
 export type Phase = "plan" | "work" | "verify";
 export const PHASES: ReadonlySet<string> = new Set<Phase>(["plan", "work", "verify"]);
 
@@ -37,8 +39,10 @@ export interface QuestionOption {
 
 export interface PendingQuestion {
   id: string;
-  /** gate = human node of the workflow, extension = dialog of a pi extension */
+  /** gate = human node of the workflow, extension = dialog of the agent (pi: of a pi extension) */
   kind: "gate" | "extension";
+  /** For kind extension: the agent backend that asks */
+  agent?: string;
   nodeId: string;
   title: string;
   message?: string;
@@ -99,6 +103,8 @@ export interface RunState {
   stats: RunStats;
   diff?: DiffStat;
   model?: string;
+  /** Agent backend of the last LLM stage */
+  agent?: string;
   error?: string;
   createdAt: number;
   updatedAt: number;
@@ -140,7 +146,9 @@ export interface VersionRecord {
 }
 
 export interface ThreadInfo {
-  /** pi's session file, for `pi --session` */
+  /** What the agent needs to continue the session after a restart (pi: its session file) */
+  resume?: string;
+  /** Run files up to agent-fab 0.6.1: pi's session file; read like resume */
   sessionFile?: string;
   /** Index in history of this thread's last stage */
   lastIndex: number;
@@ -177,15 +185,20 @@ export interface LlmSessionOptions {
   runId: string;
   nodeId: string;
   kind: "agent" | "prompt";
+  /** Agent backend (agent attribute); undefined: the default */
+  agent?: string;
+  /** The node's and the graph's attributes, for the backend's own ones (pi.extensions, …) */
+  attrs?: { node: Attrs; graph: Attrs };
   cwd: string;
   model?: string;
   provider?: string;
   thinking?: string;
-  /** Additional pi arguments for extensions, skills and MCP (see workflow/pi-resources.ts) */
-  resourceArgs?: string[];
-  /** Continue an existing session (after a restart) */
-  resumeSessionFile?: string;
-  /** Additional environment variables for the pi process (PI_FAB_RUN_ID, PI_FAB_BASE_BRANCH, …) */
+  /**
+   * Continue an existing session (after a restart): the resume token a backend reported. It may
+   * come from another backend (the workflow changed); a backend ignores tokens it does not know.
+   */
+  resume?: string;
+  /** Additional environment variables for the pi process (AGENT_FAB_RUN_ID, AGENT_FAB_BASE_BRANCH, …) */
   env?: Record<string, string>;
   sessionName: string;
   onLog: (entry: Omit<LogEntry, "t" | "nodeId">) => void;
@@ -210,10 +223,12 @@ export class ModelError extends Error {
 }
 
 export interface LlmSession {
-  /** File where the agent stores the session (if known) */
-  readonly sessionFile?: string;
+  /** Token to continue this session after a restart (pi: its session file), if the agent has one */
+  readonly resume?: string;
   /** true if a saved session was actually continued */
   readonly resumed?: boolean;
+  /** The backend's own settings of this session for the log, empty for its defaults (pi: "no MCP") */
+  readonly settings?: string;
   prompt(text: string): Promise<LlmResult>;
   steer(text: string): Promise<void>;
   followUp(text: string): Promise<void>;
@@ -226,7 +241,7 @@ export interface CommandOptions {
   script: string;
   language: "shell" | "python";
   timeoutMs?: number;
-  /** Additional environment variables (PI_FAB_RUN_ID, PI_FAB_BASE_BRANCH, …) */
+  /** Additional environment variables (AGENT_FAB_RUN_ID, AGENT_FAB_BASE_BRANCH, …) */
   env?: Record<string, string>;
   signal: AbortSignal;
   onOutput: (chunk: string) => void;
@@ -238,8 +253,24 @@ export interface CommandResult {
   timedOut: boolean;
 }
 
+/**
+ * A coding agent that runs the agent and prompt nodes (pi, …). The engine only sees it through
+ * Executors; the board uses checkModel before runs start.
+ */
+export interface AgentBackend {
+  /** Name of the backend, e.g. "pi" */
+  readonly id: string;
+  /** Workflow attributes of this backend (e.g. pi.extensions), for validation */
+  readonly attrs?: readonly string[];
+  openSession(options: LlmSessionOptions): Promise<LlmSession>;
+  /** Check that a model answers (throws ModelError with the provider's error) */
+  checkModel?(ref: ModelRef, cwd: string): Promise<void>;
+}
+
 export interface Executors {
   openSession(options: LlmSessionOptions): Promise<LlmSession>;
+  /** Agent backend used when a node names none (e.g. "pi") */
+  readonly defaultAgent?: string;
   runCommand(options: CommandOptions): Promise<CommandResult>;
   /** Commit all changes in the worktree; true if something was committed */
   checkpoint?(cwd: string, message: string): Promise<boolean>;

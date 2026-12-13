@@ -1,0 +1,438 @@
+// What a coding agent's integration does with agent-fab boards: find the running boards (through
+// their control sockets), start the daemon of the repo the agent runs in, and the texts and
+// actions of the board tools. Shared by the pi extension (extension/agent-fab.ts) and the opencode
+// plugin (opencode-plugin/).
+
+import { existsSync } from "node:fs";
+import { type Static, type TSchema, Type } from "typebox";
+import { basename, join } from "node:path";
+import { repoRoot } from "../exec/git.ts";
+import { BoardClient, type FoundBoard, findBoards } from "./client.ts";
+import { type BoardInfo, type RunSummary, type TicketSummary, boardLabels, matchesBoard } from "./protocol.ts";
+import { startDaemonProcess } from "./start.ts";
+import { fabEnv } from "../env.ts";
+
+/** Stage output per question in the overview; board_status with run shows all of it */
+const DETAILS_PREVIEW = 600;
+
+export const COLUMN_TITLES: Record<RunSummary["column"], string> = { working: "Working", pending: "Pending", verify: "Verify", merge: "Merge" };
+
+export function optionList(q: NonNullable<RunSummary["question"]>): string {
+  const opts = q.options.map((o) => (o.key ? `[${o.key}] ${o.text}` : o.text));
+  if (q.freeform) opts.push(q.options.length > 0 ? "or free text" : "free text");
+  return opts.join(", ");
+}
+
+export function formatRun(r: RunSummary, full: boolean): string[] {
+  const lines = [`  #${r.id} [${COLUMN_TITLES[r.column]}] ${r.title} — ${r.workflow}${r.node ? ` › ${r.node}` : ""} (${r.status})`];
+  if (r.error && r.status === "failed") lines.push(`     error: ${r.error}`);
+  if (r.prUrl) lines.push(`     PR: ${r.prUrl}`);
+  if (r.base) {
+    const conflicts = r.base.conflicts.length > 0 ? `, conflicts in ${r.base.conflicts.join(", ")}` : "";
+    lines.push(`     ⚠ ${r.base.branch} moved (+${r.base.behind})${conflicts}: update it on the board with u before merging`);
+  }
+  const q = r.question;
+  if (q) {
+    lines.push(`     ? ${q.title}${q.message ? ` — ${q.message}` : ""}`);
+    lines.push(`       answer with: ${optionList(q)}`);
+    if (q.details) {
+      const details = full || q.details.length <= DETAILS_PREVIEW ? q.details : `${q.details.slice(0, DETAILS_PREVIEW)} … (board_status with run=${r.id} shows all)`;
+      lines.push(`       context:\n${details.replace(/^/gm, "         ")}`);
+    }
+  }
+  return lines;
+}
+
+export function boardHead(info: BoardInfo, label: string, runs: RunSummary[]): string {
+  const where = info.demo ? "simulated runs" : info.repo;
+  const running = runs.filter((r) => r.status === "running").length;
+  const waiting = runs.filter((r) => r.status === "waiting").length;
+  return `agent-fab ${label} · ${where} · ${runs.length} run(s), ${running} running, ${waiting} waiting`;
+}
+
+export function ticketState(t: TicketSummary): string {
+  if (t.run) return `run #${t.run.id} ${t.run.status}`;
+  if (t.state === "blocked") return `blocked by ${t.blockedBy.join(", ")}`;
+  return t.status || "no status";
+}
+
+export function formatTicket(t: TicketSummary): string {
+  const notes = [t.criteria.total > 0 ? `criteria ${t.criteria.done}/${t.criteria.total}` : "", t.uncommitted ? "not committed" : "", ...t.warnings].filter(Boolean);
+  const startable = t.startBlocker ? "" : ", startable";
+  return `  ticket ${t.id} ${t.title} (${ticketState(t)}${startable})${notes.length ? ` — ${notes.join(", ")}` : ""}`;
+}
+
+export function formatBacklog(tickets: TicketSummary[]): string[] {
+  return tickets.length === 0 ? [] : ["  Backlog:", ...tickets.map((t) => `  ${formatTicket(t)}`)];
+}
+
+export function formatBoard(info: BoardInfo, label: string, runs: RunSummary[], onlyRun?: string, tickets: TicketSummary[] = []): string {
+  const shown = onlyRun ? runs.filter((r) => r.id === onlyRun) : runs;
+  const head = boardHead(info, label, runs);
+  const backlog = onlyRun ? [] : formatBacklog(tickets);
+  if (shown.length === 0) return [head, "  (no runs)", ...backlog].join("\n");
+  return [head, ...shown.flatMap((r) => formatRun(r, onlyRun !== undefined)), ...backlog].join("\n");
+}
+
+/** For people (/board): one line per run, waiting runs first with their question */
+export function formatBoardCompact(info: BoardInfo, label: string, runs: RunSummary[], tickets: TicketSummary[] = []): string {
+  const head = boardHead(info, label, runs);
+  const backlog = tickets.map((t) => `  ${t.startBlocker ? " " : "●"} ${t.id} ${t.title}  (${ticketState(t)})`);
+  if (runs.length === 0) return [head, "  (no runs)", ...backlog].join("\n");
+  const waiting = runs.filter((r) => r.question);
+  const others = runs.filter((r) => !r.question);
+  const lines = [
+    ...waiting.map((r) => `  ? #${r.id} ${r.title}: ${r.question!.title}  ${optionList(r.question!)}`),
+    ...others.map((r) => {
+      const state = r.status === "running" && r.node ? `running: ${r.node}` : r.status;
+      return `    #${r.id} ${r.title}  (${COLUMN_TITLES[r.column]}, ${state})`;
+    }),
+  ];
+  return [head, ...lines, ...backlog].join("\n");
+}
+
+export async function withClient<T>(board: FoundBoard, fn: (c: BoardClient) => Promise<T>): Promise<T> {
+  const client = await BoardClient.connect(board.path);
+  try {
+    return await fn(client);
+  } finally {
+    client.close();
+  }
+}
+
+/** The board's backlog; [] from a board that predates it (unknown method) */
+export async function backlogOf(client: BoardClient): Promise<TicketSummary[]> {
+  try {
+    return await client.backlog();
+  } catch {
+    return [];
+  }
+}
+
+export const NO_BOARD = "No agent-fab is running. Start one in another terminal: agent-fab <repo> (or agent-fab --demo).";
+
+/** Where pi runs, to start the daemon of its repo when needed; with notify, the user hears of it */
+export interface Here {
+  cwd: string;
+  notify?: (message: string) => void;
+}
+
+/**
+ * The repo pi runs in, when it is set up for agent-fab (has .board/), no board serves it and the
+ * query (if any) names it: start its daemon. Returns the repo when it started one.
+ */
+export async function startDaemonHere(here: Here | undefined, found: readonly FoundBoard[], query?: string): Promise<string | undefined> {
+  if (!here || fabEnv("AUTOSTART") === "0") return undefined;
+  let repo: string;
+  try {
+    repo = await repoRoot(here.cwd);
+  } catch {
+    return undefined;
+  }
+  if (!existsSync(join(repo, ".board")) || found.some((b) => b.info.repo === repo)) return undefined;
+  const name = basename(repo);
+  if (query && !matchesBoard({ repo, repoName: name } as BoardInfo, name, query)) return undefined;
+  await startDaemonProcess(repo);
+  here.notify?.(`agent-fab: started the daemon for ${repo}`);
+  return repo;
+}
+
+/**
+ * The running boards with their names, narrowed to the ones matching query (if given). With
+ * here, the daemon of pi's repo is started first if it is not running (see startDaemonHere).
+ */
+export async function boardsWithLabels(query?: string, here?: Here): Promise<{ boards: (FoundBoard & { label: string })[]; error?: string; started?: string }> {
+  let found = await findBoards();
+  const started = await startDaemonHere(here, found, query);
+  if (started) found = await findBoards();
+  const result = await labelled(found, query);
+  return started ? { ...result, started } : result;
+}
+
+export async function labelled(found: FoundBoard[], query?: string): Promise<{ boards: (FoundBoard & { label: string })[]; error?: string }> {
+  if (found.length === 0) return { boards: [], error: NO_BOARD };
+  const labels = boardLabels(found.map((b) => b.info));
+  const all = found.map((b) => ({ ...b, label: labels.get(b.info.repo) ?? b.info.repoName }));
+  if (!query) return { boards: all };
+  // an exact name wins: "demo" means the board named demo, not also "demo 2" (whose repo name is demo too)
+  const q = query.trim().replace(/\/+$/, "").toLowerCase();
+  const exact = all.filter((b) => b.label.toLowerCase() === q);
+  const boards = exact.length > 0 ? exact : all.filter((b) => matchesBoard(b.info, b.label, query));
+  if (boards.length > 0) return { boards };
+  return { boards, error: `No running agent-fab matches "${query}". Running: ${all.map((b) => b.label).join(", ")}` };
+}
+
+
+export const startedNote = (repo: string | undefined) => (repo ? ` (started the agent-fab daemon for ${repo} first)` : "");
+
+export async function overview(boardQuery?: string, run?: string, compact = false, here?: Here): Promise<string> {
+  const { boards, error, started } = await boardsWithLabels(boardQuery, here);
+  const note = started ? `Started the agent-fab daemon for ${started}; it stops after 10 minutes without a run and without an open board.\n\n` : "";
+  if (error) return note + error;
+  const parts = await Promise.all(
+    boards.map(async (b) => {
+      try {
+        const [runs, tickets] = await withClient(b, async (c) => [await c.list(), await backlogOf(c)] as const);
+        if (run && !runs.some((r) => r.id === run)) return undefined;
+        return compact ? formatBoardCompact(b.info, b.label, runs, tickets) : formatBoard(b.info, b.label, runs, run, tickets);
+      } catch (err) {
+        return `agent-fab ${b.label}: ${(err as Error).message}`;
+      }
+    }),
+  );
+  const text = parts.filter((p) => p !== undefined).join("\n\n");
+  return note + (text || `No run #${run} on the running boards.`);
+}
+
+/** The board that has the ticket, and the ticket; refuses when several boards have it */
+export async function findTicketBoard(
+  query: string,
+  boardQuery?: string,
+  here?: Here,
+): Promise<{ board: FoundBoard & { label: string }; ticket: TicketSummary; started?: string }> {
+  const { boards, error, started } = await boardsWithLabels(boardQuery, here);
+  if (error) throw new Error(error);
+  const hits = (
+    await Promise.all(
+      boards.map(async (b) => {
+        try {
+          const [ticket] = await withClient(b, (c) => c.backlog(query));
+          return ticket ? { board: b, ticket } : undefined;
+        } catch {
+          return undefined;
+        }
+      }),
+    )
+  ).filter((h) => h !== undefined);
+  if (hits.length === 0) throw new Error(`No ticket ${query} on ${boardQuery ? `board "${boardQuery}"` : "the running boards"}`);
+  if (hits.length > 1) {
+    throw new Error(`Ticket ${query} exists on several boards: ${hits.map((h) => `${h.board.label} (${h.ticket.id} ${h.ticket.title})`).join(", ")}. Ask the user which one and pass it as board.`);
+  }
+  return started ? { ...hits[0]!, started } : hits[0]!;
+}
+
+export async function ticketText(query: string, boardQuery?: string, here?: Here): Promise<string> {
+  const { board, ticket } = await findTicketBoard(query, boardQuery, here);
+  const head = [`agent-fab ${board.label} · ${formatTicket(ticket).trim()}`, `  file: ${ticket.path}`];
+  if (ticket.startBlocker) head.push(`  cannot start: ${ticket.startBlocker}`);
+  return `${head.join("\n")}\n\n${ticket.text ?? ""}`;
+}
+
+/** Answer a run's open question; the run is looked up on all running boards (or the one named) */
+export async function answerRun(params: { run: string; choice?: string; text?: string; board?: string }): Promise<string> {
+  const run = params.run.replace(/^#/, "");
+  const { boards, error } = await boardsWithLabels(params.board);
+  if (error) throw new Error(error);
+  // which boards have the run? ids are random per board, so the same id on two boards is rare but possible
+  const hits = (
+    await Promise.all(
+      boards.map(async (b) => {
+        try {
+          const r = (await withClient(b, (c) => c.list())).find((x) => x.id === run);
+          return r ? { board: b, run: r } : undefined;
+        } catch {
+          return undefined;
+        }
+      }),
+    )
+  ).filter((h) => h !== undefined);
+  if (hits.length === 0) throw new Error(`No run #${run} on ${params.board ? `board "${params.board}"` : "the running boards"}`);
+  if (hits.length > 1) {
+    const where = hits.map((h) => `${h.board.label} (${h.run.title})`).join(", ");
+    throw new Error(`Run #${run} exists on several boards: ${where}. Ask the user which one and pass it as board.`);
+  }
+  const { board, run: r } = hits[0]!;
+  await withClient(board, (c) =>
+    c.answer({
+      run,
+      ...(params.choice ? { choice: params.choice } : {}),
+      ...(params.text ? { text: params.text } : {}),
+      ...(r.question ? { question: r.question.id } : {}),
+    }),
+  );
+  return `Answered "${r.question?.title ?? "question"}" of #${run} (${r.title}) on ${board.label}: ${[params.choice, params.text].filter(Boolean).join(" — ")}`;
+}
+
+/**
+ * Asks the person (a coding agent's confirm dialog or permission prompt); true when they agree.
+ * Starting a run and writing a ticket change their repo and cost tokens: they decide, not the model.
+ */
+export type Confirm = (title: string, message: string) => Promise<boolean>;
+
+const NO_CONFIRM = "needs the user's confirmation, and this session cannot ask";
+
+/** Start the implement-ticket run of a backlog ticket, after the person confirms */
+export async function startTicket(params: { ticket: string; board?: string }, here: Here | undefined, confirm: Confirm | undefined): Promise<string> {
+  const { board, ticket, started } = await findTicketBoard(params.ticket, params.board, here);
+  if (ticket.startBlocker) throw new Error(ticket.startBlocker);
+  if (!confirm) throw new Error(`Starting a ticket ${NO_CONFIRM}`);
+  const ok = await confirm("Start ticket?", `${board.label}: ${ticket.id} ${ticket.title}\nWorkflow implement-ticket in a new worktree. You merge the result on the board.`);
+  if (!ok) return `The user declined to start ${ticket.id}.`;
+  const { run } = await withClient(board, (c) => c.startTicket(ticket.id));
+  return `Started run #${run.id} for ticket ${ticket.id} (${ticket.title}) on ${board.label}${startedNote(started)}.`;
+}
+
+/** The board a new ticket goes to: the one named, the only one running, or the one the agent runs in */
+async function boardForNewTicket(boardQuery: string | undefined, here: Here | undefined): Promise<FoundBoard & { label: string; started?: string }> {
+  const { boards, error, started } = await boardsWithLabels(boardQuery, here);
+  if (error) throw new Error(error);
+  const pick = (b: FoundBoard & { label: string }) => (started ? { ...b, started } : b);
+  if (boards.length === 1) return pick(boards[0]!);
+  const cwd = here?.cwd;
+  const inside = cwd ? boards.filter((b) => cwd === b.info.repo || cwd.startsWith(`${b.info.repo}/`)) : [];
+  if (inside.length === 1) return pick(inside[0]!);
+  throw new Error(`Several agent-fab boards are running: ${boards.map((b) => b.label).join(", ")}. Ask the user which one and pass it as board.`);
+}
+
+export interface NewTicket {
+  title: string;
+  what?: string;
+  criteria?: string[];
+  blockedBy?: string[];
+  feature?: string;
+  board?: string;
+}
+
+/** Write a ticket into a board's backlog (agent-fab commits only that file), after the person confirms */
+export async function createTicket(params: NewTicket, here: Here | undefined, confirm: Confirm | undefined): Promise<string> {
+  const board = await boardForNewTicket(params.board, here);
+  if (!confirm) throw new Error(`Creating a ticket ${NO_CONFIRM}`);
+  const lines = [
+    `${board.label}${params.feature ? ` · feature ${params.feature}` : ""}`,
+    `Title: ${params.title}`,
+    ...(params.what ? [`What to build: ${params.what}`] : []),
+    `Blocked by: ${params.blockedBy?.length ? params.blockedBy.join(", ") : "None"}`,
+    ...(params.criteria ?? []).map((c) => `- [ ] ${c}`),
+    "",
+    "agent-fab writes the ticket and commits only that file.",
+  ];
+  const ok = await confirm("Create ticket?", lines.join("\n"));
+  if (!ok) return `The user declined to create the ticket "${params.title}".`;
+  const result = await withClient(board, (c) =>
+    c.createTicket({
+      title: params.title,
+      ...(params.what ? { what: params.what } : {}),
+      ...(params.criteria ? { criteria: params.criteria } : {}),
+      ...(params.blockedBy ? { blockedBy: params.blockedBy } : {}),
+      ...(params.feature ? { feature: params.feature } : {}),
+    }),
+  );
+  const t = result.ticket;
+  const state = t.startBlocker ? `cannot start yet: ${t.startBlocker}` : "ready to start";
+  const commit = result.committed ? "committed" : `not committed: ${result.notCommittedReason}`;
+  return `Created ticket ${t.id} (${t.title}) on ${board.label}${startedNote(board.started)}: ${t.path}, ${commit}; ${state}.`;
+}
+
+// ---------------------------------------------------------------- The board tools of every agent
+
+/**
+ * One board tool as every agent integration offers it: the pi extension registers the spec as it
+ * is, the opencode plugin with description and guidelines as one text. parameters is TypeBox,
+ * which is JSON Schema. run gets where the agent runs and how to ask the person.
+ */
+export interface BoardTool<P extends TSchema = TSchema> {
+  name: string;
+  label: string;
+  description: string;
+  /** One line for the agent's list of tools */
+  snippet: string;
+  guidelines: string[];
+  parameters: P;
+  run(params: Static<P>, here: Here | undefined, confirm: Confirm | undefined): Promise<string>;
+}
+
+const tool = <P extends TSchema>(spec: BoardTool<P>): BoardTool => spec as unknown as BoardTool;
+
+const boardParam = (needed: string) => Type.Optional(Type.String({ description: `Board name as shown (e.g. app, work/app, demo 2), repo name or path; ${needed}` }));
+
+export const BOARD_TOOLS: readonly BoardTool[] = [
+  tool({
+    name: "board_status",
+    label: "Board status",
+    description:
+      "Show the running agent-fab boards (Kanban boards that run workflows with coding agents): their runs, the column " +
+      "(Working, Pending, Verify, Merge), the open questions with the options to answer them, and the backlog " +
+      "(open tickets: ready, blocked by other tickets, or waiting for a human). " +
+      "Pass run to see one run with the full context of its question, or ticket to read one ticket in full.",
+    snippet: "Show agent-fab runs, the questions waiting for an answer and the backlog of tickets",
+    guidelines: ["Use board_status when the user asks about agent-fab, its runs, gates, tickets or what waits for them."],
+    parameters: Type.Object({
+      board: boardParam("default: all running boards"),
+      run: Type.Optional(Type.String({ description: "Run id (e.g. a3d7d8) to show one run in full" })),
+      ticket: Type.Optional(Type.String({ description: "Ticket id (calc/03), number (03) or path to read one ticket in full" })),
+    }),
+    async run(params, here) {
+      if (params.ticket) return ticketText(params.ticket, params.board, here);
+      return overview(params.board, params.run?.replace(/^#/, ""), false, here);
+    },
+  }),
+  tool({
+    name: "board_answer",
+    label: "Board answer",
+    description:
+      'Answer the open question of a agent-fab run: a human gate of the workflow (e.g. "Accept plan?") or a dialog of the ' +
+      "run's agent. Give choice (shortcut key, option text) and/or text (free text, or a note along with the choice that " +
+      "the run passes on).",
+    snippet: "Answer a agent-fab run's open question (gate)",
+    guidelines: [
+      "Use board_answer only with the answer the user asked for; never decide a agent-fab gate on your own.",
+      "Before board_answer, check the options with board_status unless the user named one exactly.",
+      "Pass the user's note to board_answer verbatim in text: the run passes it on to the agent as written.",
+    ],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      choice: Type.Optional(Type.String({ description: "Option: shortcut key (A) or text (Accept)" })),
+      text: Type.Optional(
+        Type.String({ description: "Free text, or a note along with the choice. Pass the user's words verbatim: same wording, case and language, no rephrasing" }),
+      ),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params) => answerRun(params),
+  }),
+  tool({
+    name: "board_start_ticket",
+    label: "Board start ticket",
+    description:
+      "Start a run for a ticket in a agent-fab's backlog: the workflow implement-ticket implements it, runs the checks, " +
+      "reviews it against the acceptance criteria and marks it resolved; the user merges it on the board. " +
+      "Asks the user first. Only tickets that are ready (not blocked, ready-for-agent, committed, no run yet) can start.",
+    snippet: "Start a run for a agent-fab backlog ticket (asks the user first)",
+    guidelines: [
+      "Use board_start_ticket only when the user asks to start or work on a ticket; never start tickets on your own.",
+      "Before board_start_ticket, check with board_status that the ticket is startable unless the user named it exactly.",
+    ],
+    parameters: Type.Object({
+      ticket: Type.String({ description: "Ticket id (calc/03), number (03) or path" }),
+      board: boardParam("needed when several boards have the ticket"),
+    }),
+    run: (params, here, confirm) => startTicket(params, here, confirm),
+  }),
+  tool({
+    name: "board_create_ticket",
+    label: "Board create ticket",
+    description:
+      "Add a ticket to a running agent-fab board's backlog, as the key n on the board does: agent-fab writes it in the backlog's " +
+      "format (.scratch/<feature>/issues/<NN>-<title>.md: title, What to build, Blocked by, Status ready-for-agent, " +
+      "acceptance criteria as checkboxes) at the next free number of its feature and commits only that file. " +
+      "A ticket is one run of the implement-ticket workflow: it implements the ticket, runs the checks and reviews the result " +
+      "against the acceptance criteria. Asks the user first. Returns the new ticket's id (feature/NN).",
+    snippet: "Add a ticket to a agent-fab board's backlog (asks the user first)",
+    guidelines: [
+      "Use board_create_ticket when the user asks to add, create or write tickets for the agent-fab backlog; never write ticket files under .scratch yourself.",
+      "Keep each ticket small enough for one run: one behaviour or change, with acceptance criteria that a reviewer can check (observable behaviour, a command and its output, a test that passes).",
+      "For several dependent tickets, create them in order and pass the numbers returned for earlier tickets in blockedBy.",
+      "Do not start tickets after creating them unless the user asks; board_start_ticket does that.",
+    ],
+    parameters: Type.Object({
+      title: Type.String({ description: 'Short title, e.g. "Power operation (x^y)"' }),
+      what: Type.Optional(Type.String({ description: "What to build: the behaviour or change, in one to a few sentences; the title when missing" })),
+      criteria: Type.Optional(Type.Array(Type.String(), { description: "Acceptance criteria, one checkable statement each" })),
+      blockedBy: Type.Optional(Type.Array(Type.String(), { description: 'Numbers of tickets of the same feature that must be resolved first, e.g. ["02"]' })),
+      feature: Type.Optional(
+        Type.String({ description: "Feature folder under .scratch (lowercase, hyphens), e.g. calc; default: the most recently changed one, else backlog" }),
+      ),
+      board: boardParam("needed when several boards run and the agent is in none of their repos"),
+    }),
+    run: (params, here, confirm) => createTicket(params, here, confirm),
+  }),
+];

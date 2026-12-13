@@ -128,7 +128,8 @@ export class QuestionDialog implements Dialog {
     const inner = w - 4;
     const q = this.question;
     const lines: string[] = [];
-    const who = q.kind === "extension" ? c.orange("pi asks") : c.orange("Human gate");
+    // run files up to 0.6.1 have no agent: their dialogs came from pi
+    const who = q.kind === "extension" ? c.orange(`${q.agent ?? "pi"} asks`) : c.orange("Human gate");
     lines.push(`${who} ${c.gray(`· ${q.nodeId}`)}`);
     lines.push(...wrapText(c.bold(c.white(q.title)), inner));
     if (q.message) lines.push(...wrapText(q.message, inner));
@@ -347,7 +348,7 @@ export class NewRunDialog implements Dialog {
     const label = (i: number, text: string) => (i === this.field ? c.white(fit(text, labelW)) : c.gray(fit(text, labelW)));
 
     if (!info) {
-      lines.push(c.red("No workflows found."), c.gray("Create .dot files in .board/workflows/ or use `pi-fab init`."));
+      lines.push(c.red("No workflows found."), c.gray("Create .dot files in .board/workflows/ or use `agent-fab init`."));
     } else {
       const source = info.bundled ? c.darkGray(" (example)") : "";
       const wfText = `${c.gray("◀")} ${c.bold(c.white(info.name))}${source} ${c.gray("▶")}  ${c.darkGray(`${this.wfIndex + 1}/${this.workflows.length}`)}`;

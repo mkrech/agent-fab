@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pi-fab: Kanban TUI that runs workflows (DOT graphs) with the pi coding agent.
+// agent-fab: Kanban TUI that runs workflows (DOT graphs) with the pi coding agent.
 
 import { createInterface } from "node:readline/promises";
 import { join, resolve } from "node:path";
@@ -20,35 +20,40 @@ import { GitError, checkGitVersion, repoRoot } from "../src/exec/git.ts";
 import { BoardApp } from "../src/tui/app.ts";
 import { VERSION } from "../src/version.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
+import { validateAgents } from "../src/workflow/validate.ts";
+import { BUILTIN_AGENTS } from "../src/exec/agents.ts";
+import { fabEnv } from "../src/env.ts";
 
-const HELP = `pi-fab – a Kanban board that runs your workflows with pi
+const HELP = `agent-fab – a Kanban board that runs your workflows with a coding agent (pi, opencode)
 
 Usage:
-  pi-fab [repo]            open the board for a git repo (default: current directory). The runs
+  agent-fab [repo]            open the board for a git repo (default: current directory). The runs
                            live in the repo's daemon, which starts on demand: q only closes the
                            board and the runs keep going; Q on the board stops the daemon
-  pi-fab --demo            board with a backlog and simulated runs (no pi, no tokens)
-  pi-fab serve [repo]      run the repo's daemon in the foreground (log on stderr)
-  pi-fab stop [repo]       stop the repo's daemon: active runs are saved as interrupted
-  pi-fab status [repo]     is a daemon running for the repo, and which runs does it have
-  pi-fab check <file…>     validate workflow files
-  pi-fab init [dir]        set up a repo step by step: create it if needed (git init, first
+  agent-fab --demo            board with a backlog and simulated runs (no pi, no tokens)
+  agent-fab serve [repo]      run the repo's daemon in the foreground (log on stderr)
+  agent-fab stop [repo]       stop the repo's daemon: active runs are saved as interrupted
+  agent-fab status [repo]     is a daemon running for the repo, and which runs does it have
+  agent-fab check <file…>     validate workflow files
+  agent-fab init [dir]        set up a repo step by step: create it if needed (git init, first
                            commit), copy the example workflows to .board/workflows/, create
                            .board/check.sh, show it and commit .board/
     -y, --yes              take every default without asking
     --node, --python, --plain
                            project skeleton when init creates a new repo (default: asks, plain)
 
-Daemon: it serves the runs on a socket in ~/.pi-fab/boards (PI_FAB_SOCKET_DIR), to the board and
+Daemon: it serves the runs on a socket in ~/.agent-fab/boards (AGENT_FAB_SOCKET_DIR), to the board and
 to the pi extension of this package, logs to .board/daemon.log, and stops after
-PI_FAB_IDLE_MINUTES (default ${DEFAULT_IDLE_MS / 60_000}, 0 = never) without an active run and without an open board.
+AGENT_FAB_IDLE_MINUTES (default ${DEFAULT_IDLE_MS / 60_000}, 0 = never) without an active run and without an open board.
 
 Options:
-  --pi <command>             pi command (default: pi, or PI_FAB_PI)
+  --pi <command>             pi command (default: pi, or AGENT_FAB_PI)
+  --agent <pi|opencode>      agent of nodes without an agent attribute (default: pi, or
+                             AGENT_FAB_AGENT); opencode runs as opencode acp (command: AGENT_FAB_OPENCODE)
   --worktrees <dir>          directory for the worktrees of new runs, absolute or relative to the
-                             repo (default: next to the repo, or PI_FAB_WORKTREES)
+                             repo (default: next to the repo, or AGENT_FAB_WORKTREES)
   --no-daemon                runs live in the board's process and end when it quits (as before
-                             0.6; also PI_FAB_DAEMON=0). PI_FAB_CONTROL=0 implies it and turns
+                             0.6; also AGENT_FAB_DAEMON=0). AGENT_FAB_CONTROL=0 implies it and turns
                              the control socket off
   -h, --help                 this help
 `;
@@ -79,6 +84,8 @@ function check(files: string[]): number {
   let failed = false;
   for (const file of files) {
     const { workflow, diagnostics } = loadWorkflowFile(file);
+    // checked against the agents agent-fab brings (a board checks against its own again)
+    if (workflow) diagnostics.push(...validateAgents(workflow, BUILTIN_AGENTS));
     const errors = diagnostics.filter((d) => d.level === "error");
     const status = errors.length > 0 ? "✗" : "✓";
     const summary = workflow ? `${workflow.name}, ${workflow.nodes.size} nodes, ${workflow.edges.length} edges` : "unreadable";
@@ -130,7 +137,7 @@ async function init(args: string[]): Promise<number> {
     if (arg === "-y" || arg === "--yes") yes = true;
     else if (arg.startsWith("--") && PROJECT_STACKS.includes(arg.slice(2) as ProjectStack)) stack = arg.slice(2) as ProjectStack;
     else if (arg.startsWith("-")) {
-      console.error(`Unknown option for init: ${arg} (see pi-fab --help)`);
+      console.error(`Unknown option for init: ${arg} (see agent-fab --help)`);
       return 2;
     } else if (dir === undefined) dir = arg;
     else {
@@ -144,7 +151,7 @@ async function init(args: string[]): Promise<number> {
 
 /** Serve the board on its control socket; the board works without it, so failures only warn */
 async function startControl(manager: RunManager, demo: boolean, backlog: Backlog): Promise<ControlServer | undefined> {
-  if (process.env.PI_FAB_CONTROL === "0") return undefined;
+  if (fabEnv("CONTROL") === "0") return undefined;
   try {
     return await startControlServer(manager, { demo, backlog });
   } catch (err) {
@@ -179,7 +186,7 @@ function startTui(setup: TuiSetup): { exit: (message: string, code: number) => v
     try {
       leave(await action(), 0);
     } catch (err) {
-      leave(`pi-fab: ${(err as Error).message}`, 1);
+      leave(`agent-fab: ${(err as Error).message}`, 1);
     }
   };
   const app = new BoardApp({
@@ -235,14 +242,14 @@ function runRemoteTui(board: RemoteBoard): void {
     quit: async () => {
       const active = activeRuns(board);
       board.close();
-      if (active > 0) return `${active} run(s) keep running in the background. pi-fab opens them again; pi-fab stop ends them.`;
+      if (active > 0) return `${active} run(s) keep running in the background. agent-fab opens them again; agent-fab stop ends them.`;
     },
     stop: async () => {
       await board.shutdown();
-      return "Stopped the pi-fab daemon of this repo.";
+      return "Stopped the agent-fab daemon of this repo.";
     },
   });
-  board.onClose(() => ui.exit(`The pi-fab daemon of this repo stopped; see ${join(board.repo, BOARD_DIR, "daemon.log")}.`, 1));
+  board.onClose(() => ui.exit(`The agent-fab daemon of this repo stopped; see ${join(board.repo, BOARD_DIR, "daemon.log")}.`, 1));
 }
 
 const notListening = (err: unknown) => ["ENOENT", "ECONNREFUSED"].includes((err as NodeJS.ErrnoException).code ?? "");
@@ -259,9 +266,9 @@ async function connectDaemon(repo: string, options: StartOptions): Promise<Remot
   return connect();
 }
 
-/** pi-fab serve: the daemon in the foreground, until stop, SIGTERM, ^C or idle */
-async function serve(repo: string, options: { piCommand?: string; worktreeDir?: string }): Promise<number> {
-  const idle = process.env.PI_FAB_IDLE_MINUTES;
+/** agent-fab serve: the daemon in the foreground, until stop, SIGTERM, ^C or idle */
+async function serve(repo: string, options: { piCommand?: string; agent?: string; worktreeDir?: string }): Promise<number> {
+  const idle = fabEnv("IDLE_MINUTES");
   const idleMs = idle !== undefined && idle !== "" && Number.isFinite(Number(idle)) ? Number(idle) * 60_000 : DEFAULT_IDLE_MS;
   let daemon;
   try {
@@ -291,11 +298,11 @@ async function daemonClient(repo: string): Promise<BoardClient | undefined> {
     const info = await client.hello();
     if (info.daemon) return client;
     client.close();
-    console.error(`${repo} is open in a pi-fab board without a daemon (pid ${info.pid}); quit it there.`);
+    console.error(`${repo} is open in a agent-fab board without a daemon (pid ${info.pid}); quit it there.`);
     return undefined;
   } catch (err) {
     if (!notListening(err)) throw err;
-    console.error(`No pi-fab daemon runs for ${repo}.`);
+    console.error(`No agent-fab daemon runs for ${repo}.`);
     return undefined;
   }
 }
@@ -306,7 +313,7 @@ async function stopCommand(repo: string): Promise<number> {
   const closed = new Promise<void>((resolve) => client.onClose(resolve));
   await client.request("shutdown");
   await closed;
-  console.error(`Stopped the pi-fab daemon for ${repo}.`);
+  console.error(`Stopped the agent-fab daemon for ${repo}.`);
   return 0;
 }
 
@@ -317,8 +324,8 @@ async function statusCommand(repo: string): Promise<number> {
     const info = await client.hello();
     const runs = await client.list();
     const since = new Date(info.startedAt).toLocaleString();
-    console.log(`pi-fab ${info.version ?? "?"} daemon for ${info.repo}, PID ${info.pid}, since ${since}`);
-    if (info.version !== VERSION) console.log(`  this pi-fab is ${VERSION}: pi-fab stop, then pi-fab, to run it`);
+    console.log(`agent-fab ${info.version ?? "?"} daemon for ${info.repo}, PID ${info.pid}, since ${since}`);
+    if (info.version !== VERSION) console.log(`  this agent-fab is ${VERSION}: agent-fab stop, then agent-fab, to run it`);
     if (runs.length === 0) console.log("  no runs");
     for (const r of runs) console.log(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.question ? `  (waits: ${r.question.title})` : ""}`);
     return 0;
@@ -341,7 +348,7 @@ async function findRepo(arg: string | undefined): Promise<string | undefined> {
   try {
     return await repoRoot(resolve(arg ?? process.cwd()));
   } catch {
-    console.error(`Not a git repo: ${resolve(arg ?? process.cwd())}\nTip: pi-fab init sets one up, or try pi-fab --demo`);
+    console.error(`Not a git repo: ${resolve(arg ?? process.cwd())}\nTip: agent-fab init sets one up, or try agent-fab --demo`);
     return undefined;
   }
 }
@@ -353,18 +360,24 @@ async function main(): Promise<number> {
     return 0;
   }
   let piCommand: string | undefined;
-  let worktreeDir = process.env.PI_FAB_WORKTREES || undefined;
+  let agent = fabEnv("AGENT") || undefined;
+  let worktreeDir = fabEnv("WORKTREES") || undefined;
   try {
     piCommand = takeOption(args, "--pi") ?? piCommand;
+    agent = takeOption(args, "--agent") ?? agent;
     worktreeDir = takeOption(args, "--worktrees") ?? worktreeDir;
   } catch (err) {
     console.error((err as Error).message);
     return 2;
   }
+  if (agent && !BUILTIN_AGENTS.some((a) => a.id === agent)) {
+    console.error(`Unknown agent "${agent}" (available: ${BUILTIN_AGENTS.map((a) => a.id).join(", ")})`);
+    return 2;
+  }
   if (args[0] === "check") return check(args.slice(1));
   if (args[0] === "init") return init(args.slice(1));
 
-  const noDaemon = args.includes("--no-daemon") || process.env.PI_FAB_DAEMON === "0" || process.env.PI_FAB_CONTROL === "0";
+  const noDaemon = args.includes("--no-daemon") || fabEnv("DAEMON") === "0" || fabEnv("CONTROL") === "0";
   const rest = args.filter((a) => a !== "--no-daemon");
   if (rest.includes("--demo")) {
     await runLocalTui(createDemoManager(), true);
@@ -373,12 +386,12 @@ async function main(): Promise<number> {
 
   const command = ["serve", "stop", "status"].includes(rest[0] ?? "") ? rest.shift() : undefined;
   if (rest.length > 1) {
-    console.error(`Too many arguments: ${rest.join(" ")} (see pi-fab --help)`);
+    console.error(`Too many arguments: ${rest.join(" ")} (see agent-fab --help)`);
     return 2;
   }
   const repo = await findRepo(rest[0]);
   if (!repo) return 1;
-  const options = { ...(piCommand ? { piCommand } : {}), ...(worktreeDir ? { worktreeDir } : {}) };
+  const options = { ...(piCommand ? { piCommand } : {}), ...(agent ? { agent } : {}), ...(worktreeDir ? { worktreeDir } : {}) };
   if (command === "serve") return serve(repo, options);
   if (command === "stop") return stopCommand(repo);
   if (command === "status") return statusCommand(repo);
@@ -388,7 +401,12 @@ async function main(): Promise<number> {
     return -1;
   }
 
-  const manager = new RunManager({ repo, ...options });
+  const manager = new RunManager({
+    repo,
+    ...(piCommand ? { piCommand } : {}),
+    ...(agent ? { defaultAgent: agent } : {}),
+    ...(worktreeDir ? { worktreeDir } : {}),
+  });
   try {
     const tookOver = manager.lock();
     if (tookOver) console.error(`Note: took over orphaned lock from PID ${tookOver.pid}.`);

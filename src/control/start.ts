@@ -1,4 +1,4 @@
-// Start the daemon of a repo (pi-fab serve) as a process of its own, for the board (bin/pi-fab.ts)
+// Start the daemon of a repo (agent-fab serve) as a process of its own, for the board (bin/agent-fab.ts)
 // and the pi extension: in its own session, so closing the terminal or pi does not end it, nor the
 // pi processes of its runs; output to .board/daemon.log. Resolves once its socket answers.
 
@@ -11,13 +11,15 @@ import { BOARD_DIR } from "../board/manager.ts";
 import { socketPath } from "./protocol.ts";
 import { socketAlive } from "./server.ts";
 
-/** The pi-fab command of this package: bin/pi-fab.js, or dist/bin/pi-fab.js in the build */
-export const PI_FAB_BIN = fileURLToPath(new URL("../../bin/pi-fab.js", import.meta.url));
+/** The agent-fab command of this package: bin/agent-fab.js, or dist/bin/agent-fab.js in the build */
+export const AGENT_FAB_BIN = fileURLToPath(new URL("../../bin/agent-fab.js", import.meta.url));
 
 const START_TIMEOUT_MS = 15_000;
 
 export interface StartOptions {
   piCommand?: string;
+  /** Default agent (--agent) */
+  agent?: string;
   worktreeDir?: string;
 }
 
@@ -46,10 +48,11 @@ export async function startDaemonProcess(repo: string, options: StartOptions = {
   mkdirSync(dirname(logFile), { recursive: true });
   const out = openSync(logFile, "a");
   const args = [
-    PI_FAB_BIN,
+    AGENT_FAB_BIN,
     "serve",
     repo,
     ...(options.piCommand ? ["--pi", options.piCommand] : []),
+    ...(options.agent ? ["--agent", options.agent] : []),
     ...(options.worktreeDir ? ["--worktrees", options.worktreeDir] : []),
   ];
   const child = spawn(nodeCommand(), args, { cwd: repo, detached: true, stdio: ["ignore", out, out] });
@@ -65,7 +68,7 @@ export async function startDaemonProcess(repo: string, options: StartOptions = {
     if (await boardRunning(repo)) return;
     if (failed || exitCode !== undefined || Date.now() > deadline) {
       const why = failed ? failed.message : exitCode !== undefined ? `it exited with code ${exitCode}` : `no answer within ${START_TIMEOUT_MS / 1000} s`;
-      throw new Error(`The pi-fab daemon for ${repo} did not start (${why}). Last lines of ${logFile}:\n${tail(logFile, 10)}`);
+      throw new Error(`The agent-fab daemon for ${repo} did not start (${why}). Last lines of ${logFile}:\n${tail(logFile, 10)}`);
     }
   }
 }

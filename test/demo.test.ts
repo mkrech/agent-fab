@@ -9,7 +9,7 @@ import type { RunState } from "../src/engine/types.ts";
 
 const dirs: string[] = [];
 const tempRepo = () => {
-  const dir = mkdtempSync(join(tmpdir(), "pi-fab-demo-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "agent-fab-demo-test-"));
   dirs.push(dir);
   return dir;
 };

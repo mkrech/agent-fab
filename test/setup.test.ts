@@ -6,9 +6,9 @@ import { join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { type Prompter, setupRepo } from "../src/board/setup.ts";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fab-setup-")));
+const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-setup-")));
 after(() => rmSync(root, { recursive: true, force: true }));
-const BIN = resolve(import.meta.dirname, "../bin/pi-fab.ts");
+const BIN = resolve(import.meta.dirname, "../bin/agent-fab.ts");
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const author = ["-c", "user.name=t", "-c", "user.email=t@t"];
@@ -34,7 +34,7 @@ async function setup(dir: string, options: { yes?: boolean; prompt?: Prompter; i
   return { code, out: lines.join("\n") };
 }
 
-describe("pi-fab init (guided setup)", () => {
+describe("agent-fab init (guided setup)", () => {
   it("creates a repo with a skeleton in an empty directory, shows check.sh and commits .board/", async () => {
     const dir = join(root, "calc");
     const prompt = scripted(true, "python", true);
@@ -46,7 +46,7 @@ describe("pi-fab init (guided setup)", () => {
     assert.ok(existsSync(join(dir, ".board", "workflows", "feature.dot")));
     assert.match(r.out, /3\. \.board\/check\.sh/);
     assert.match(r.out, /unittest/, "the content of check.sh is shown");
-    assert.equal(git(dir, "log", "--format=%s"), "Set up pi-fab\ninit");
+    assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\ninit");
     assert.equal(git(dir, "status", "--porcelain"), "");
     assert.equal(git(dir, "branch", "--show-current"), "main");
   });
@@ -65,7 +65,7 @@ describe("pi-fab init (guided setup)", () => {
     const r = await setup(dir, { prompt });
     assert.equal(r.code, 0, r.out);
     assert.match(prompt.asked[0]!, /Commit \.board\//);
-    assert.equal(git(dir, "log", "--format=%s"), "Set up pi-fab\nfirst");
+    assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\nfirst");
     assert.ok(git(dir, "show", "--name-only", "--format=", "HEAD").split("\n").every((f) => f.startsWith(".board/")));
     // a.txt stays changed but unstaged, b.txt stays staged: neither went into the commit
     assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }), " M a.txt\nA  b.txt\n");
@@ -96,7 +96,7 @@ describe("pi-fab init (guided setup)", () => {
     writeFileSync(join(dir, "package.json"), '{"name":"files","scripts":{"test":"node --test"}}\n');
     const r = await setup(dir, { yes: true });
     assert.equal(r.code, 0, r.out);
-    assert.equal(git(dir, "log", "--format=%s"), "Set up pi-fab\ninit");
+    assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\ninit");
     assert.match(git(dir, "show", "--name-only", "--format=", "HEAD~1"), /package\.json/);
     assert.match(readFileSync(join(dir, ".board", "check.sh"), "utf8"), /npm test/);
   });
@@ -107,7 +107,7 @@ describe("pi-fab init (guided setup)", () => {
     git(dir, "init", "-q", "-b", "main");
     const r = await setup(dir, { yes: true });
     assert.equal(r.code, 0, r.out);
-    assert.equal(git(dir, "log", "--format=%s"), "Set up pi-fab\ninit");
+    assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\ninit");
   });
 
   it("--yes with --node: skeleton without questions", async () => {
@@ -133,12 +133,12 @@ describe("pi-fab init (guided setup)", () => {
     assert.equal(existsSync(join(dir, ".git")), false);
   });
 
-  it("the command: pi-fab init --yes --python <dir>", () => {
+  it("the command: agent-fab init --yes --python <dir>", () => {
     const dir = join(root, "cli");
     const r = spawnSync(process.execPath, [BIN, "init", "--yes", "--python", dir], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.ok(existsSync(join(dir, "pyproject.toml")));
-    assert.equal(git(dir, "log", "--format=%s"), "Set up pi-fab\ninit");
+    assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\ninit");
     const bad = spawnSync(process.execPath, [BIN, "init", "--rust", dir], { encoding: "utf8" });
     assert.equal(bad.status, 2);
   });

@@ -1,4 +1,4 @@
-// Control client: talks to a running pi-fab over its socket (see protocol.ts). Used by the pi
+// Control client: talks to a running agent-fab over its socket (see protocol.ts). Used by the pi
 // extension; has no dependencies besides Node.
 
 import { readdirSync, unlinkSync } from "node:fs";
@@ -64,7 +64,7 @@ export class BoardClient {
     this.pending.delete(id);
     clearTimeout(p.timer);
     const error = msg.error as { message?: string } | undefined;
-    if (error) p.reject(new Error(error.message ?? "Error from pi-fab"));
+    if (error) p.reject(new Error(error.message ?? "Error from agent-fab"));
     else p.resolve(msg.result);
   }
 
@@ -73,7 +73,7 @@ export class BoardClient {
     this.closed = true;
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
-      p.reject(new Error("pi-fab closed the connection"));
+      p.reject(new Error("agent-fab closed the connection"));
     }
     this.pending.clear();
     for (const l of this.closeListeners) l();
@@ -84,12 +84,12 @@ export class BoardClient {
   }
 
   request<T>(method: string, params?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
-    if (this.closed) return Promise.reject(new Error("Connection to pi-fab is closed"));
+    if (this.closed) return Promise.reject(new Error("Connection to agent-fab is closed"));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`pi-fab did not answer ${method} in time`));
+        reject(new Error(`agent-fab did not answer ${method} in time`));
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.socket.write(`${JSON.stringify({ id, method, ...(params !== undefined ? { params } : {}) })}\n`);

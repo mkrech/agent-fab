@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
-import { type CommandOptions, type Executors, type LlmSessionOptions, ModelError, type RunState } from "../src/engine/types.ts";
+import { type CommandOptions, type Executors, type LlmSessionOptions, type LogEntry, ModelError, type RunState } from "../src/engine/types.ts";
 import { loadWorkflowSource } from "../src/workflow/load.ts";
+import { str } from "../src/workflow/model.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
@@ -41,10 +42,10 @@ function mockExecutors(
   const executors: Executors = {
     async openSession(options) {
       rec.sessionsOpened.push(options.nodeId);
-      const resumed = options.resumeSessionFile !== undefined && opts.resumable === true;
+      const resumed = options.resume !== undefined && opts.resumable === true;
       let release: (() => void) | undefined;
       return {
-        sessionFile: resumed ? options.resumeSessionFile! : `/tmp/sessions/${options.nodeId}-${rec.sessionsOpened.length}.jsonl`,
+        resume: resumed ? options.resume! : `/tmp/sessions/${options.nodeId}-${rec.sessionsOpened.length}.jsonl`,
         resumed,
         async prompt(text) {
           const nodeId = currentNode() || options.nodeId;
@@ -85,7 +86,7 @@ function mockExecutors(
   return { executors, rec };
 }
 
-function setup(source: string, script: Script, inputs: Record<string, string> = {}) {
+function setup(source: string, script: Script, inputs: Record<string, string> = {}, wrap?: (e: Executors) => Executors) {
   const { workflow, diagnostics } = loadWorkflowSource(source);
   assert.ok(workflow);
   assert.deepEqual(diagnostics.filter((d) => d.level === "error"), []);
@@ -102,8 +103,9 @@ function setup(source: string, script: Script, inputs: Record<string, string> = 
     inputs,
   });
   const { executors, rec } = mockExecutors(script, () => state.currentNode ?? "");
-  const runner = new WorkflowRunner(workflow, state, executors);
-  return { runner, state, rec };
+  const logs: LogEntry[] = [];
+  const runner = new WorkflowRunner(workflow, state, wrap ? wrap(executors) : executors, { onLog: (e) => logs.push(e) });
+  return { runner, state, rec, logs };
 }
 
 async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
@@ -348,9 +350,11 @@ describe("WorkflowRunner", () => {
     assert.equal(opt("implement").thinking, "xhigh");
     const simplify = rec.prompts.find((p) => p.nodeId === "simplify_opus")!.text;
     assert.match(simplify, /Use the `subagent` tool/);
-    assert.match(simplify, /git diff "\$PI_FAB_BASE_BRANCH"\.\.\.HEAD/, "diff against the base, not against the last checkpoint");
+    assert.match(simplify, /git diff "\$AGENT_FAB_BASE_BRANCH"\.\.\.HEAD/, "diff against the base, not against the last checkpoint");
     assert.doesNotMatch(simplify, /Use the \$\{AGENT_TOOL_NAME\} tool/, "Fabro's placeholder is replaced");
-    const env = { PI_FAB_RUN_ID: "f1", PI_FAB_TITLE: "Calculator", PI_FAB_BRANCH: "run/f1", PI_FAB_BASE_BRANCH: "main" };
+    const vars = { RUN_ID: "f1", TITLE: "Calculator", BRANCH: "run/f1", BASE_BRANCH: "main" };
+    // both names: AGENT_FAB_* and, for scripts written for pi-fab, PI_FAB_*
+    const env = Object.fromEntries(Object.entries(vars).flatMap(([k, v]) => [[`AGENT_FAB_${k}`, v], [`PI_FAB_${k}`, v]]));
     assert.deepEqual(rec.envs[0], env, "commands know run and base branch");
     assert.deepEqual(opt("simplify_opus").env, env, "pi sessions get the same environment");
     for (const id of ["toolchain", "preflight_compile", "preflight_lint", "fix_lints", "implement", "simplify_opus", "simplify_sol"]) {
@@ -526,16 +530,38 @@ describe("WorkflowRunner", () => {
       await done;
       state.status = "interrupted";
       assert.ok(state.threads?.impl, "thread info saved");
-      state.threads!.impl!.sessionFile = "/tmp/impl.jsonl";
+      state.threads!.impl!.resume = "/tmp/impl.jsonl";
 
       const { workflow } = loadWorkflowSource(FEATURE);
       const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: true });
       const final = await new WorkflowRunner(workflow!, state, executors).run();
       assert.equal(final.status, "succeeded", final.error);
       const resumedPrompt = rec.prompts[0]!;
-      assert.equal(resumedPrompt.options.resumeSessionFile, "/tmp/impl.jsonl");
+      assert.equal(resumedPrompt.options.resume, "/tmp/impl.jsonl");
       assert.doesNotMatch(resumedPrompt.text, /Context from the run so far/, "resumed session: no preamble");
       assert.match(resumedPrompt.text, /New since your last stage[\s\S]*checks \(command\): failed/);
+    });
+
+    it("reopens a thread saved by agent-fab 0.6.1 (sessionFile) and stores it as resume", async () => {
+      const { runner, state } = setup(FEATURE, { commands: { "npm test": [1, 0] }, hang: ["fix"] }, { task: "x" });
+      const done = runner.run();
+      await waitFor(() => state.status === "waiting");
+      runner.answer(state.pending!.id, { value: "[A] Accept" });
+      await waitFor(() => state.currentNode === "fix");
+      await runner.cancel();
+      await done;
+      state.status = "interrupted";
+      // a run file written by 0.6.1 has only sessionFile
+      state.threads!.impl = { sessionFile: "/tmp/old.jsonl", lastIndex: state.threads!.impl!.lastIndex };
+
+      const { workflow } = loadWorkflowSource(FEATURE);
+      const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: true });
+      const final = await new WorkflowRunner(workflow!, state, executors).run();
+      assert.equal(final.status, "succeeded", final.error);
+      assert.equal(rec.prompts[0]!.options.resume, "/tmp/old.jsonl");
+      assert.doesNotMatch(rec.prompts[0]!.text, /Context from the run so far/, "resumed session: no preamble");
+      assert.equal(final.threads?.impl?.resume, "/tmp/old.jsonl");
+      assert.equal(final.threads?.impl?.sessionFile, undefined);
     });
 
     it("starts fresh with a detailed preamble without a saved session", async () => {
@@ -547,7 +573,7 @@ describe("WorkflowRunner", () => {
       await runner.cancel();
       await done;
       state.status = "interrupted";
-      state.threads!.impl!.sessionFile = "/does/not/exist.jsonl";
+      state.threads!.impl!.resume = "/does/not/exist.jsonl";
 
       const { workflow } = loadWorkflowSource(FEATURE);
       const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: false });
@@ -567,23 +593,66 @@ describe("WorkflowRunner", () => {
     });
   });
 
-  it("passes pi.extensions, pi.skills and pi.mcp on as pi arguments", async () => {
-    const { runner, rec } = setup(
-      `digraph P { graph [pi.extensions=none, pi.mcp=false]
-        start [shape=Mdiamond] exit [shape=Msquare]
-        a [prompt="a"]
-        b [prompt="b", pi.extensions="builtin:mcp", pi.skills=none, pi.mcp=true]
-        c [prompt="c", pi.extensions=all, pi.mcp=true]
-        start -> a -> b -> c -> exit }`,
+  it("hands the node's and the graph's attributes to the backend and logs its settings", async () => {
+    const seen: string[] = [];
+    const { runner, logs } = setup(
+      `digraph X { graph [team="blue"] start [shape=Mdiamond] exit [shape=Msquare]
+        a [prompt="a", flavor="mild"]
+        start -> a -> exit }`,
       {},
+      {},
+      (e) => ({
+        ...e,
+        async openSession(options) {
+          seen.push(`${str(options.attrs!.node, "flavor")}/${str(options.attrs!.graph, "team")}`);
+          return { ...(await e.openSession(options)), settings: "no MCP" };
+        },
+      }),
     );
     const final = await runner.run();
     assert.equal(final.status, "succeeded", final.error);
-    const args = (id: string) => rec.prompts.find((p) => p.nodeId === id)!.options.resourceArgs;
-    assert.deepEqual(args("a"), ["--no-extensions", "--no-mcp"]);
-    assert.deepEqual(args("b"), ["--no-extensions", "-e", "builtin:mcp", "--no-skills"]);
-    assert.equal(args("c"), undefined, "pi default: no additional arguments");
+    assert.deepEqual(seen, ["mild/blue"]);
+    assert.ok(logs.some((e) => e.text === "▶ a (agent · no MCP)"), logs.map((e) => e.text).join("\n"));
   });
+
+  it("hands the agent attribute to the executors and records it on the run", async () => {
+    const { runner, rec, state, logs } = setup(
+      `digraph A { start [shape=Mdiamond] exit [shape=Msquare]
+        a [prompt="a"] b [prompt="b", agent=opencode]
+        start -> a -> b -> exit }`,
+      {},
+      {},
+      (e) => ({ ...e, defaultAgent: "pi" }),
+    );
+    const final = await runner.run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.deepEqual(rec.prompts.map((p) => p.options.agent), ["pi", "opencode"], "the default when a node names none");
+    assert.equal(state.agent, "opencode");
+    const starts = logs.filter((e) => e.text.startsWith("▶")).map((e) => e.text);
+    assert.deepEqual(starts, ["▶ a (agent)", "▶ b (agent · opencode)"], "the default agent is not named");
+  });
+
+  it("names the agent that asks in its question", async () => {
+    const { runner, state } = setup(
+      `digraph Q { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=opencode] start -> a -> exit }`,
+      {},
+      {},
+      (e) => ({
+        ...e,
+        async openSession(options) {
+          const session = await e.openSession(options);
+          return { ...session, prompt: async (text: string) => (await options.onUiRequest({ id: "u", method: "confirm", title: "Allow?" }), session.prompt(text)) };
+        },
+      }),
+    );
+    const done = runner.run();
+    await waitFor(() => state.status === "waiting");
+    assert.equal(state.pending?.kind, "extension");
+    assert.equal(state.pending?.agent, "opencode");
+    runner.answer(state.pending!.id, { value: "yes" });
+    assert.equal((await done).status, "succeeded");
+  });
+
 
   it("asks again for missing routing JSON and fails after output_retries", async () => {
     const { runner, rec } = setup(

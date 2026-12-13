@@ -1,23 +1,28 @@
-// Which pi models a workflow uses: the (provider, model) pairs of its agent and prompt nodes,
+// Which models a workflow uses: the (agent, provider, model) triples of its agent and prompt nodes,
 // resolved like WorkflowRunner.resolveModel does (node attributes before the stylesheet).
 // Used by the model check before a run starts.
 
-import { type Workflow, str } from "./model.ts";
+import { type Workflow, agentOf, str } from "./model.ts";
 import { parseStylesheet, resolveStyle, type StyleRule } from "./stylesheet.ts";
 import { render, type TemplateScope } from "./template.ts";
 
 export interface ModelRef {
+  /** Agent backend (agent attribute); undefined: the default */
+  agent?: string;
   provider?: string;
   model?: string;
 }
 
 export function modelKey(ref: ModelRef): string {
-  return `${ref.provider ?? ""}/${ref.model ?? ""}`;
+  return `${ref.agent ?? ""}:${ref.provider ?? ""}/${ref.model ?? ""}`;
 }
 
-export function describeModel(ref: ModelRef): string {
-  if (!ref.provider && !ref.model) return "pi default model";
-  return [ref.provider, ref.model].filter(Boolean).join("/");
+/** "kiro/claude-sonnet-5-5", "pi default model"; the agent is named when it is not the default */
+export function describeModel(ref: ModelRef, defaultAgent?: string): string {
+  const agent = ref.agent ?? defaultAgent;
+  if (!ref.provider && !ref.model) return agent ? `${agent} default model` : "default model";
+  const model = [ref.provider, ref.model].filter(Boolean).join("/");
+  return ref.agent && ref.agent !== defaultAgent ? `${ref.agent}: ${model}` : model;
 }
 
 /**
@@ -44,7 +49,8 @@ export function workflowModels(workflow: Workflow, scope: TemplateScope): ModelR
     const style = node.scope ? {} : resolveStyle(sheet, { id: node.id, shape: node.shape, classes: node.classes });
     const model = str(node.attrs, "model") ?? style.model;
     const provider = str(node.attrs, "provider") ?? style.provider;
-    const ref: ModelRef = { ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
+    const agent = agentOf(node.attrs, node.scope ? {} : workflow.attrs);
+    const ref: ModelRef = { ...(agent ? { agent } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
     seen.set(modelKey(ref), ref);
   }
   return [...seen.values()];

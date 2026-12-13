@@ -1,4 +1,4 @@
-// RemoteBoard: the Board of a repo whose runs live in its daemon (pi-fab serve). It mirrors the
+// RemoteBoard: the Board of a repo whose runs live in its daemon (agent-fab serve). It mirrors the
 // run states from "board" events, so the TUI reads them synchronously as from a RunManager, keeps
 // the log of the run the watch view shows ("log" events), and sends every action as a "call".
 // Workflows are files: it lists them itself.
@@ -35,17 +35,17 @@ export class RemoteBoard implements Board {
 
   /**
    * Connect to the daemon on a socket and wait for the first board. With version, refuses a
-   * daemon of another pi-fab version (it would serve other code than this TUI expects).
+   * daemon of another agent-fab version (it would serve other code than this TUI expects).
    */
   static async connect(path: string, options: { version?: string; timeoutMs?: number } = {}): Promise<RemoteBoard> {
     const client = await BoardClient.connect(path, options.timeoutMs);
     try {
       const info = await client.hello();
-      if (!info.daemon) throw new Error(`${info.repo} is open in a pi-fab board without a daemon (PID ${info.pid}); quit that board first`);
+      if (!info.daemon) throw new Error(`${info.repo} is open in a agent-fab board without a daemon (PID ${info.pid}); quit that board first`);
       if (options.version && info.version !== options.version) {
         throw new DaemonVersionError(
-          `The daemon for ${info.repo} runs pi-fab ${info.version ?? "(older)"}, this is ${options.version}. ` +
-            "Stop it with pi-fab stop (running runs are interrupted and can be resumed), then start pi-fab again.",
+          `The daemon for ${info.repo} runs agent-fab ${info.version ?? "(older)"}, this is ${options.version}. ` +
+            "Stop it with agent-fab stop (running runs are interrupted and can be resumed), then start agent-fab again.",
         );
       }
       const board = new RemoteBoard(info.repo, client, info);

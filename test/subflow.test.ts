@@ -19,7 +19,7 @@ after(() => {
 });
 
 function files(map: Record<string, string>): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "pi-fab-subflow-")));
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-subflow-")));
   roots.push(d);
   for (const [name, text] of Object.entries(map)) writeFileSync(join(d, name), text);
   return d;

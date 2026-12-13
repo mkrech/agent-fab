@@ -306,7 +306,7 @@ class DemoManager extends RunManager {
 
 export function createDemoManager(): RunManager {
   // named like a repo, since run cards and the board show the repo's name
-  const repo = join(mkdtempSync(join(tmpdir(), "pi-fab-demo-")), "api-server");
+  const repo = join(mkdtempSync(join(tmpdir(), "agent-fab-demo-")), "api-server");
   mkdirSync(repo);
   const starts = seedDemoBacklog(repo);
   const manager = new DemoManager({ repo, noGit: true, executors: demoExecutors });

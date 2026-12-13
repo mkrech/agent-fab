@@ -13,12 +13,12 @@ body:
     id: reproduce
     attributes:
       label: How to reproduce
-      description: Steps, and the workflow (`.dot`) if it is your own. Does it happen in `pi-fab --demo` too?
+      description: Steps, and the workflow (`.dot`) if it is your own. Does it happen in `agent-fab --demo` too?
   - type: input
     id: versions
     attributes:
       label: Versions
-      description: "pi-fab (npm ls -g pi-fab), pi (pi --version), node --version, git --version"
+      description: "agent-fab (npm ls -g agent-fab), pi (pi --version), node --version, git --version"
     validations:
       required: true
   - type: input

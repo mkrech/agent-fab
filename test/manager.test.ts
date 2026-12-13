@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS, RunManager, escapeGitignore } from "../src/board/manager.ts";
-import type { Executors, RunState } from "../src/engine/types.ts";
+import type { AgentBackend, Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
 import { deliveryUnavailableReason, loadRunWorkflow } from "../src/workflow/load.ts";
@@ -25,7 +25,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 function makeRepo(): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fab-test-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-test-")));
   roots.push(root);
   const repo = join(root, "app");
   mkdirSync(repo);
@@ -111,7 +111,7 @@ describe("RunManager with git", () => {
     assert.deepEqual(state.diff, { files: 1, added: 1, removed: 0 });
 
     const log = git(state.worktree, "log", "--format=%s", "main..HEAD");
-    assert.match(log, /pi-fab\(.+\): implement #1/);
+    assert.match(log, /agent-fab\(.+\): implement #1/);
 
     // State lives under .board/runs and is excluded from git locally
     assert.ok(existsSync(join(repo, ".board", "runs", `${state.id}.json`)));
@@ -121,7 +121,7 @@ describe("RunManager with git", () => {
     assert.equal(readFileSync(join(repo, "feature.txt"), "utf8"), "new\n");
     assert.ok(!existsSync(state.worktree), "worktree is removed");
     assert.equal(git(repo, "branch", "--list", state.branch).trim(), "", "run branch is deleted");
-    assert.match(git(repo, "log", "-1", "--format=%s"), /pi-fab: Feature X/);
+    assert.match(git(repo, "log", "-1", "--format=%s"), /agent-fab: Feature X/);
     assert.equal(manager.list().length, 0);
   });
 
@@ -181,6 +181,74 @@ describe("RunManager with git", () => {
     const manager = new RunManager({ repo: makeRepo(), executors: fakeExecutors });
     const result = await manager.checkAllModels();
     assert.equal(result.state, "ok");
+  });
+
+  it("runs the model check and the sessions through the agent backend it is given", async () => {
+    const checked: string[] = [];
+    const opened: string[] = [];
+    const backend: AgentBackend = {
+      id: "fake",
+      async checkModel(ref) {
+        checked.push(ref.model ?? "default");
+      },
+      async openSession(options) {
+        opened.push(options.nodeId);
+        return {
+          resumed: false,
+          prompt: async () => {
+            writeFileSync(join(options.cwd, "feature.txt"), "new\n");
+            return { text: "done", aborted: false };
+          },
+          steer: async () => {},
+          followUp: async () => {},
+          abort: async () => {},
+          close: async () => {},
+        };
+      },
+    };
+    const manager = new RunManager({ repo: makeRepo(), backends: [backend] });
+    assert.equal((await manager.checkAllModels()).state, "ok");
+    assert.ok(checked.length > 0, "models checked by the backend");
+    const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
+    const run = await manager.createRun(mini.path, "A", { task: "A" });
+    await waitFor(() => run.status !== "running");
+    assert.equal(opened[0], "implement", "sessions opened by the backend");
+  });
+
+  it("checks each model with its agent's backend and refuses workflows with an unknown agent", async () => {
+    const repo = makeRepo();
+    writeFileSync(
+      join(repo, ".board", "workflows", "mixed.dot"),
+      `digraph Mixed { graph [goal="{{ inputs.task }}"] start [shape=Mdiamond] exit [shape=Msquare]
+        plan [prompt="Plan", model="m-plan"] again [prompt="Again", agent=first, model="m-plan"]
+        build [prompt="Build", agent=second, model="m-build"]
+        start -> plan -> again -> build -> exit }`,
+    );
+    writeFileSync(
+      join(repo, ".board", "workflows", "unknown.dot"),
+      `digraph Unknown { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=kiro] start -> a -> exit }`,
+    );
+    const checks: string[] = [];
+    const backend = (id: string): AgentBackend => ({
+      id,
+      async checkModel(ref) {
+        checks.push(`${id}:${ref.model ?? "default"}`);
+      },
+      async openSession() {
+        throw new Error("no sessions in this test");
+      },
+    });
+    const manager = new RunManager({ repo, backends: [backend("first"), backend("second")] });
+    const result = await manager.checkAllModels();
+    assert.equal(result.state, "ok");
+    assert.ok(checks.includes("first:m-plan") && checks.includes("second:m-build"), checks.join(", "));
+    assert.equal(checks.filter((c) => c === "first:m-plan").length, 1, "no agent and agent=first (the default) are one model");
+    assert.ok(!checks.some((c) => c.startsWith("second:") && c !== "second:m-build"), "only nodes with agent=second go to second");
+    assert.ok(result.state === "ok" && result.models.includes("second: m-build") && result.models.includes("m-plan"));
+
+    const unknown = manager.listWorkflows().find((w) => w.name === "Unknown")!;
+    assert.deepEqual(unknown.load.diagnostics.filter((d) => d.level === "error").map((d) => d.message), [`"a": unknown agent "kiro" (available: first, second)`]);
+    await assert.rejects(manager.createRun(unknown.path, "X", {}), /unknown agent "kiro"/);
   });
 
   it("aborts on merge conflicts without touching the repo", async () => {
@@ -690,7 +758,7 @@ describe("RunManager with git", () => {
   });
 
   it("rejects repos without a commit", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fab-empty-")));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-empty-")));
     roots.push(root);
     git(root, "init", "-q");
     const manager = new RunManager({ repo: root, executors: fakeExecutors });
@@ -784,7 +852,7 @@ describe("RunManager: worktree directory edge cases", () => {
 
 describe("escapeGitignore", () => {
   it("makes the repo-root pattern match repo names with pattern characters literally", () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fab-ign-")));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-ign-")));
     roots.push(root);
     git(root, "init", "-q");
     for (const name of ["app[1]", "a*b", "plain", "q?x"]) {

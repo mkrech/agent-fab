@@ -4,14 +4,13 @@
 
 import { randomUUID } from "node:crypto";
 import { buildGate, matchOption } from "../workflow/human.ts";
-import { type Workflow, type WorkflowEdge, type WorkflowNode, bool, graphAttrs, int, outgoing, parseDuration, startNode, str } from "../workflow/model.ts";
+import { type Workflow, type WorkflowEdge, type WorkflowNode, agentOf, bool, graphAttrs, int, outgoing, parseDuration, startNode, str } from "../workflow/model.ts";
 import { type Outcome, type RoutingDirective, extractDirective } from "../workflow/routing.ts";
 import { type StageOutcome, retryTarget, selectNext } from "../workflow/select.ts";
 import { evaluateCondition } from "../workflow/condition.ts";
 import { innermostHouse, isDeliverySubflow } from "../workflow/subflow.ts";
 import { parseStylesheet, resolveStyle } from "../workflow/stylesheet.ts";
 import { type TemplateScope, pythonQuote, render, shellQuote } from "../workflow/template.ts";
-import { describePiResources, piResourceArgs, resolvePiResources } from "../workflow/pi-resources.ts";
 import { budgetStatus, buildDelta, buildPreamble, routingContract } from "./preamble.ts";
 import type {
   Executors,
@@ -27,6 +26,7 @@ import type {
 } from "./types.ts";
 import { ModelError, PHASES, type Phase } from "./types.ts";
 import { DELIVERY_KEY, DELIVERY_NODE_KEY, UPDATE_BASE_KEY, UPDATE_NODE_KEY, inDelivery, inUpdate, prUrlOf } from "./state.ts";
+import { fabVars } from "../env.ts";
 
 export interface RunnerOptions {
   onChange?: (state: RunState) => void;
@@ -811,7 +811,7 @@ export class WorkflowRunner {
     const versions = (this.state.versions ??= []);
     const n = versions.length + 1;
     try {
-      await this.executors.checkpoint?.(this.state.worktree, `pi-fab(${this.state.id}): v${n}`);
+      await this.executors.checkpoint?.(this.state.worktree, `agent-fab(${this.state.id}): v${n}`);
       const head = await this.executors.head(this.state.worktree);
       const last = versions.at(-1);
       if (last && last.commit === head) {
@@ -1071,11 +1071,12 @@ export class WorkflowRunner {
     }
   }
 
-  /** Dialogs from pi extensions (select/confirm/input/editor) show up as a question on the board */
-  private async handleUiRequest(nodeId: string, stage: StageRecord, request: UiRequest): Promise<UiResponse> {
+  /** Dialogs of the agent (pi: of pi extensions; select/confirm/input/editor) show up as a question on the board */
+  private async handleUiRequest(nodeId: string, stage: StageRecord, request: UiRequest, agent?: string): Promise<UiResponse> {
     const question: PendingQuestion = {
       id: randomUUID(),
       kind: "extension",
+      ...(agent ? { agent } : {}),
       nodeId,
       title: request.title,
       ...(request.message ? { message: request.message } : {}),
@@ -1146,8 +1147,7 @@ export class WorkflowRunner {
     // Prompt nodes always run in a separate session without tools.
     const threadKey = kind === "agent" && fidelity === "full" ? (threadId ?? runThread(node)) : undefined;
     const modelInfo = this.resolveModel(node);
-    const resources = resolvePiResources(node.attrs, graph);
-    const resourceArgs = piResourceArgs(resources);
+    const agent = agentOf(node.attrs, graph) ?? this.executors.defaultAgent;
     this.state.context["internal.fidelity"] = fidelity;
     if (threadKey) this.state.context["internal.thread_id"] = threadKey;
 
@@ -1156,30 +1156,32 @@ export class WorkflowRunner {
     const stageIndex = this.state.history.indexOf(stage);
 
     // After a restart: reopen the saved thread session
-    const resumeFile = !existing && saved?.sessionFile ? saved.sessionFile : undefined;
+    const savedResume = saved?.resume ?? saved?.sessionFile;
+    const resumeToken = !existing && savedResume ? savedResume : undefined;
     const session = existing ?? (await this.executors.openSession({
       runId: this.state.id,
       nodeId: node.id,
       kind,
+      ...(agent ? { agent } : {}),
+      attrs: { node: node.attrs, graph },
       cwd: this.state.worktree,
       ...modelInfo,
-      ...(resourceArgs.length > 0 ? { resourceArgs } : {}),
-      ...(resumeFile ? { resumeSessionFile: resumeFile } : {}),
+      ...(resumeToken ? { resume: resumeToken } : {}),
       env: this.runEnv(),
-      sessionName: `pi-fab · ${this.state.title} · ${threadKey ?? node.id}`,
+      sessionName: `agent-fab · ${this.state.title} · ${threadKey ?? node.id}`,
       onLog: (entry) => this.log(entry),
       onStats: (stats) => this.updateStats(threadKey ?? `${node.id}#${stage.visit}`, stats),
-      onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request),
+      onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request, agent),
     }));
-    const continued = existing !== undefined || (resumeFile !== undefined && session.resumed === true);
-    if (resumeFile) {
+    const continued = existing !== undefined || (resumeToken !== undefined && session.resumed === true);
+    if (resumeToken) {
       this.log({ kind: "info", text: continued ? `Session of thread ${threadKey} resumed` : `Session of thread ${threadKey} not found, new session with summary` });
     }
     if (threadKey && !existing) {
       this.threads.set(threadKey, session);
       this.state.threads ??= {};
       this.state.threads[threadKey] = {
-        ...(session.sessionFile ? { sessionFile: session.sessionFile } : {}),
+        ...(session.resume ? { resume: session.resume } : {}),
         lastIndex: saved?.lastIndex ?? stageIndex,
       };
     }
@@ -1193,7 +1195,7 @@ export class WorkflowRunner {
       const house = innermostHouse(node);
       const subGoal = house ? this.state.context[subKey(house, "goal")] : undefined;
       const sub = house && typeof subGoal === "string" ? { name: this.workflow.subflows?.get(house)?.name ?? house, goal: subGoal } : undefined;
-      head.push(buildPreamble(this.state, resumeFile ? "summary:high" : fidelity, sub));
+      head.push(buildPreamble(this.state, resumeToken ? "summary:high" : fidelity, sub));
     } else {
       // everything since this thread's last stage (also across a restart)
       const delta = buildDelta(this.state, (saved?.lastIndex ?? stageIndex) + 1, stageIndex);
@@ -1210,18 +1212,19 @@ export class WorkflowRunner {
 
     this.activeSession = session;
     if (modelInfo.model) this.state.model = modelInfo.model;
-    // In a thread, the resources of the node that opened the session apply
-    const resourceText = existing ? "" : describePiResources(resources);
+    if (agent) this.state.agent = agent;
+    // In a thread, the settings of the node that opened the session apply
+    const resourceText = existing ? "" : (session.settings ?? "");
     this.log({
       kind: "info",
-      text: `▶ ${node.id} (${kind}${modelInfo.model ? ` · ${modelInfo.model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,
+      text: `▶ ${node.id} (${kind}${agent && agent !== this.executors.defaultAgent ? ` · ${agent}` : ""}${modelInfo.model ? ` · ${modelInfo.model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,
     });
     const timeoutMs = parseDuration(str(node.attrs, "timeout"));
     let timedOut = false;
     const timer = timeoutMs
       ? setTimeout(() => {
           timedOut = true;
-          this.log({ kind: "error", text: `${node.id}: timeout after ${str(node.attrs, "timeout")}, cancelling pi` });
+          this.log({ kind: "error", text: `${node.id}: timeout after ${str(node.attrs, "timeout")}, cancelling the agent` });
           void session.abort();
         }, timeoutMs)
       : undefined;
@@ -1285,20 +1288,15 @@ export class WorkflowRunner {
 
   // ---------------------------------------------------------------- Helpers
 
-  /** Environment for commands and pi: run, title, branch and base branch (e.g. for git diff "$PI_FAB_BASE_BRANCH"...HEAD) */
+  /** Environment for commands and agents: run, title, branch and base branch (e.g. for git diff "$AGENT_FAB_BASE_BRANCH"...HEAD), also as PI_FAB_* */
   private runEnv(): Record<string, string> {
-    return {
-      PI_FAB_RUN_ID: this.state.id,
-      PI_FAB_TITLE: this.state.title,
-      PI_FAB_BRANCH: this.state.branch,
-      PI_FAB_BASE_BRANCH: this.state.baseBranch,
-    };
+    return fabVars({ RUN_ID: this.state.id, TITLE: this.state.title, BRANCH: this.state.branch, BASE_BRANCH: this.state.baseBranch });
   }
 
   private async checkpoint(node: WorkflowNode): Promise<void> {
     if (!this.executors.checkpoint) return;
     try {
-      const committed = await this.executors.checkpoint(this.state.worktree, `pi-fab(${this.state.id}): ${node.id} #${this.state.visits[node.id] ?? 1}`);
+      const committed = await this.executors.checkpoint(this.state.worktree, `agent-fab(${this.state.id}): ${node.id} #${this.state.visits[node.id] ?? 1}`);
       if (committed) this.log({ kind: "info", text: `Checkpoint committed after ${node.id}` });
     } catch (err) {
       this.log({ kind: "error", text: `Checkpoint failed: ${(err as Error).message}` });

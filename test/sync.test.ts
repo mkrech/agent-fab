@@ -22,7 +22,7 @@ function git(cwd: string, ...args: string[]): string {
 
 /** Repo with main and a run worktree on run/r1, each with its own change */
 function setup(mainFile: string, mainText: string) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fab-sync-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-sync-")));
   roots.push(root);
   const repo = join(root, "app");
   mkdirSync(repo);
@@ -48,7 +48,7 @@ describe("implement-plan: verify (merge in base, build, lint, check)", () => {
   const fabro = loadWorkflowFile(join(BUNDLED_WORKFLOWS, "implement-plan.dot")).workflow!;
   const VERIFY = str(fabro.nodes.get("verify")!.attrs, "script")!;
   const verify = (cwd: string) =>
-    runShell({ cwd, script: VERIFY, language: "shell", env: { PI_FAB_BASE_BRANCH: "main" }, signal: new AbortController().signal, onOutput: () => {} });
+    runShell({ cwd, script: VERIFY, language: "shell", env: { AGENT_FAB_BASE_BRANCH: "main" }, signal: new AbortController().signal, onOutput: () => {} });
   const board = (wt: string, files: Record<string, string>) => {
     mkdirSync(join(wt, ".board"), { recursive: true });
     for (const [name, text] of Object.entries(files)) writeFileSync(join(wt, ".board", name), text);

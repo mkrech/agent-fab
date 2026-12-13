@@ -1,26 +1,26 @@
 # Getting started
 
-Setting up a repo for pi-fab, what it needs, and where its files go.
+Setting up a repo for agent-fab, what it needs, and where its files go.
 
 ## Install
 
-You need Node ≥ 22.18, git ≥ 2.38 (for `git merge-tree --write-tree`), and a configured pi (`pi` in PATH; another command with `--pi <command>` or `PI_FAB_PI`).
+You need Node ≥ 22.18, git ≥ 2.38 (for `git merge-tree --write-tree`), and a configured pi (`pi` in PATH; another command with `--pi <command>` or `AGENT_FAB_PI`), or opencode instead (`agent-fab --agent opencode`, see [Agent per run or node](workflows.md#agent-per-run-or-node)).
 
 ```bash
-npm install -g pi-fab           # the pi-fab command
-pi install npm:pi-fab           # optional: control running boards from pi, see Control from pi
+npm install -g agent-fab           # the agent-fab command
+pi install npm:agent-fab           # optional: control running boards from pi, see Control from pi
 
-pi-fab --demo                   # look around first: simulated runs, no pi, no tokens
+agent-fab --demo                   # look around first: simulated runs, no pi, no tokens
 ```
 
 ## Your first project
 
 ```bash
-pi-fab init ~/calc              # set up the repo step by step (creates it if needed)
-pi-fab ~/calc                   # open the board
+agent-fab init ~/calc              # set up the repo step by step (creates it if needed)
+agent-fab ~/calc                   # open the board
 ```
 
-`pi-fab init` walks through the setup and asks before it changes anything:
+`agent-fab init` walks through the setup and asks before it changes anything:
 
 ```
 1. Git repository
@@ -28,7 +28,7 @@ pi-fab ~/calc                   # open the board
   ? Project type for the skeleton (project file, README, .gitignore)
     1) node  2) python  3) plain (default): 2
   created: /Users/you/calc (branch main, python skeleton, first commit)
-2. pi-fab files
+2. agent-fab files
   .board/workflows/: 31 file(s) created
   .board/check.sh: created (template for python)
 3. .board/check.sh: every run's checks call it; it fails without tests. Adapt it to your project:
@@ -39,11 +39,11 @@ pi-fab ~/calc                   # open the board
 ```
 
 1. **Git repository**: uses the repo it finds, or offers to create one (`git init`, branch `main`). An empty directory gets a project skeleton (`node`, `python` or `plain`), a directory with files gets them as the first commit, and a repo without commits gets its first one.
-2. **pi-fab files**: copies the example workflows to `.board/workflows/` and writes a template `.board/check.sh` for the detected stack (Node, Python, Rust, Go). Files that exist are kept, so running `init` again only adds what is missing.
+2. **agent-fab files**: copies the example workflows to `.board/workflows/` and writes a template `.board/check.sh` for the detected stack (Node, Python, Rust, Go). Files that exist are kept, so running `init` again only adds what is missing.
 3. **check.sh**: shows the template. Every run's checks call it, and it fails without tests, so adapt it to your project.
 4. **Commit**: commits `.board/` and nothing else; other changes in the repo stay as they are.
 
-`pi-fab init --yes` takes every default without asking, `--node`, `--python` or `--plain` choose the skeleton, e.g. `pi-fab init --yes --python ~/calc`. Without a terminal and without `--yes`, `init` only copies the files into an existing repo.
+`agent-fab init --yes` takes every default without asking, `--node`, `--python` or `--plain` choose the skeleton, e.g. `agent-fab init --yes --python ~/calc`. Without a terminal and without `--yes`, `init` only copies the files into an existing repo.
 
 On the board, `n` writes a ticket to the backlog and `s` starts a run for it; from pi you can ask for the same (see [Control from pi](control-from-pi.md)). The keys are listed under [Controls](board.md#controls).
 
@@ -55,7 +55,7 @@ Requirements in the repo:
 
 ## pi packages
 
-pi-fab itself needs no pi extension, only a pi with at least one usable model. Its own extension lets pi control running boards, see [Control from pi](control-from-pi.md). For the example workflows these packages are useful (all user-wide; `pi list` shows what is installed):
+agent-fab itself needs no pi extension, only a pi with at least one usable model. Its own extension lets pi control running boards, see [Control from pi](control-from-pi.md). For the example workflows these packages are useful (all user-wide; `pi list` shows what is installed):
 
 | Package | Install | Purpose | Required? |
 |---|---|---|---|
@@ -65,15 +65,15 @@ pi-fab itself needs no pi extension, only a pi with at least one usable model. I
 
 The default model and thinking level live in `~/.pi/agent/settings.json` (`defaultProvider`, `defaultModel`, `defaultThinkingLevel`), see [Models](workflows.md#models). If a workflow restricts `pi.extensions`, the provider and subagent extensions must be in the list.
 
-The runs of a repo live in one daemon per repo (lock `.board/lock`), which `pi-fab` starts on demand; within it, any number of runs can run in parallel, and closing the board leaves them running (see [Runs in the background](board.md#runs-in-the-background)). For access from another machine, start pi-fab in a herdr pane.
+The runs of a repo live in one daemon per repo (lock `.board/lock`), which `agent-fab` starts on demand; within it, any number of runs can run in parallel, and closing the board leaves them running (see [Runs in the background](board.md#runs-in-the-background)). For access from another machine, start agent-fab in a herdr pane.
 
 ## Where the worktrees live
 
-By default each run gets a worktree next to the repo (`../<repo>-run-<id>`). To keep the parent directory clean, choose another directory with `--worktrees <dir>` or the environment variable `PI_FAB_WORKTREES` (the option wins):
+By default each run gets a worktree next to the repo (`../<repo>-run-<id>`). To keep the parent directory clean, choose another directory with `--worktrees <dir>` or the environment variable `AGENT_FAB_WORKTREES` (the option wins):
 
 ```bash
-pi-fab ~/my-repo --worktrees ~/worktrees           # ~/worktrees/my-repo-run-<id>
-PI_FAB_WORKTREES=.worktrees pi-fab ~/my-repo         # inside the repo
+agent-fab ~/my-repo --worktrees ~/worktrees           # ~/worktrees/my-repo-run-<id>
+AGENT_FAB_WORKTREES=.worktrees agent-fab ~/my-repo         # inside the repo
 ```
 
 Relative paths are relative to the repo; `--worktrees=<dir>` works too. A directory inside the repo is added to the repo's `info/exclude` (for `.` the pattern `/<repo>-run-*/`), so it does not appear as untracked. The setting applies to new runs; existing runs keep their worktree.
@@ -92,6 +92,6 @@ Relative paths are relative to the repo; `--worktrees=<dir>` works too. A direct
 | `.board/lock` | lock of the repo's daemon | no |
 | `.board/daemon.log` | log of the daemon | no |
 | `../<repo>-run-<id>/` | worktree of a run, branch `run/<id>`; elsewhere with `--worktrees` (see [Where the worktrees live](#where-the-worktrees-live)) | own branch |
-| `~/.pi-fab/boards/<repo>-<hash>.sock` | control socket of the repo's daemon, for the board and the [pi extension](control-from-pi.md) (outside the repo) | – |
+| `~/.agent-fab/boards/<repo>-<hash>.sock` | control socket of the repo's daemon, for the board and the [pi extension](control-from-pi.md) (outside the repo) | – |
 
-pi-fab excludes the local entries (`runs/`, `sessions/`, `lock`, `lock.takeover`, `daemon.log` and a worktree directory inside the repo) via `.git/info/exclude`; the repo's `.gitignore` stays unchanged.
+agent-fab excludes the local entries (`runs/`, `sessions/`, `lock`, `lock.takeover`, `daemon.log` and a worktree directory inside the repo) via `.git/info/exclude`; the repo's `.gitignore` stays unchanged.

@@ -17,7 +17,7 @@ export type NodeType =
   | "wait"
   | "stack.manager_loop";
 
-/** Node types that pi-fab can execute in version 1 */
+/** Node types that agent-fab can execute in version 1 */
 export const SUPPORTED_TYPES: ReadonlySet<NodeType> = new Set([
   "start",
   "exit",
@@ -228,6 +228,14 @@ export function outgoing(workflow: Workflow, nodeId: string): WorkflowEdge[] {
 
 export function startNode(workflow: Workflow): WorkflowNode | undefined {
   return [...workflow.nodes.values()].find((n) => n.type === "start" && !n.scope);
+}
+
+/**
+ * The agent backend of an LLM node: its agent attribute, otherwise the graph's (agent="opencode").
+ * undefined: the board's default agent.
+ */
+export function agentOf(node: Attrs, graph: Attrs): string | undefined {
+  return str(node, "agent") ?? str(graph, "agent");
 }
 
 export function isLlmNode(node: WorkflowNode): boolean {
