@@ -72,6 +72,10 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
         return ok({ stopReason: "end_turn" });
       }
       if (text === "wait") return (cancel = () => ok({ stopReason: "cancelled" }));
+      if (text === "Reply with exactly: ok" && env.FAKE_CHECK === "retry") {
+        update(s, { sessionUpdate: "session_info_update", _meta: { "opencode/retry": { attempt: 2, error: { type: "provider.transport", message: "ETIMEDOUT: Unable to connect" } } } });
+        return;
+      }
       if (text === "slow") return setTimeout(() => (chunk(s, "slow done"), ok({ stopReason: "end_turn" })), 150);
       if (text === "fail") return send({ id: msg.id, error: { code: -32000, message: "403 Forbidden", data: { errorName: "APIError" } } });
       if (text === "exit") process.exit(3);
@@ -266,6 +270,15 @@ describe("checkAcpModel", () => {
   it("rejects with a ModelError for an unknown model or a failing call", T, async () => {
     await assert.rejects(checkAcpModel(agent(), { provider: "prov", model: "zzz" }, dir, 10_000, harness().options.env), (err: Error) => err instanceof ModelError && /does not know the model/.test(err.message));
     await assert.rejects(checkAcpModel(agent(), {}, dir, 10_000, harness({}, { FAKE_CHECK: "fail" }).options.env), (err: Error) => err instanceof ModelError && /401 Unauthorized/.test(err.message));
+  });
+});
+
+describe("checkAcpModel when the agent keeps retrying", () => {
+  it("names the error it retries after", T, async () => {
+    await assert.rejects(
+      checkAcpModel(agent(), {}, dir, 500, harness({}, { FAKE_CHECK: "retry" }).options.env),
+      (err: Error) => err instanceof ModelError && err.message === "no answer within 1s (fake keeps retrying: ETIMEDOUT: Unable to connect)",
+    );
   });
 });
 

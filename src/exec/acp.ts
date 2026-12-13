@@ -216,6 +216,8 @@ export class AcpSession implements LlmSession {
   private readonly followUps: string[] = [];
   private readonly stats: RunStats = { tokens: 0, cost: 0 };
   private exited = false;
+  /** The last error the agent retries after (opencode reports it with its retries) */
+  lastRetryError: string | undefined;
   private readonly agent: AcpAgentOptions;
   private readonly conn: AcpConnection;
   private readonly options: LlmSessionOptions;
@@ -379,6 +381,15 @@ export class AcpSession implements LlmSession {
       case "tool_call_update":
         if (update.status === "failed") log({ kind: "tool_end", text: `✗ ${String(update.title ?? "failed")}` });
         break;
+      case "session_info_update": {
+        // opencode: _meta["opencode/retry"] while it retries a failed model call, null when it goes on
+        const retry = (update._meta as Json | undefined)?.["opencode/retry"] as { attempt?: number; error?: { message?: string } } | null | undefined;
+        if (retry?.error?.message) {
+          this.lastRetryError = retry.error.message;
+          log({ kind: "error", text: `Model error, ${this.agent.id} retries${retry.attempt ? ` (attempt ${retry.attempt})` : ""}: ${retry.error.message}` });
+        }
+        break;
+      }
       case "usage_update": {
         const cost = (update.cost as { amount?: number } | undefined)?.amount;
         if (typeof cost === "number") {
@@ -460,7 +471,10 @@ export async function checkAcpModel(agent: AcpAgentOptions, ref: ModelRef, cwd: 
     await Promise.race([
       work,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new ModelError(`no answer within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+        timer = setTimeout(() => {
+          const retrying = session?.lastRetryError ? ` (${agent.id} keeps retrying: ${session.lastRetryError})` : "";
+          reject(new ModelError(`no answer within ${Math.round(timeoutMs / 1000)}s${retrying}`));
+        }, timeoutMs);
       }),
     ]);
   } finally {
