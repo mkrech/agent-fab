@@ -6,7 +6,7 @@ How pi-fab is built and how to work on it.
 
 ![pi-fab architecture](architecture.svg)
 
-The RunManager loads the workflow, creates the worktree and starts a `WorkflowRunner` per run. The TUI and the control socket (`src/control/`, client: the pi extension in `extension/`) both act on the same RunManager, which also reads the backlog (`src/board/backlog.ts`). The runner does not know `src/exec/`. It works only against the `Executors` interface from `engine/types.ts`, which the RunManager passes in: normally `createLocalExecutors` (pi over RPC, shell, git), in demo mode simulated executors from `src/demo.ts`.
+The RunManager loads the workflow, creates the worktree and starts a `WorkflowRunner` per run. The TUI and the control socket (`src/control/`, client: the pi extension in `extension/`) both act on the same RunManager, which also reads the backlog (`src/board/backlog.ts`). The runner does not know `src/exec/`. It works only against the `Executors` interface from `engine/types.ts`, which the RunManager passes in: normally `createLocalExecutors` (the agent backend, shell, git), in demo mode simulated executors from `src/demo.ts`. The agent backend (`AgentBackend` in `engine/types.ts`) runs the agent and prompt nodes: it reads its own node attributes (`prepare`), opens sessions and checks models. The only one so far is pi (`src/exec/pi-backend.ts`: pi over RPC, `pi.extensions`/`pi.skills`/`pi.mcp`); the RunManager takes another through `ManagerOptions.backend`.
 
 ## Working on pi-fab
 
@@ -26,7 +26,7 @@ node scripts/e2e.ts         # quick workflow with real pi in a throwaway repo
 | `src/dot/parse.ts` | DOT parser for the supported subset |
 | `src/workflow/` | loading (incl. `@file` and sub-workflows), model, validation, conditions, edge selection, stylesheet, templates, human gates, routing JSON, pi resources |
 | `src/engine/runner.ts` | execution of a run |
-| `src/exec/` | pi RPC client, shell, git (worktrees, merge with conflict and collision checks) |
+| `src/exec/` | pi backend and its RPC client, shell, git (worktrees, merge with conflict and collision checks) |
 | `src/board/` | RunManager (worktrees, state, logs, base check, model check), column mapping, lock, templates for `check.sh`, backlog (tickets, creating them) |
 | `src/tui/` | board, detail, watch, diff, ticket view, dialogs, Markdown, scroll keys |
 | `src/control/` | control socket: protocol, server (in the board process), client |

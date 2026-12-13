@@ -1,11 +1,8 @@
-// Real executors: pi over RPC, shell commands in the worktree, checkpoints via git.
+// Real executors: the agent backend (pi, see pi-backend.ts), shell commands in the worktree, checkpoints via git.
 
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import type { CommandOptions, CommandResult, Executors } from "../engine/types.ts";
+import type { AgentBackend, CommandOptions, CommandResult, Executors } from "../engine/types.ts";
 import { commitAll, headCommit, tagHead } from "./git.ts";
-import { PiSession } from "./pi-rpc.ts";
 import { KILL_GRACE_MS, signalProcessGroup } from "./process-group.ts";
 
 export { KILL_GRACE_MS };
@@ -64,18 +61,15 @@ export function runShell(options: CommandOptions): Promise<CommandResult> {
 }
 
 export interface LocalExecutorOptions {
-  /** Directory for this run's pi sessions */
-  sessionDir: string;
-  piCommand?: string;
+  /** Runs the agent and prompt nodes */
+  backend: AgentBackend;
 }
 
 export function createLocalExecutors(options: LocalExecutorOptions): Executors {
+  const { backend } = options;
   return {
-    async openSession(sessionOptions) {
-      const dir = join(options.sessionDir, sessionOptions.runId);
-      mkdirSync(dir, { recursive: true });
-      return PiSession.open(sessionOptions, dir, options.piCommand);
-    },
+    openSession: (sessionOptions) => backend.openSession(sessionOptions),
+    ...(backend.prepare ? { prepareAgent: (node, graph) => backend.prepare!(node, graph) } : {}),
     runCommand: runShell,
     checkpoint: (cwd, message) => commitAll(cwd, message),
     tag: (cwd, name, message) => tagHead(cwd, name, message),

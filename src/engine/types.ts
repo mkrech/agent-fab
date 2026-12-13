@@ -1,5 +1,7 @@
-// State of a run and the interface to the executors (pi, shell, git).
+// State of a run and the interface to the executors (agent backend, shell, git).
 
+import type { Attrs } from "../dot/parse.ts";
+import type { ModelRef } from "../workflow/models.ts";
 import type { Outcome } from "../workflow/routing.ts";
 
 export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
@@ -183,8 +185,8 @@ export interface LlmSessionOptions {
   model?: string;
   provider?: string;
   thinking?: string;
-  /** Additional pi arguments for extensions, skills and MCP (see workflow/pi-resources.ts) */
-  resourceArgs?: string[];
+  /** What the backend made of the node's attributes in prepare (pi: extra arguments); opaque to the engine */
+  agentOptions?: unknown;
   /** Continue an existing session (after a restart): the resume token the agent reported */
   resume?: string;
   /** Additional environment variables for the pi process (PI_FAB_RUN_ID, PI_FAB_BASE_BRANCH, …) */
@@ -240,8 +242,34 @@ export interface CommandResult {
   timedOut: boolean;
 }
 
+/** What an agent backend made of a node's attributes (pi: pi.extensions, pi.skills, pi.mcp) */
+export interface AgentPrepared {
+  /** Passed on to openSession as agentOptions */
+  options?: unknown;
+  /** Short form for log and detail view; empty for the backend's defaults */
+  describe?: string;
+}
+
+/**
+ * A coding agent that runs the agent and prompt nodes (pi, …). The engine only sees it through
+ * Executors; the board uses checkModel before runs start.
+ */
+export interface AgentBackend {
+  /** Name of the backend, e.g. "pi" */
+  readonly id: string;
+  /** Workflow attributes of this backend (e.g. pi.extensions), for validation */
+  readonly attrs?: readonly string[];
+  /** Read the backend's own attributes of a node (node before graph) */
+  prepare?(node: Attrs, graph: Attrs): AgentPrepared;
+  openSession(options: LlmSessionOptions): Promise<LlmSession>;
+  /** Check that a model answers (throws ModelError with the provider's error) */
+  checkModel?(ref: ModelRef, cwd: string): Promise<void>;
+}
+
 export interface Executors {
   openSession(options: LlmSessionOptions): Promise<LlmSession>;
+  /** The agent backend's prepare, called once per session before openSession */
+  prepareAgent?(node: Attrs, graph: Attrs): AgentPrepared;
   runCommand(options: CommandOptions): Promise<CommandResult>;
   /** Commit all changes in the worktree; true if something was committed */
   checkpoint?(cwd: string, message: string): Promise<boolean>;

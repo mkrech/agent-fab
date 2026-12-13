@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS, RunManager, escapeGitignore } from "../src/board/manager.ts";
-import type { Executors, RunState } from "../src/engine/types.ts";
+import type { AgentBackend, Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
 import { deliveryUnavailableReason, loadRunWorkflow } from "../src/workflow/load.ts";
@@ -181,6 +181,38 @@ describe("RunManager with git", () => {
     const manager = new RunManager({ repo: makeRepo(), executors: fakeExecutors });
     const result = await manager.checkAllModels();
     assert.equal(result.state, "ok");
+  });
+
+  it("runs the model check and the sessions through the agent backend it is given", async () => {
+    const checked: string[] = [];
+    const opened: string[] = [];
+    const backend: AgentBackend = {
+      id: "fake",
+      async checkModel(ref) {
+        checked.push(ref.model ?? "default");
+      },
+      async openSession(options) {
+        opened.push(options.nodeId);
+        return {
+          resumed: false,
+          prompt: async () => {
+            writeFileSync(join(options.cwd, "feature.txt"), "new\n");
+            return { text: "done", aborted: false };
+          },
+          steer: async () => {},
+          followUp: async () => {},
+          abort: async () => {},
+          close: async () => {},
+        };
+      },
+    };
+    const manager = new RunManager({ repo: makeRepo(), backend });
+    assert.equal((await manager.checkAllModels()).state, "ok");
+    assert.ok(checked.length > 0, "models checked by the backend");
+    const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
+    const run = await manager.createRun(mini.path, "A", { task: "A" });
+    await waitFor(() => run.status !== "running");
+    assert.equal(opened[0], "implement", "sessions opened by the backend");
   });
 
   it("aborts on merge conflicts without touching the repo", async () => {

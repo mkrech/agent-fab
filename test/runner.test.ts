@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
-import { type CommandOptions, type Executors, type LlmSessionOptions, ModelError, type RunState } from "../src/engine/types.ts";
+import { type CommandOptions, type Executors, type LlmSessionOptions, type LogEntry, ModelError, type RunState } from "../src/engine/types.ts";
+import { createPiBackend } from "../src/exec/pi-backend.ts";
+import type { PiAgentOptions } from "../src/exec/pi-rpc.ts";
 import { loadWorkflowSource } from "../src/workflow/load.ts";
+import { str } from "../src/workflow/model.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
@@ -85,7 +88,7 @@ function mockExecutors(
   return { executors, rec };
 }
 
-function setup(source: string, script: Script, inputs: Record<string, string> = {}) {
+function setup(source: string, script: Script, inputs: Record<string, string> = {}, wrap?: (e: Executors) => Executors) {
   const { workflow, diagnostics } = loadWorkflowSource(source);
   assert.ok(workflow);
   assert.deepEqual(diagnostics.filter((d) => d.level === "error"), []);
@@ -102,8 +105,9 @@ function setup(source: string, script: Script, inputs: Record<string, string> = 
     inputs,
   });
   const { executors, rec } = mockExecutors(script, () => state.currentNode ?? "");
-  const runner = new WorkflowRunner(workflow, state, executors);
-  return { runner, state, rec };
+  const logs: LogEntry[] = [];
+  const runner = new WorkflowRunner(workflow, state, wrap ? wrap(executors) : executors, { onLog: (e) => logs.push(e) });
+  return { runner, state, rec, logs };
 }
 
 async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
@@ -589,8 +593,9 @@ describe("WorkflowRunner", () => {
     });
   });
 
-  it("passes pi.extensions, pi.skills and pi.mcp on as pi arguments", async () => {
-    const { runner, rec } = setup(
+  it("passes pi.extensions, pi.skills and pi.mcp on as pi arguments (pi backend)", async () => {
+    const pi = createPiBackend({ sessionDir: "/tmp/unused" });
+    const { runner, rec, logs } = setup(
       `digraph P { graph [pi.extensions=none, pi.mcp=false]
         start [shape=Mdiamond] exit [shape=Msquare]
         a [prompt="a"]
@@ -598,13 +603,38 @@ describe("WorkflowRunner", () => {
         c [prompt="c", pi.extensions=all, pi.mcp=true]
         start -> a -> b -> c -> exit }`,
       {},
+      {},
+      (e) => ({ ...e, prepareAgent: pi.prepare! }),
     );
     const final = await runner.run();
     assert.equal(final.status, "succeeded", final.error);
-    const args = (id: string) => rec.prompts.find((p) => p.nodeId === id)!.options.resourceArgs;
+    const args = (id: string) => (rec.prompts.find((p) => p.nodeId === id)!.options.agentOptions as PiAgentOptions | undefined)?.resourceArgs;
     assert.deepEqual(args("a"), ["--no-extensions", "--no-mcp"]);
     assert.deepEqual(args("b"), ["--no-extensions", "-e", "builtin:mcp", "--no-skills"]);
     assert.equal(args("c"), undefined, "pi default: no additional arguments");
+    assert.ok(logs.some((e) => e.kind === "info" && /▶ a \(.*Extensions: none · no MCP\)/.test(e.text)), "log names the resources");
+  });
+
+  it("passes what the backend prepared through without knowing it", async () => {
+    const seen: string[] = [];
+    const { runner, rec } = setup(
+      `digraph X { graph [team="blue"] start [shape=Mdiamond] exit [shape=Msquare]
+        a [prompt="a", flavor="mild"]
+        start -> a -> exit }`,
+      {},
+      {},
+      (e) => ({
+        ...e,
+        prepareAgent: (node, graph) => {
+          seen.push(`${str(node, "flavor")}/${str(graph, "team")}`);
+          return { options: { token: 42 } };
+        },
+      }),
+    );
+    const final = await runner.run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.deepEqual(seen, ["mild/blue"]);
+    assert.deepEqual(rec.prompts[0]!.options.agentOptions, { token: 42 });
   });
 
   it("asks again for missing routing JSON and fails after output_retries", async () => {

@@ -228,6 +228,12 @@ function resultText(result: unknown): string {
   return content.filter((c) => c.type === "text" && c.text).map((c) => c.text).join("\n");
 }
 
+/** agentOptions of a pi session (see pi-backend.ts) */
+export interface PiAgentOptions {
+  /** Additional pi arguments for extensions, skills and MCP (see workflow/pi-resources.ts) */
+  resourceArgs?: string[];
+}
+
 /** A pi session for an agent or prompt node (or a whole thread) */
 export class PiSession implements LlmSession {
   private readonly proc: PiRpcProcess;
@@ -250,7 +256,8 @@ export class PiSession implements LlmSession {
     if (options.provider) args.push("--provider", options.provider);
     if (options.model) args.push("--model", options.model);
     if (options.thinking) args.push("--thinking", options.thinking);
-    if (options.resourceArgs) args.push(...options.resourceArgs);
+    const extra = (options.agentOptions as PiAgentOptions | undefined)?.resourceArgs;
+    if (extra) args.push(...extra);
     const proc = new PiRpcProcess({ cwd: options.cwd, args, ...(options.env ? { env: options.env } : {}), ...(command ? { command } : {}) });
     proc.onUiRequest = async (req) => ({ ...(await options.onUiRequest(req)) });
     await proc.start();

@@ -11,7 +11,6 @@ import { evaluateCondition } from "../workflow/condition.ts";
 import { innermostHouse, isDeliverySubflow } from "../workflow/subflow.ts";
 import { parseStylesheet, resolveStyle } from "../workflow/stylesheet.ts";
 import { type TemplateScope, pythonQuote, render, shellQuote } from "../workflow/template.ts";
-import { describePiResources, piResourceArgs, resolvePiResources } from "../workflow/pi-resources.ts";
 import { budgetStatus, buildDelta, buildPreamble, routingContract } from "./preamble.ts";
 import type {
   Executors,
@@ -1146,8 +1145,7 @@ export class WorkflowRunner {
     // Prompt nodes always run in a separate session without tools.
     const threadKey = kind === "agent" && fidelity === "full" ? (threadId ?? runThread(node)) : undefined;
     const modelInfo = this.resolveModel(node);
-    const resources = resolvePiResources(node.attrs, graph);
-    const resourceArgs = piResourceArgs(resources);
+    const prepared = this.executors.prepareAgent?.(node.attrs, graph) ?? {};
     this.state.context["internal.fidelity"] = fidelity;
     if (threadKey) this.state.context["internal.thread_id"] = threadKey;
 
@@ -1164,7 +1162,7 @@ export class WorkflowRunner {
       kind,
       cwd: this.state.worktree,
       ...modelInfo,
-      ...(resourceArgs.length > 0 ? { resourceArgs } : {}),
+      ...(prepared.options !== undefined ? { agentOptions: prepared.options } : {}),
       ...(resumeToken ? { resume: resumeToken } : {}),
       env: this.runEnv(),
       sessionName: `pi-fab · ${this.state.title} · ${threadKey ?? node.id}`,
@@ -1212,7 +1210,7 @@ export class WorkflowRunner {
     this.activeSession = session;
     if (modelInfo.model) this.state.model = modelInfo.model;
     // In a thread, the resources of the node that opened the session apply
-    const resourceText = existing ? "" : describePiResources(resources);
+    const resourceText = existing ? "" : (prepared.describe ?? "");
     this.log({
       kind: "info",
       text: `▶ ${node.id} (${kind}${modelInfo.model ? ` · ${modelInfo.model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,
