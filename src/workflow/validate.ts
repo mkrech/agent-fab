@@ -95,7 +95,7 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
 
     const out = outgoing(workflow, node.id);
     if (node.type !== "exit" && out.length === 0) error(`Node "${node.id}" has no outgoing edge`, node.line);
-    if (node.type === "conditional") {
+    if (node.type === "conditional" && node.attrs.import === undefined) {
       if (out.length < 2 || !out.some((e) => e.conditionText)) {
         error(`Conditional node "${node.id}" needs several outgoing edges with conditions`, node.line);
       }
@@ -143,8 +143,8 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
     }
     if (node.type === "stack.manager_loop") {
       error(
-        `"${node.id}": sub-workflows (shape=house) are no longer supported since agent-fab 0.8.0. Put the steps into this workflow; ` +
-          "for a PR/MR at the end use pull_request=true or p on the board",
+        `"${node.id}": sub-workflows with shape=house are no longer supported since agent-fab 0.8.0. ` +
+          `To reuse another workflow, import it: ${node.id} [import="file.dot"]; for a PR/MR at the end use pull_request=true or p on the board`,
         node.line,
       );
     }
