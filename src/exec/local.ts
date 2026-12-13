@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { type AgentBackend, type CommandOptions, type CommandResult, type Executors, ModelError } from "../engine/types.ts";
 import { commitAll, headCommit, tagHead } from "./git.ts";
 import { KILL_GRACE_MS, signalProcessGroup } from "./process-group.ts";
+import { FAB_MARKER } from "../env.ts";
 
 export { KILL_GRACE_MS };
 
@@ -17,8 +18,8 @@ export function runShell(options: CommandOptions): Promise<CommandResult> {
     // running, and they keep stdout/stderr open, so "close" would wait for them.
     const child = spawn(cmd, args, {
       cwd: options.cwd,
-      // PI_FAB last: the marker cannot be overridden (same order as for pi in pi-rpc.ts)
-      env: { ...process.env, ...options.env, PI_FAB: "1" },
+      // the marker last: it cannot be overridden (same order as for pi in pi-rpc.ts)
+      env: { ...process.env, ...options.env, ...FAB_MARKER },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });

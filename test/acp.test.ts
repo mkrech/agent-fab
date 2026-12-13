@@ -22,7 +22,7 @@ const config = (model = "prov/a", effort = "default") => [
   { id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: [{ value: "prov/a", name: "A" }, { value: "prov/b", name: "B" }, { value: "other/c", name: "C" }] },
   { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: effort, options: [{ value: "default", name: "Default" }, { value: "high", name: "High" }] },
 ];
-log({ start: true, piFab: env.PI_FAB, extra: env.EXTRA });
+log({ start: true, marker: [env.AGENT_FAB, env.PI_FAB], extra: env.EXTRA });
 let nextRequest = 1000;
 const waiting = new Map(); // our requests to the client
 let cancel = () => {};
@@ -94,7 +94,7 @@ let dir: string;
 let fakeAgent: string;
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "pi-fab-acp-"));
+  dir = mkdtempSync(join(tmpdir(), "agent-fab-acp-"));
   fakeAgent = join(dir, "fake-acp.mjs");
   writeFileSync(fakeAgent, FAKE_AGENT);
   chmodSync(fakeAgent, 0o755);
@@ -106,7 +106,7 @@ interface Harness {
   stats: RunStats[];
   asked: UiRequest[];
   /** Everything the agent received */
-  received: () => { method?: string; params?: Record<string, unknown>; piFab?: string; extra?: string }[];
+  received: () => { method?: string; params?: Record<string, unknown>; marker?: string[]; extra?: string }[];
 }
 
 let counter = 0;
@@ -149,7 +149,7 @@ describe("AcpSession", () => {
     assert.ok(h.logs.some((e) => e.kind === "tool_end" && e.text === "✗ bash ls"));
     assert.deepEqual(h.stats.at(-1), { tokens: 100, cost: 0.5 });
     const start = h.received()[0]!;
-    assert.equal(start.piFab, "1", "PI_FAB=1 marks the agent's process");
+    assert.deepEqual(start.marker, ["1", "1"], "AGENT_FAB=1 and PI_FAB=1 mark the agent's process");
     assert.equal(start.extra, "yes", "the run's environment reaches the agent");
     const init = h.received().find((m) => m.method === "initialize")!;
     assert.equal(init.params!.protocolVersion, 1);
@@ -255,7 +255,7 @@ describe("AcpSession", () => {
   });
 
   it("refuses an agent with another protocol version, and one that cannot start", T, async () => {
-    await assert.rejects(AcpSession.open(agent(), harness({}, { FAKE_PROTOCOL: "2" }).options), /speaks ACP version 2, pi-fab needs 1/);
+    await assert.rejects(AcpSession.open(agent(), harness({}, { FAKE_PROTOCOL: "2" }).options), /speaks ACP version 2, agent-fab needs 1/);
     await assert.rejects(AcpSession.open({ id: "gone", command: join(dir, "missing"), args: [] }, harness().options), /gone could not be started/);
   });
 });
@@ -292,7 +292,7 @@ describe("acpModelValue", () => {
 });
 
 describe("opencode backend", () => {
-  it("runs opencode acp, or the command in PI_FAB_OPENCODE", () => {
+  it("runs opencode acp, or the command in AGENT_FAB_OPENCODE", () => {
     assert.equal(createOpencodeBackend().id, "opencode");
   });
 });

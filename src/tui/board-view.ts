@@ -187,7 +187,7 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
   const waiting = all.filter((r) => r.status === "waiting").length;
 
   const out: string[] = [];
-  const title = `${c.bold(c.lightBlue(" ◆ pi-fab"))}  ${c.gray(model.repoLabel)}${model.demo ? c.orange("  DEMO") : ""}${modelBadge(model.models)}`;
+  const title = `${c.bold(c.lightBlue(" ◆ agent-fab"))}  ${c.gray(model.repoLabel)}${model.demo ? c.orange("  DEMO") : ""}${modelBadge(model.models)}`;
   const stats = c.gray(`${running} running · `) + (waiting > 0 ? c.orange(`${waiting} waiting`) : c.gray("0 waiting")) + c.gray(` · ${formatTotalCost(all)} `);
   out.push(spread(title, stats, width));
   const filterLine = model.filterActive

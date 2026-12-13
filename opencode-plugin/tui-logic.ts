@@ -1,4 +1,4 @@
-// opencode plugin of pi-fab, TUI part without rendering (tui.tsx draws): the status line text and
+// opencode plugin of agent-fab, TUI part without rendering (tui.tsx draws): the status line text and
 // /board, which answers a waiting question through opencode's dialogs or shows the boards.
 
 import { type Here, answerRun, optionList, overview } from "../src/control/board-tools.ts";
@@ -47,9 +47,9 @@ export async function answerWaiting(ui: TuiUi, waiting: WaitingRun): Promise<voi
     params = { run: run.id, board, text };
   }
   try {
-    ui.toast.show({ title: "pi-fab", message: await answerRun(params), variant: "success" });
+    ui.toast.show({ title: "agent-fab", message: await answerRun(params), variant: "success" });
   } catch (err) {
-    ui.toast.show({ title: "pi-fab", message: (err as Error).message, variant: "error" });
+    ui.toast.show({ title: "agent-fab", message: (err as Error).message, variant: "error" });
   }
 }
 
@@ -57,17 +57,17 @@ const OVERVIEW = "overview" as const;
 
 /** /board: pick a waiting question to answer, or see the boards (only that when nothing waits) */
 export async function boardCommand(ui: TuiUi, waiting: WaitingRun[], here: Here): Promise<void> {
-  const show = async () => ui.dialog.alert({ title: "pi-fab", message: await overview(undefined, undefined, true, here) });
+  const show = async () => ui.dialog.alert({ title: "agent-fab", message: await overview(undefined, undefined, true, here) });
   if (waiting.length === 0) return show();
   const picked = await ui.dialog.select<WaitingRun | typeof OVERVIEW>({
-    title: "pi-fab: waiting for you",
+    title: "agent-fab: waiting for you",
     options: [
       ...waiting.map((w) => ({
         title: `#${w.run.id} ${w.run.question.title}`,
         description: `${w.run.title} · ${w.board} · ${optionList(w.run.question)}`,
         value: w,
       })),
-      { title: "Show the boards", value: OVERVIEW, category: "pi-fab" },
+      { title: "Show the boards", value: OVERVIEW, category: "agent-fab" },
     ],
   });
   if (picked === OVERVIEW) return show();

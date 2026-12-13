@@ -65,8 +65,8 @@ async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
 
 /** A daemon (no git, fake pi) for a repo with the gate workflow, on a socket of its own */
 async function daemon(idleMs = 0) {
-  const repo = tempDir("pi-fab-daemon-");
-  const dir = tempDir("pi-fab-sock-");
+  const repo = tempDir("agent-fab-daemon-");
+  const dir = tempDir("agent-fab-sock-");
   const workflow = join(repo, "gate.dot");
   writeFileSync(workflow, GATE_WORKFLOW);
   const manager = new RunManager({ repo, noGit: true, executors });
@@ -135,14 +135,14 @@ describe("daemon and RemoteBoard", () => {
     } finally {
       client.close();
     }
-    await assert.rejects(RemoteBoard.connect(path, { version: "0.0.1" }), (err) => err instanceof DaemonVersionError && /pi-fab stop/.test(err.message));
+    await assert.rejects(RemoteBoard.connect(path, { version: "0.0.1" }), (err) => err instanceof DaemonVersionError && /agent-fab stop/.test(err.message));
 
-    const repo = tempDir("pi-fab-tui-");
-    const server = await startControlServer(new RunManager({ repo, noGit: true, executors }), { path: socketPath(repo, tempDir("pi-fab-sock-")) });
+    const repo = tempDir("agent-fab-tui-");
+    const server = await startControlServer(new RunManager({ repo, noGit: true, executors }), { path: socketPath(repo, tempDir("agent-fab-sock-")) });
     try {
-      await assert.rejects(RemoteBoard.connect(server.path), /open in a pi-fab board without a daemon/);
+      await assert.rejects(RemoteBoard.connect(server.path), /open in a agent-fab board without a daemon/);
       const raw = await BoardClient.connect(server.path);
-      await assert.rejects(raw.request("subscribe_board"), /only served by pi-fab serve/);
+      await assert.rejects(raw.request("subscribe_board"), /only served by agent-fab serve/);
       raw.close();
     } finally {
       await server.close();
@@ -175,15 +175,15 @@ describe("daemon and RemoteBoard", () => {
   });
 });
 
-describe("pi-fab serve, status and stop", () => {
-  it("serves a git repo until pi-fab stop", { timeout: 30_000 }, async () => {
-    const repo = tempDir("pi-fab-serve-");
-    const sockets = tempDir("pi-fab-sock-");
+describe("agent-fab serve, status and stop", () => {
+  it("serves a git repo until agent-fab stop", { timeout: 30_000 }, async () => {
+    const repo = tempDir("agent-fab-serve-");
+    const sockets = tempDir("agent-fab-sock-");
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
     git("init", "-q", "-b", "main");
     git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
-    const env = { ...process.env, PI_FAB_SOCKET_DIR: sockets, PI_FAB_IDLE_MINUTES: "0" };
-    const bin = join(import.meta.dirname, "..", "bin", "pi-fab.ts");
+    const env = { ...process.env, AGENT_FAB_SOCKET_DIR: sockets, AGENT_FAB_IDLE_MINUTES: "0" };
+    const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
     const child = spawn(process.execPath, [bin, "serve", repo, "--pi", "false"], { env, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (c: Buffer) => (stderr += c.toString()));
@@ -191,13 +191,13 @@ describe("pi-fab serve, status and stop", () => {
     await waitFor(() => /serving /.test(stderr), 15_000);
 
     const status = execFileSync(process.execPath, [bin, "status", repo], { env, encoding: "utf8" });
-    assert.match(status, new RegExp(`pi-fab ${VERSION.replace(/\./g, "\\.")} daemon for .*PID ${child.pid}`));
+    assert.match(status, new RegExp(`agent-fab ${VERSION.replace(/\./g, "\\.")} daemon for .*PID ${child.pid}`));
     assert.match(status, /no runs/);
 
     execFileSync(process.execPath, [bin, "stop", repo], { env, stdio: "ignore" });
     assert.equal(await exited, 0);
-    assert.match(stderr, /stopping: pi-fab stop/);
+    assert.match(stderr, /stopping: agent-fab stop/);
     assert.equal(existsSync(socketPath(repo, sockets)), false);
-    assert.throws(() => execFileSync(process.execPath, [bin, "status", repo], { env, stdio: "pipe" }), /No pi-fab daemon runs/);
+    assert.throws(() => execFileSync(process.execPath, [bin, "status", repo], { env, stdio: "pipe" }), /No agent-fab daemon runs/);
   });
 });

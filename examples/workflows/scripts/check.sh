@@ -8,5 +8,5 @@ if [ -f package.json ]; then
   npm test
   exit $?
 fi
-echo 'FAIL: No check configured, create .board/check.sh (template: pi-fab init)'
+echo 'FAIL: No check configured, create .board/check.sh (template: agent-fab init)'
 exit 1

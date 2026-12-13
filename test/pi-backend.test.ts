@@ -23,7 +23,7 @@ let dir: string;
 let fakePi: string;
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "pi-fab-backend-"));
+  dir = mkdtempSync(join(tmpdir(), "agent-fab-backend-"));
   fakePi = join(dir, "fake-pi.mjs");
   writeFileSync(fakePi, FAKE_PI);
   chmodSync(fakePi, 0o755);

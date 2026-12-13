@@ -116,12 +116,12 @@ describe("models per agent", () => {
   });
 });
 
-describe("pi-fab check", () => {
-  it("reports an agent pi-fab does not have", () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-fab-check-"));
+describe("agent-fab check", () => {
+  it("reports an agent agent-fab does not have", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-fab-check-"));
     const file = join(dir, "w.dot");
     writeFileSync(file, `digraph W { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=kiro] start -> a -> exit }`);
-    const bin = join(import.meta.dirname, "..", "bin", "pi-fab.ts");
+    const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
     const result = spawnSync(process.execPath, [bin, "check", file], { encoding: "utf8" });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /error line 1: "a": unknown agent "kiro" \(available: pi, opencode\)/);
@@ -141,8 +141,8 @@ describe("built-in backends", () => {
     assert.equal(board.defaultAgent, "opencode");
   });
 
-  it("pi-fab refuses an unknown --agent", () => {
-    const bin = join(import.meta.dirname, "..", "bin", "pi-fab.ts");
+  it("agent-fab refuses an unknown --agent", () => {
+    const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
     const result = spawnSync(process.execPath, [bin, "--agent", "kiro", "status"], { encoding: "utf8" });
     assert.equal(result.status, 2);
     assert.match(result.stderr, /Unknown agent "kiro" \(available: pi, opencode\)/);

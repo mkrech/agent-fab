@@ -46,11 +46,11 @@ async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
   }
 }
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fab-octui-")));
+const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-octui-")));
 const sockets = join(root, "sockets");
 const repo = join(root, "app");
-const savedSocketDir = process.env.PI_FAB_SOCKET_DIR;
-const savedAutostart = process.env.PI_FAB_AUTOSTART;
+const savedSocketDir = process.env.AGENT_FAB_SOCKET_DIR;
+const savedAutostart = process.env.AGENT_FAB_AUTOSTART;
 let server: ControlServer;
 let manager: RunManager;
 let watch: BoardWatch;
@@ -85,8 +85,8 @@ function fakeUi(answers: unknown[]): TuiUi & { toasts: { message: string; varian
 const byTitle = (prefix: string) => (options: readonly { title: string; value: unknown }[]) => options.find((o) => o.title.startsWith(prefix))?.value;
 
 before(async () => {
-  process.env.PI_FAB_SOCKET_DIR = sockets;
-  process.env.PI_FAB_AUTOSTART = "0";
+  process.env.AGENT_FAB_SOCKET_DIR = sockets;
+  process.env.AGENT_FAB_AUTOSTART = "0";
   mkdirSync(repo, { recursive: true });
   writeFileSync(join(repo, "gate.dot"), GATE_WORKFLOW);
   manager = new RunManager({ repo, noGit: true, executors });
@@ -100,10 +100,10 @@ before(async () => {
 after(async () => {
   watch.stop();
   await server.close();
-  if (savedSocketDir === undefined) delete process.env.PI_FAB_SOCKET_DIR;
-  else process.env.PI_FAB_SOCKET_DIR = savedSocketDir;
-  if (savedAutostart === undefined) delete process.env.PI_FAB_AUTOSTART;
-  else process.env.PI_FAB_AUTOSTART = savedAutostart;
+  if (savedSocketDir === undefined) delete process.env.AGENT_FAB_SOCKET_DIR;
+  else process.env.AGENT_FAB_SOCKET_DIR = savedSocketDir;
+  if (savedAutostart === undefined) delete process.env.AGENT_FAB_AUTOSTART;
+  else process.env.AGENT_FAB_AUTOSTART = savedAutostart;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -111,7 +111,7 @@ describe("board watch", () => {
   it("finds the board, counts its runs and announces a new question once", async () => {
     await waitFor(() => notices.length > 0 && watch.summary()?.waiting === 1);
     assert.deepEqual(watch.summary(), { where: "app", running: 0, waiting: 1 });
-    assert.deepEqual(notices, [`pi-fab app #${runId} waits: Accept plan? (Add rate limiting)`]);
+    assert.deepEqual(notices, [`agent-fab app #${runId} waits: Accept plan? (Add rate limiting)`]);
     assert.deepEqual(watch.waiting().map((w) => `${w.board} #${w.run.id} ${w.run.question.title}`), [`app #${runId} Accept plan?`]);
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(notices.length, 1, "announced once, not on every update");
@@ -127,16 +127,16 @@ describe("opencode TUI logic", () => {
   it("/board shows the boards when nothing waits, or on request", async () => {
     const ui = fakeUi([]);
     await boardCommand(ui, [], { cwd: repo });
-    assert.match(ui.dialogs[0]!, /^alert: pi-fab app · /);
+    assert.match(ui.dialogs[0]!, /^alert: agent-fab app · /);
     const asked = fakeUi([byTitle("Show the boards")]);
     await boardCommand(asked, watch.waiting(), { cwd: repo });
-    assert.match(asked.dialogs.at(-1)!, /^alert: pi-fab app · /);
+    assert.match(asked.dialogs.at(-1)!, /^alert: agent-fab app · /);
   });
 
   it("/board lets the person pick a waiting question, answers it and confirms with a toast", async () => {
     const ui = fakeUi([byTitle(`#${runId}`), byTitle("[A]")]);
     await boardCommand(ui, watch.waiting(), { cwd: repo });
-    assert.match(ui.dialogs[0]!, new RegExp(`^select: pi-fab: waiting for you: #${runId} Accept plan\\? \\| Show the boards$`));
+    assert.match(ui.dialogs[0]!, new RegExp(`^select: agent-fab: waiting for you: #${runId} Accept plan\\? \\| Show the boards$`));
     assert.equal(ui.dialogs[1], "select: Accept plan?: [A] Accept | [R] Revise");
     assert.deepEqual(ui.toasts.map((t) => t.variant), ["success"]);
     assert.match(ui.toasts[0]!.message, new RegExp(`Answered "Accept plan\\?" of #${runId} \\(Add rate limiting\\) on app: A`));

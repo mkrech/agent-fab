@@ -10,7 +10,7 @@ import { installBoardFiles } from "../src/board/setup.ts";
 import { loadWorkflowFile, workflowFile } from "../src/workflow/load.ts";
 import { execFileSync } from "node:child_process";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-fab-ext-")));
+const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-ext-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 /** A repo whose .board/workflows holds the bundled examples renamed to .fabro, as older versions set it up */

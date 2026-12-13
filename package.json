@@ -1,7 +1,7 @@
 {
-  "name": "pi-fab",
+  "name": "agent-fab",
   "version": "0.6.1",
-  "description": "Terminal Kanban board that runs your tickets through pi coding-agent workflows: worktrees, human gates, PRs",
+  "description": "Terminal Kanban board that runs your tickets through coding-agent workflows (pi, opencode): worktrees, human gates, PRs",
   "keywords": [
     "pi-package",
     "pi",
@@ -26,7 +26,8 @@
   "author": "Michael Krech",
   "type": "module",
   "bin": {
-    "pi-fab": "./bin/pi-fab.js"
+    "agent-fab": "./bin/agent-fab.js",
+    "pi-fab": "./bin/agent-fab.js"
   },
   "exports": {
     ".": "./opencode-plugin/server.ts",
@@ -48,9 +49,9 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "start": "node bin/pi-fab.ts",
-    "demo": "node bin/pi-fab.ts --demo",
-    "check": "node bin/pi-fab.ts check",
+    "start": "node bin/agent-fab.ts",
+    "demo": "node bin/agent-fab.ts --demo",
+    "check": "node bin/agent-fab.ts check",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.build.json",
@@ -59,7 +60,7 @@
   },
   "pi": {
     "extensions": [
-      "./extension/pi-fab.ts"
+      "./extension/agent-fab.ts"
     ],
     "image": "https://raw.githubusercontent.com/mkrech/pi-fab/main/docs/demo.png",
     "video": "https://raw.githubusercontent.com/mkrech/pi-fab/main/docs/demo.mp4"

@@ -63,8 +63,8 @@ async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
 
 /** A board (no git) with one run waiting at the gate, served on a socket in its own directory */
 async function boardWithGate() {
-  const repo = tempDir("pi-fab-control-");
-  const dir = tempDir("pi-fab-sock-");
+  const repo = tempDir("agent-fab-control-");
+  const dir = tempDir("agent-fab-sock-");
   const workflow = join(repo, "gate.dot");
   writeFileSync(workflow, GATE_WORKFLOW);
   const manager = new RunManager({ repo, noGit: true, executors });
@@ -171,8 +171,8 @@ describe("control socket", () => {
   });
 
   it("names a demo board demo instead of its temporary directory", async () => {
-    const repo = tempDir("pi-fab-demo-");
-    const dir = tempDir("pi-fab-sock-");
+    const repo = tempDir("agent-fab-demo-");
+    const dir = tempDir("agent-fab-sock-");
     const manager = new RunManager({ repo, noGit: true, executors });
     const server = await startControlServer(manager, { demo: true, path: socketPath(repo, dir) });
     servers.push(server);

@@ -1,11 +1,11 @@
-// The agent backends pi-fab brings: pi (the default) and opencode over ACP.
+// The agent backends agent-fab brings: pi (the default) and opencode over ACP.
 
 import type { AgentBackend } from "../engine/types.ts";
 import type { AgentInfo } from "../workflow/validate.ts";
 import { createOpencodeBackend } from "./acp.ts";
 import { PI_AGENT, createPiBackend } from "./pi-backend.ts";
 
-/** The agents pi-fab brings, as the validation sees them (pi-fab check, which runs no board) */
+/** The agents agent-fab brings, as the validation sees them (agent-fab check, which runs no board) */
 export const BUILTIN_AGENTS: readonly AgentInfo[] = [PI_AGENT, { id: "opencode" }];
 
 export interface BuiltinBackendOptions {

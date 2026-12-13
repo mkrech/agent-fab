@@ -151,17 +151,17 @@ describe("validateWorkflow: node types", () => {
     expectNone(d, /"odd" (needs|has no outgoing)/);
   });
 
-  it("reports node types pi-fab v1 cannot run, by shape or type", () => {
+  it("reports node types agent-fab v1 cannot run, by shape or type", () => {
     const d = validate(
       wf({
         body: `fan [shape=component] join [shape=tripleoctagon] pause [shape=insulator] w2 [type="wait"]
   a -> fan -> join -> pause -> w2 -> exit`,
       }),
     );
-    expectOne(d, /^Node type "parallel" \(fan\) is not supported in pi-fab v1$/, "error", 7);
-    expectOne(d, /^Node type "parallel.fan_in" \(join\) is not supported in pi-fab v1$/, "error", 7);
-    expectOne(d, /^Node type "wait" \(pause\) is not supported in pi-fab v1$/, "error", 7);
-    expectOne(d, /^Node type "wait" \(w2\) is not supported in pi-fab v1$/, "error", 7);
+    expectOne(d, /^Node type "parallel" \(fan\) is not supported in agent-fab v1$/, "error", 7);
+    expectOne(d, /^Node type "parallel.fan_in" \(join\) is not supported in agent-fab v1$/, "error", 7);
+    expectOne(d, /^Node type "wait" \(pause\) is not supported in agent-fab v1$/, "error", 7);
+    expectOne(d, /^Node type "wait" \(w2\) is not supported in agent-fab v1$/, "error", 7);
   });
 
   it("forbids prompt and script together", () => {

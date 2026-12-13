@@ -1,4 +1,4 @@
-// pi-fab init: set up a repo for pi-fab, step by step.
+// agent-fab init: set up a repo for agent-fab, step by step.
 //
 // 1. Is there a git repo? If not, create one (with a project skeleton for an empty directory),
 //    and make sure it has a first commit.
@@ -7,7 +7,7 @@
 // 4. Commit .board/ (only .board/, other changes in the repo stay as they are).
 //
 // Every question has a default. With `yes` the defaults are taken without asking; without a
-// terminal and without `yes`, pi-fab neither creates a repo nor commits, as before.
+// terminal and without `yes`, agent-fab neither creates a repo nor commits, as before.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -59,9 +59,9 @@ async function hasAuthor(repo: string): Promise<boolean> {
   }
 }
 
-/** Commit with the configured author; pi-fab only as a fallback, without changing the config */
+/** Commit with the configured author; agent-fab only as a fallback, without changing the config */
 async function commit(repo: string, message: string, options: { paths?: string[]; allowEmpty?: boolean } = {}): Promise<void> {
-  const author = (await hasAuthor(repo)) ? [] : ["-c", "user.name=pi-fab", "-c", "user.email=pi-fab@localhost"];
+  const author = (await hasAuthor(repo)) ? [] : ["-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost"];
   const empty = options.allowEmpty ? ["--allow-empty"] : [];
   const only = options.paths ? ["--only", "--", ...options.paths] : [];
   await git(repo, [...author, "commit", "-q", "--no-verify", ...empty, "-m", message, ...only]);
@@ -69,7 +69,7 @@ async function commit(repo: string, message: string, options: { paths?: string[]
 
 function writeSkeleton(dir: string, stack: ProjectStack): void {
   const name = basename(dir);
-  writeFileSync(join(dir, "README.md"), `# ${name}\n\nProject run with pi-fab.\n`);
+  writeFileSync(join(dir, "README.md"), `# ${name}\n\nProject run with agent-fab.\n`);
   if (stack === "python") {
     writeFileSync(join(dir, ".gitignore"), "__pycache__/\n*.pyc\n.venv/\n.pytest_cache/\n");
     writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "${name}"\nversion = "0.0.0"\nrequires-python = ">=3.10"\n`);
@@ -132,7 +132,7 @@ export async function setupRepo(options: SetupOptions): Promise<number> {
     log(`  found: ${repo}${repo !== resolve(dir) ? ` (the repo of ${dir})` : ""}`);
     if (!(await hasCommits(repo))) {
       if (!canAsk || !(await prompt.confirm("The repo has no commit yet. Commit the files that are there as the first commit?", true))) {
-        log("  pi-fab needs at least one commit. Commit something first, then run pi-fab init again.");
+        log("  agent-fab needs at least one commit. Commit something first, then run agent-fab init again.");
         return 1;
       }
       await git(repo, ["add", "-A"]);
@@ -141,7 +141,7 @@ export async function setupRepo(options: SetupOptions): Promise<number> {
     }
   } else {
     if (!canAsk) {
-      log(`  no git repository in ${dir}. Run pi-fab init in a terminal to create one, or pass --yes.`);
+      log(`  no git repository in ${dir}. Run agent-fab init in a terminal to create one, or pass --yes.`);
       return 1;
     }
     if (!(await prompt.confirm(`No git repository in ${dir}. Create one there?`, true))) {
@@ -166,7 +166,7 @@ export async function setupRepo(options: SetupOptions): Promise<number> {
   }
 
   // ---- 2. workflows and check.sh
-  log("2. pi-fab files");
+  log("2. agent-fab files");
   installBoardFiles(repo, log);
 
   // ---- 3. check.sh
@@ -183,17 +183,17 @@ export async function setupRepo(options: SetupOptions): Promise<number> {
   if (!staged) {
     log("  nothing new in .board/ to commit.");
   } else if (canAsk && (await prompt.confirm("Commit .board/ now? Runs only see committed files.", true))) {
-    await commit(repo, "Set up pi-fab", { paths: [".board"] });
+    await commit(repo, "Set up agent-fab", { paths: [".board"] });
     log("  committed .board/ (only .board/, nothing else in the repo).");
   } else {
-    log("  not committed. Before the first run: git add .board && git commit -m \"Set up pi-fab\"");
+    log("  not committed. Before the first run: git add .board && git commit -m \"Set up agent-fab\"");
   }
 
   log("");
   log("Ready. Next:");
-  log(`  pi-fab ${repo}`);
+  log(`  agent-fab ${repo}`);
   log("      open the board (n: new ticket, N: new run)");
-  log("  pi install npm:pi-fab");
+  log("  pi install npm:agent-fab");
   log("      optional: see and answer the board from pi");
   return 0;
 }

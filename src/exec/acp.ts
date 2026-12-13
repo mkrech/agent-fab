@@ -2,7 +2,7 @@
 // lines over stdio, https://agentclientprotocol.com). One agent process per session, like pi.
 // opencode is one: `opencode acp` (see createOpencodeBackend).
 //
-// pi-fab offers the agent no file system or terminal (the agent uses its own tools in the
+// agent-fab offers the agent no file system or terminal (the agent uses its own tools in the
 // worktree). Permission requests become questions on the board. ACP cannot add a message to a
 // running turn, so steer cancels the turn and sends the text as the next prompt; followUp sends
 // it after the turn.
@@ -14,12 +14,13 @@ import { type AgentBackend, type LlmResult, type LlmSession, type LlmSessionOpti
 import type { ModelRef } from "../workflow/models.ts";
 import { VERSION } from "../version.ts";
 import { stopProcessGroup } from "./process-group.ts";
+import { FAB_MARKER, fabEnv } from "../env.ts";
 
 const PROTOCOL_VERSION = 1;
 
-/** PI_FAB_ACP_TRACE=<file>: every ACP message and the agent's stderr, with time, for debugging */
+/** AGENT_FAB_ACP_TRACE=<file>: every ACP message and the agent's stderr, with time, for debugging */
 function trace(what: string, text: string): void {
-  const file = process.env.PI_FAB_ACP_TRACE;
+  const file = fabEnv("ACP_TRACE");
   if (!file) return;
   try {
     appendFileSync(file, `${new Date().toISOString()} ${what} ${text.trimEnd()}\n`);
@@ -77,8 +78,8 @@ class AcpConnection {
   start(): Promise<void> {
     const child = spawn(this.agent.command, this.agent.args, {
       cwd: this.cwd,
-      // PI_FAB last: the marker cannot be overridden (as for pi and commands)
-      env: { ...process.env, ...this.env, PI_FAB: "1" },
+      // the marker last: it cannot be overridden (as for pi and commands)
+      env: { ...process.env, ...this.env, ...FAB_MARKER },
       stdio: ["pipe", "pipe", "pipe"],
       // own process group, so close() also ends what the agent's tools started
       detached: true,
@@ -249,10 +250,10 @@ export class AcpSession implements LlmSession {
     const init = (await this.conn.request("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: "pi-fab", version: VERSION },
+      clientInfo: { name: "agent-fab", version: VERSION },
     })) as { protocolVersion?: number; agentCapabilities?: { loadSession?: boolean; sessionCapabilities?: { resume?: unknown } } };
     if (init.protocolVersion !== PROTOCOL_VERSION) {
-      throw new Error(`${this.agent.id} speaks ACP version ${init.protocolVersion}, pi-fab needs ${PROTOCOL_VERSION}`);
+      throw new Error(`${this.agent.id} speaks ACP version ${init.protocolVersion}, agent-fab needs ${PROTOCOL_VERSION}`);
     }
     const caps = init.agentCapabilities ?? {};
     const where = { cwd: this.options.cwd, mcpServers: [] };
@@ -456,7 +457,7 @@ export async function checkAcpModel(agent: AcpAgentOptions, ref: ModelRef, cwd: 
         ...(env ? { env } : {}),
         ...(ref.provider ? { provider: ref.provider } : {}),
         ...(ref.model ? { model: ref.model } : {}),
-        sessionName: "pi-fab model check",
+        sessionName: "agent-fab model check",
         onLog: () => {},
         onStats: () => {},
         onUiRequest: async () => ({ cancelled: true }),
@@ -494,7 +495,7 @@ export function createAcpBackend(agent: AcpAgentOptions): AgentBackend {
   };
 }
 
-/** opencode over ACP (`opencode acp`); command: PI_FAB_OPENCODE, otherwise opencode */
-export function createOpencodeBackend(command = process.env.PI_FAB_OPENCODE || "opencode"): AgentBackend {
+/** opencode over ACP (`opencode acp`); command: AGENT_FAB_OPENCODE, otherwise opencode */
+export function createOpencodeBackend(command = fabEnv("OPENCODE") || "opencode"): AgentBackend {
   return createAcpBackend({ id: "opencode", command, args: ["acp"] });
 }

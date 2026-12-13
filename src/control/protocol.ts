@@ -1,4 +1,4 @@
-// Control protocol: a running pi-fab serves its RunManager on a Unix socket, so other programs
+// Control protocol: a running agent-fab serves its RunManager on a Unix socket, so other programs
 // (the pi extension in extension/) can read the board and act on it.
 //
 // Framing: one JSON object per line, both directions.
@@ -6,11 +6,11 @@
 //   response  {"id": 1, "result": ...}  or  {"id": 1, "error": {"message": "..."}}
 //   event     {"event": "runs", "runs": [...]}   (after "subscribe", on every change)
 //
-// The daemon (pi-fab serve) also serves the board itself to its TUI (RemoteBoard): the full run
+// The daemon (agent-fab serve) also serves the board itself to its TUI (RemoteBoard): the full run
 // states after "subscribe_board" ("board" events), a run's live log after "watch_log" ("log"
 // events), and the Board methods in BOARD_CALLS through "call".
 //
-// Sockets live in one directory for all boards (default ~/.pi-fab/boards, PI_FAB_SOCKET_DIR),
+// Sockets live in one directory for all boards (default ~/.agent-fab/boards, AGENT_FAB_SOCKET_DIR),
 // one per repo, so a client finds every running board by listing it. Directory 0700, socket 0600.
 
 import { createHash } from "node:crypto";
@@ -21,6 +21,7 @@ import { columnFor, type Column } from "../board/columns.ts";
 import { prUrlOf } from "../engine/state.ts";
 import type { LogEntry, PendingQuestion, RunState } from "../engine/types.ts";
 import type { ModelCheckState } from "../board/manager.ts";
+import { fabEnv } from "../env.ts";
 
 export const PROTOCOL_VERSION = 2;
 
@@ -28,7 +29,7 @@ export const PROTOCOL_VERSION = 2;
 const MAX_DETAILS = 4000;
 
 export function socketDir(): string {
-  return process.env.PI_FAB_SOCKET_DIR || join(homedir(), ".pi-fab", "boards");
+  return fabEnv("SOCKET_DIR") || join(homedir(), ".agent-fab", "boards");
 }
 
 /** Socket of the board for a repo: readable name plus a hash of the full path */
@@ -45,9 +46,9 @@ export interface BoardInfo {
   pid: number;
   startedAt: number;
   demo: boolean;
-  /** pi-fab version of the serving process (since protocol 2) */
+  /** agent-fab version of the serving process (since protocol 2) */
   version?: string;
-  /** Served by a daemon (pi-fab serve) that a TUI connects to, not by a TUI (since protocol 2) */
+  /** Served by a daemon (agent-fab serve) that a TUI connects to, not by a TUI (since protocol 2) */
   daemon?: boolean;
 }
 

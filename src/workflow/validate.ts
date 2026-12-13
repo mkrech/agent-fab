@@ -1,4 +1,4 @@
-// Validation following Fabro's rules plus pi-fab v1 limits.
+// Validation following Fabro's rules plus agent-fab v1 limits.
 
 import { type Workflow, type WorkflowNode, SUPPORTED_TYPES, agentOf, bool, graphAttrs, int, isLlmNode, outgoing, parseDuration, str } from "./model.ts";
 import { PHASES } from "../engine/types.ts";
@@ -75,7 +75,7 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
       continue;
     }
     if (!SUPPORTED_TYPES.has(node.type)) {
-      error(`Node type "${node.type}" (${node.id}) is not supported in pi-fab v1`, node.line);
+      error(`Node type "${node.type}" (${node.id}) is not supported in agent-fab v1`, node.line);
     }
     const hasPrompt = node.attrs.prompt !== undefined;
     const hasScript = node.attrs.script !== undefined;
@@ -87,7 +87,7 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
       if (quoted.length > 0) {
         warn(
           `"${node.id}": ${quoted.map((n) => `{{ ${n} }}`).join(", ")} stands inside quotes in the script. ` +
-            "pi-fab quotes placeholder values itself; inside '…' or \"…\" that no longer protects, so $(…) in the value would run. " +
+            "agent-fab quotes placeholder values itself; inside '…' or \"…\" that no longer protects, so $(…) in the value would run. " +
             "Remove the quotes around the placeholder (e.g. spec={{ inputs.spec }}).",
           node.line,
         );
@@ -164,7 +164,7 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
         }
       }
       if (str(node.attrs, "manager.poll_interval") !== undefined) {
-        warn(`"${node.id}": manager.poll_interval is ignored (pi-fab runs the child inline, there is nothing to poll)`, node.line);
+        warn(`"${node.id}": manager.poll_interval is ignored (agent-fab runs the child inline, there is nothing to poll)`, node.line);
       }
     } else if (Object.keys(node.attrs).some((k) => k.startsWith("inputs.") || k.startsWith("stack.") || k.startsWith("manager."))) {
       warn(`"${node.id}": inputs.*, stack.* and manager.* only apply to sub-workflow nodes (shape=house)`, node.line);

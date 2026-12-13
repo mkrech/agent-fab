@@ -350,9 +350,11 @@ describe("WorkflowRunner", () => {
     assert.equal(opt("implement").thinking, "xhigh");
     const simplify = rec.prompts.find((p) => p.nodeId === "simplify_opus")!.text;
     assert.match(simplify, /Use the `subagent` tool/);
-    assert.match(simplify, /git diff "\$PI_FAB_BASE_BRANCH"\.\.\.HEAD/, "diff against the base, not against the last checkpoint");
+    assert.match(simplify, /git diff "\$AGENT_FAB_BASE_BRANCH"\.\.\.HEAD/, "diff against the base, not against the last checkpoint");
     assert.doesNotMatch(simplify, /Use the \$\{AGENT_TOOL_NAME\} tool/, "Fabro's placeholder is replaced");
-    const env = { PI_FAB_RUN_ID: "f1", PI_FAB_TITLE: "Calculator", PI_FAB_BRANCH: "run/f1", PI_FAB_BASE_BRANCH: "main" };
+    const vars = { RUN_ID: "f1", TITLE: "Calculator", BRANCH: "run/f1", BASE_BRANCH: "main" };
+    // both names: AGENT_FAB_* and, for scripts written for pi-fab, PI_FAB_*
+    const env = Object.fromEntries(Object.entries(vars).flatMap(([k, v]) => [[`AGENT_FAB_${k}`, v], [`PI_FAB_${k}`, v]]));
     assert.deepEqual(rec.envs[0], env, "commands know run and base branch");
     assert.deepEqual(opt("simplify_opus").env, env, "pi sessions get the same environment");
     for (const id of ["toolchain", "preflight_compile", "preflight_lint", "fix_lints", "implement", "simplify_opus", "simplify_sol"]) {
@@ -540,7 +542,7 @@ describe("WorkflowRunner", () => {
       assert.match(resumedPrompt.text, /New since your last stage[\s\S]*checks \(command\): failed/);
     });
 
-    it("reopens a thread saved by pi-fab 0.6.1 (sessionFile) and stores it as resume", async () => {
+    it("reopens a thread saved by agent-fab 0.6.1 (sessionFile) and stores it as resume", async () => {
       const { runner, state } = setup(FEATURE, { commands: { "npm test": [1, 0] }, hang: ["fix"] }, { task: "x" });
       const done = runner.run();
       await waitFor(() => state.status === "waiting");

@@ -9,7 +9,7 @@ import { PiSession } from "../src/exec/pi-rpc.ts";
 //   node scripts/pi-smoke.ts prompt --no-extensions --no-skills   (further pi arguments)
 const kind = (process.argv[2] ?? "prompt") as "agent" | "prompt";
 const resourceArgs = process.argv.slice(3);
-const dir = mkdtempSync(join(tmpdir(), "pi-fab-smoke-"));
+const dir = mkdtempSync(join(tmpdir(), "agent-fab-smoke-"));
 const started = Date.now();
 const session = await PiSession.open(
   {
@@ -17,7 +17,7 @@ const session = await PiSession.open(
     nodeId: "smoke",
     kind,
     cwd: dir,
-    sessionName: "pi-fab smoke",
+    sessionName: "agent-fab smoke",
     onLog: (e) => {
       if (e.kind !== "text" && e.kind !== "thinking") console.log(`[${e.kind}] ${e.text}`);
     },

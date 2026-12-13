@@ -26,6 +26,7 @@ import type {
 } from "./types.ts";
 import { ModelError, PHASES, type Phase } from "./types.ts";
 import { DELIVERY_KEY, DELIVERY_NODE_KEY, UPDATE_BASE_KEY, UPDATE_NODE_KEY, inDelivery, inUpdate, prUrlOf } from "./state.ts";
+import { fabVars } from "../env.ts";
 
 export interface RunnerOptions {
   onChange?: (state: RunState) => void;
@@ -810,7 +811,7 @@ export class WorkflowRunner {
     const versions = (this.state.versions ??= []);
     const n = versions.length + 1;
     try {
-      await this.executors.checkpoint?.(this.state.worktree, `pi-fab(${this.state.id}): v${n}`);
+      await this.executors.checkpoint?.(this.state.worktree, `agent-fab(${this.state.id}): v${n}`);
       const head = await this.executors.head(this.state.worktree);
       const last = versions.at(-1);
       if (last && last.commit === head) {
@@ -1167,7 +1168,7 @@ export class WorkflowRunner {
       ...modelInfo,
       ...(resumeToken ? { resume: resumeToken } : {}),
       env: this.runEnv(),
-      sessionName: `pi-fab · ${this.state.title} · ${threadKey ?? node.id}`,
+      sessionName: `agent-fab · ${this.state.title} · ${threadKey ?? node.id}`,
       onLog: (entry) => this.log(entry),
       onStats: (stats) => this.updateStats(threadKey ?? `${node.id}#${stage.visit}`, stats),
       onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request, agent),
@@ -1287,20 +1288,15 @@ export class WorkflowRunner {
 
   // ---------------------------------------------------------------- Helpers
 
-  /** Environment for commands and pi: run, title, branch and base branch (e.g. for git diff "$PI_FAB_BASE_BRANCH"...HEAD) */
+  /** Environment for commands and agents: run, title, branch and base branch (e.g. for git diff "$AGENT_FAB_BASE_BRANCH"...HEAD), also as PI_FAB_* */
   private runEnv(): Record<string, string> {
-    return {
-      PI_FAB_RUN_ID: this.state.id,
-      PI_FAB_TITLE: this.state.title,
-      PI_FAB_BRANCH: this.state.branch,
-      PI_FAB_BASE_BRANCH: this.state.baseBranch,
-    };
+    return fabVars({ RUN_ID: this.state.id, TITLE: this.state.title, BRANCH: this.state.branch, BASE_BRANCH: this.state.baseBranch });
   }
 
   private async checkpoint(node: WorkflowNode): Promise<void> {
     if (!this.executors.checkpoint) return;
     try {
-      const committed = await this.executors.checkpoint(this.state.worktree, `pi-fab(${this.state.id}): ${node.id} #${this.state.visits[node.id] ?? 1}`);
+      const committed = await this.executors.checkpoint(this.state.worktree, `agent-fab(${this.state.id}): ${node.id} #${this.state.visits[node.id] ?? 1}`);
       if (committed) this.log({ kind: "info", text: `Checkpoint committed after ${node.id}` });
     } catch (err) {
       this.log({ kind: "error", text: `Checkpoint failed: ${(err as Error).message}` });

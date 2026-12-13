@@ -8,13 +8,13 @@ import type { AgentInfo } from "../workflow/validate.ts";
 import { PI_RESOURCE_ATTRS, describePiResources, piResourceArgs, resolvePiResources } from "../workflow/pi-resources.ts";
 import { PiSession, checkModel } from "./pi-rpc.ts";
 
-/** pi as the validation sees it (pi-fab check, which runs no board) */
+/** pi as the validation sees it (agent-fab check, which runs no board) */
 export const PI_AGENT: AgentInfo = { id: "pi", attrs: PI_RESOURCE_ATTRS };
 
 export interface PiBackendOptions {
   /** Directory for pi's sessions, one subdirectory per run */
   sessionDir: string;
-  /** pi command, default "pi" (override with PI_FAB_PI) */
+  /** pi command, default "pi" (override with AGENT_FAB_PI) */
   command?: string;
 }
 

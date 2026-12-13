@@ -6,7 +6,7 @@ import type { Outcome } from "../workflow/routing.ts";
 
 export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
-/** Phase of a node for the board column (node attribute phase, pi-fab extension) */
+/** Phase of a node for the board column (node attribute phase, agent-fab extension) */
 export type Phase = "plan" | "work" | "verify";
 export const PHASES: ReadonlySet<string> = new Set<Phase>(["plan", "work", "verify"]);
 
@@ -148,7 +148,7 @@ export interface VersionRecord {
 export interface ThreadInfo {
   /** What the agent needs to continue the session after a restart (pi: its session file) */
   resume?: string;
-  /** Run files up to pi-fab 0.6.1: pi's session file; read like resume */
+  /** Run files up to agent-fab 0.6.1: pi's session file; read like resume */
   sessionFile?: string;
   /** Index in history of this thread's last stage */
   lastIndex: number;
@@ -198,7 +198,7 @@ export interface LlmSessionOptions {
    * come from another backend (the workflow changed); a backend ignores tokens it does not know.
    */
   resume?: string;
-  /** Additional environment variables for the pi process (PI_FAB_RUN_ID, PI_FAB_BASE_BRANCH, …) */
+  /** Additional environment variables for the pi process (AGENT_FAB_RUN_ID, AGENT_FAB_BASE_BRANCH, …) */
   env?: Record<string, string>;
   sessionName: string;
   onLog: (entry: Omit<LogEntry, "t" | "nodeId">) => void;
@@ -241,7 +241,7 @@ export interface CommandOptions {
   script: string;
   language: "shell" | "python";
   timeoutMs?: number;
-  /** Additional environment variables (PI_FAB_RUN_ID, PI_FAB_BASE_BRANCH, …) */
+  /** Additional environment variables (AGENT_FAB_RUN_ID, AGENT_FAB_BASE_BRANCH, …) */
   env?: Record<string, string>;
   signal: AbortSignal;
   onOutput: (chunk: string) => void;

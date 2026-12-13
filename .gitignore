@@ -1,6 +1,6 @@
 node_modules/
 
-# pi-fab local state (do not commit)
+# agent-fab local state (do not commit)
 .board/runs/
 .board/sessions/
 .board/lock

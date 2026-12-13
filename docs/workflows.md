@@ -1,6 +1,6 @@
 # Workflows
 
-Workflows are `.dot` files in `.board/workflows/` (`.fabro`, the extension of earlier versions, is read too). pi-fab re-reads them on every `N` (and `s` on a ticket); active runs keep their graph. The bundled examples appear in the dialog with "(example)", but only as long as the repo has no file with the same name; `pi-fab init` copies them along with `prompts/` and `scripts/` into the repo, where you can adapt them. Workflows are [Graphviz DOT](https://graphviz.org/doc/info/lang.html) graphs (`digraph`), so any DOT tool can draw them, e.g. `dot -Tsvg feature.dot -o feature.svg`. Node shapes and attributes follow [Fabro's conventions](https://docs.fabro.sh/reference/dot-language), with a few pi-fab extensions (marked "pi-fab" below):
+Workflows are `.dot` files in `.board/workflows/` (`.fabro`, the extension of earlier versions, is read too). agent-fab re-reads them on every `N` (and `s` on a ticket); active runs keep their graph. The bundled examples appear in the dialog with "(example)", but only as long as the repo has no file with the same name; `agent-fab init` copies them along with `prompts/` and `scripts/` into the repo, where you can adapt them. Workflows are [Graphviz DOT](https://graphviz.org/doc/info/lang.html) graphs (`digraph`), so any DOT tool can draw them, e.g. `dot -Tsvg feature.dot -o feature.svg`. Node shapes and attributes follow [Fabro's conventions](https://docs.fabro.sh/reference/dot-language), with a few agent-fab extensions (marked "agent-fab" below):
 
 ```dot
 digraph Quick {
@@ -23,7 +23,7 @@ digraph Quick {
 }
 ```
 
-| In the workflow | In pi-fab |
+| In the workflow | In agent-fab |
 |---|---|
 | `box` (agent) | pi with tools in the worktree |
 | `tab` (prompt) | pi with `--no-tools`, own session |
@@ -36,13 +36,13 @@ digraph Quick {
 | `output_schema="routing"` | routing JSON at the end of the response, with correction rounds; on command nodes the last JSON line of the output. If the command fails (exit ≠ 0), the JSON can still choose the edge (`preferred_next_label`, `suggested_next_ids`, `context_updates`), the outcome stays `failed` |
 | `max_visits`, `max_node_visits`, `max_retries`, `on_failure`, `retry_target`, `goal_gate`, `timeout` | limits, retries and failure routing per node or graph |
 | `{{ goal }}`, `{{ inputs.X }}` | placeholders; every `inputs.X` except `task` becomes its own field in the "New Run" dialog |
-| `prompt="@file.md"`, `script="@file.sh"` | file relative to the workflow file, read in at load time; in scripts, placeholders are shell-quoted, so write them without quotes (`spec={{ inputs.spec }}`, not `"{{ inputs.spec }}"`); `pi-fab check` warns about quoted ones |
-| `phase="plan"`, `"work"`, `"verify"` (pi-fab) | column while the node runs: `plan` and `work` in Working, `verify` in Verify; from the first `verify` the card stays in Verify, except for `plan`. Without it: command nodes are `verify`, all others `work` |
-| `pull_request=true` on the graph (pi-fab) | after a successful run, deliver it as a pull/merge request automatically; see [Pull requests](pull-requests.md) |
-| `delivery=true` on the graph (pi-fab) | marks a sub-workflow as a delivery as PR/MR, like `lib/deliver-pr.dot`; a workflow that contains one delivers itself, so `pull_request=true` does not deliver it again |
-| `update=true` on the graph (pi-fab) | marks `lib/update.dot`, the building block for `u`; see [Updating a run](board.md#updating-a-run) |
+| `prompt="@file.md"`, `script="@file.sh"` | file relative to the workflow file, read in at load time; in scripts, placeholders are shell-quoted, so write them without quotes (`spec={{ inputs.spec }}`, not `"{{ inputs.spec }}"`); `agent-fab check` warns about quoted ones |
+| `phase="plan"`, `"work"`, `"verify"` (agent-fab) | column while the node runs: `plan` and `work` in Working, `verify` in Verify; from the first `verify` the card stays in Verify, except for `plan`. Without it: command nodes are `verify`, all others `work` |
+| `pull_request=true` on the graph (agent-fab) | after a successful run, deliver it as a pull/merge request automatically; see [Pull requests](pull-requests.md) |
+| `delivery=true` on the graph (agent-fab) | marks a sub-workflow as a delivery as PR/MR, like `lib/deliver-pr.dot`; a workflow that contains one delivers itself, so `pull_request=true` does not deliver it again |
+| `update=true` on the graph (agent-fab) | marks `lib/update.dot`, the building block for `u`; see [Updating a run](board.md#updating-a-run) |
 
-Command nodes and pi see the environment variables `PI_FAB=1`, `PI_FAB_RUN_ID`, `PI_FAB_TITLE`, `PI_FAB_BRANCH` and `PI_FAB_BASE_BRANCH`. Because pi-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$PI_FAB_BASE_BRANCH"...HEAD`.
+Command nodes and pi see the environment variables `PI_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`.
 
 Bundled in `examples/workflows/`:
 
@@ -65,7 +65,7 @@ What the planning and implementation workflows do in detail:
 - **`create-plan-from-task`** shares prompt and check script with `create-plan`. Without a spec, nobody asks questions: the assumptions are in the plan under "Open points", read them at merge time.
 - **`implement-plan`** stops right at `toolchain` without `.board/check.sh`. `.board/build.sh` and `.board/lint.sh` are optional; without them the preflight checks are skipped. `verify` first merges in the base branch (on conflicts it aborts, `fixup` resolves them), then build, lint and check. The two simplify rounds use the same prompt; which models they use is set in the stylesheet.
 
-You can validate a workflow with `pi-fab check <file>`; errors are also shown in the "New Run" dialog, which then refuses to start. Known gaps (e.g. parallel nodes) and design decisions are in [docs/decisions.md](decisions.md).
+You can validate a workflow with `agent-fab check <file>`; errors are also shown in the "New Run" dialog, which then refuses to start. Known gaps (e.g. parallel nodes) and design decisions are in [docs/decisions.md](decisions.md).
 
 ## Conditions
 
@@ -119,7 +119,7 @@ The child runs in the same run, worktree and branch; its stages appear as `imple
 - **succeeded** when the child reaches its exit (after its goal gates are met) or the stop condition applies
 - **failed** when a stage of the child fails without a matching edge, hits a visit limit, reaches the exit over a failed stage (e.g. `implement-plan` without `.board/check.sh`), a goal gate stays unmet (a `retry_target` at the child's start or exit means no retry) or `manager.max_cycles` is exceeded
 
-Then the parent's edges decide, e.g. `implement -> publish [condition="outcome=succeeded"]`. An edge back to the house node starts the child again. Context changes of the child stay visible to the parent. Children can be nested up to 3 levels; cycles are rejected by `pi-fab check`.
+Then the parent's edges decide, e.g. `implement -> publish [condition="outcome=succeeded"]`. An edge back to the house node starts the child again. Context changes of the child stay visible to the parent. Children can be nested up to 3 levels; cycles are rejected by `agent-fab check`.
 
 ## Checks
 
@@ -128,11 +128,11 @@ The example workflows check with `.board/check.sh` in the run's worktree (via `s
 Convention for `check.sh`:
 
 - exit code non-zero if build or tests fail
-- also an error if **no tests are found**, unless `PI_FAB_ALLOW_NO_TESTS=1` is set; `create-plan` sets it to check new checks on the still-empty state. Note: `python3 -m unittest` and pytest exit with code 5 when there are no tests
+- also an error if **no tests are found**, unless `AGENT_FAB_ALLOW_NO_TESTS=1` is set; `create-plan` sets it to check new checks on the still-empty state. Note: `python3 -m unittest` and pytest exit with code 5 when there are no tests
 
 This is how the file is created:
 
-- `pi-fab init` creates a template matching the detected stack (Node, Python with uv, Python, Rust, Go); an existing `check.sh` is left untouched
+- `agent-fab init` creates a template matching the detected stack (Node, Python with uv, Python, Rust, Go); an existing `check.sh` is left untouched
 - `create-plan` and `create-plan-from-task` create it together with the plan if it is missing, plus `build.sh` and, if a linter runs (also via `uvx`/`npx`), `lint.sh`. This helps with an empty repo where there is nothing to detect yet. Check before merging with `D`: the agent writes the yardstick for the implementation here
 
 The agent nodes should not modify `check.sh` afterwards. This is not enforced, so watch for it in the diff before merging.
@@ -167,30 +167,30 @@ graph [goal="{{ inputs.task }}", max_node_visits=4,
 Selectors: `*` < shape (`box`, `tab`) < `.class` (also from subgraph labels, `"Implementation"` → `.implementation`) < `#node-id`. Models always with a provider prefix; available ones are shown by `pi --list-models`.
 
 - Nodes in the same thread keep the model of the first node; a different model needs its own session.
-- `implement-plan` sets `reasoning_effort="xhigh"` or `"max"` on its nodes; this wins over stylesheet and default. For a different level, copy the file into the repo with `pi-fab init` and change it there. High levels make runs noticeably slower and more expensive.
+- `implement-plan` sets `reasoning_effort="xhigh"` or `"max"` on its nodes; this wins over stylesheet and default. For a different level, copy the file into the repo with `agent-fab init` and change it there. High levels make runs noticeably slower and more expensive.
 
 ## Agent per run or node
 
-Agent and prompt nodes run with an agent backend: `pi` or `opencode`. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them: `pi`, or the one `pi-fab --agent <pi|opencode>` (or `PI_FAB_AGENT`) names.
+Agent and prompt nodes run with an agent backend: `pi` or `opencode`. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them: `pi`, or the one `agent-fab --agent <pi|opencode>` (or `AGENT_FAB_AGENT`) names.
 
 ```dot
 graph [goal="{{ inputs.task }}", agent=opencode]
 review [prompt="…", agent=pi, model="kiro/claude-opus-5-5"]
 ```
 
-- An agent the board does not have is an error when the workflow loads (and in `pi-fab check`); the message lists the available ones.
+- An agent the board does not have is an error when the workflow loads (and in `agent-fab check`); the message lists the available ones.
 - The nodes of a thread share one session, so they must use the same agent (an error otherwise).
 - Attributes of another backend than a node's own (e.g. `pi.mcp` on a node of another agent) only cause a warning.
 - The model check before runs asks each model's own backend; the board names the agent of a model when it is not the default.
 
 ### opencode
 
-pi-fab runs opencode through the Agent Client Protocol: `opencode acp`, one process per session, in the run's worktree (another command: `PI_FAB_OPENCODE`). Sign in first (`opencode auth login`); the worktree's opencode configuration (agents, MCP servers, permissions) applies.
+agent-fab runs opencode through the Agent Client Protocol: `opencode acp`, one process per session, in the run's worktree (another command: `AGENT_FAB_OPENCODE`). Sign in first (`opencode auth login`); the worktree's opencode configuration (agents, MCP servers, permissions) applies.
 
 - Models as opencode names them, `provider/model` (`opencode models` lists them): `model="anthropic/claude-sonnet-5-5"`, or `provider` and `model` separately. A model without a provider works when exactly one provider offers it. `reasoning_effort` picks one of the model's variants; one the model does not have is ignored (the log says so).
 - opencode's permission requests show up on the board as a question ("opencode asks"), like a human gate.
 - Cost and tokens come from opencode and show on the card as with pi.
-- If opencode does not answer (e.g. the model check runs out of time), `PI_FAB_ACP_TRACE=<file>` writes every ACP message and opencode's own log to that file; `node scripts/acp-smoke.ts <repo>` in a pi-fab checkout tries one prompt step by step.
+- If opencode does not answer (e.g. the model check runs out of time), `AGENT_FAB_ACP_TRACE=<file>` writes every ACP message and opencode's own log to that file; `node scripts/acp-smoke.ts <repo>` in a agent-fab checkout tries one prompt step by step.
 - A thread (`fidelity=full`) continues after a restart with opencode's saved session.
 - Differences to pi: prompt nodes keep their tools (ACP has no switch for that), and steering (a note to the running agent, the time budget running out, a requested stop) cancels the current turn and sends the note as the next prompt. `pi.*` attributes do not apply.
 

@@ -1,6 +1,6 @@
-// What a coding agent's integration does with pi-fab boards: find the running boards (through
+// What a coding agent's integration does with agent-fab boards: find the running boards (through
 // their control sockets), start the daemon of the repo the agent runs in, and the texts and
-// actions of the board tools. Shared by the pi extension (extension/pi-fab.ts) and the opencode
+// actions of the board tools. Shared by the pi extension (extension/agent-fab.ts) and the opencode
 // plugin (opencode-plugin/).
 
 import { existsSync } from "node:fs";
@@ -10,6 +10,7 @@ import { repoRoot } from "../exec/git.ts";
 import { BoardClient, type FoundBoard, findBoards } from "./client.ts";
 import { type BoardInfo, type RunSummary, type TicketSummary, boardLabels, matchesBoard } from "./protocol.ts";
 import { startDaemonProcess } from "./start.ts";
+import { fabEnv } from "../env.ts";
 
 /** Stage output per question in the overview; board_status with run shows all of it */
 const DETAILS_PREVIEW = 600;
@@ -46,7 +47,7 @@ export function boardHead(info: BoardInfo, label: string, runs: RunSummary[]): s
   const where = info.demo ? "simulated runs" : info.repo;
   const running = runs.filter((r) => r.status === "running").length;
   const waiting = runs.filter((r) => r.status === "waiting").length;
-  return `pi-fab ${label} · ${where} · ${runs.length} run(s), ${running} running, ${waiting} waiting`;
+  return `agent-fab ${label} · ${where} · ${runs.length} run(s), ${running} running, ${waiting} waiting`;
 }
 
 export function ticketState(t: TicketSummary): string {
@@ -108,7 +109,7 @@ export async function backlogOf(client: BoardClient): Promise<TicketSummary[]> {
   }
 }
 
-export const NO_BOARD = "No pi-fab is running. Start one in another terminal: pi-fab <repo> (or pi-fab --demo).";
+export const NO_BOARD = "No agent-fab is running. Start one in another terminal: agent-fab <repo> (or agent-fab --demo).";
 
 /** Where pi runs, to start the daemon of its repo when needed; with notify, the user hears of it */
 export interface Here {
@@ -117,11 +118,11 @@ export interface Here {
 }
 
 /**
- * The repo pi runs in, when it is set up for pi-fab (has .board/), no board serves it and the
+ * The repo pi runs in, when it is set up for agent-fab (has .board/), no board serves it and the
  * query (if any) names it: start its daemon. Returns the repo when it started one.
  */
 export async function startDaemonHere(here: Here | undefined, found: readonly FoundBoard[], query?: string): Promise<string | undefined> {
-  if (!here || process.env.PI_FAB_AUTOSTART === "0") return undefined;
+  if (!here || fabEnv("AUTOSTART") === "0") return undefined;
   let repo: string;
   try {
     repo = await repoRoot(here.cwd);
@@ -132,7 +133,7 @@ export async function startDaemonHere(here: Here | undefined, found: readonly Fo
   const name = basename(repo);
   if (query && !matchesBoard({ repo, repoName: name } as BoardInfo, name, query)) return undefined;
   await startDaemonProcess(repo);
-  here.notify?.(`pi-fab: started the daemon for ${repo}`);
+  here.notify?.(`agent-fab: started the daemon for ${repo}`);
   return repo;
 }
 
@@ -158,15 +159,15 @@ export async function labelled(found: FoundBoard[], query?: string): Promise<{ b
   const exact = all.filter((b) => b.label.toLowerCase() === q);
   const boards = exact.length > 0 ? exact : all.filter((b) => matchesBoard(b.info, b.label, query));
   if (boards.length > 0) return { boards };
-  return { boards, error: `No running pi-fab matches "${query}". Running: ${all.map((b) => b.label).join(", ")}` };
+  return { boards, error: `No running agent-fab matches "${query}". Running: ${all.map((b) => b.label).join(", ")}` };
 }
 
 
-export const startedNote = (repo: string | undefined) => (repo ? ` (started the pi-fab daemon for ${repo} first)` : "");
+export const startedNote = (repo: string | undefined) => (repo ? ` (started the agent-fab daemon for ${repo} first)` : "");
 
 export async function overview(boardQuery?: string, run?: string, compact = false, here?: Here): Promise<string> {
   const { boards, error, started } = await boardsWithLabels(boardQuery, here);
-  const note = started ? `Started the pi-fab daemon for ${started}; it stops after 10 minutes without a run and without an open board.\n\n` : "";
+  const note = started ? `Started the agent-fab daemon for ${started}; it stops after 10 minutes without a run and without an open board.\n\n` : "";
   if (error) return note + error;
   const parts = await Promise.all(
     boards.map(async (b) => {
@@ -175,7 +176,7 @@ export async function overview(boardQuery?: string, run?: string, compact = fals
         if (run && !runs.some((r) => r.id === run)) return undefined;
         return compact ? formatBoardCompact(b.info, b.label, runs, tickets) : formatBoard(b.info, b.label, runs, run, tickets);
       } catch (err) {
-        return `pi-fab ${b.label}: ${(err as Error).message}`;
+        return `agent-fab ${b.label}: ${(err as Error).message}`;
       }
     }),
   );
@@ -212,7 +213,7 @@ export async function findTicketBoard(
 
 export async function ticketText(query: string, boardQuery?: string, here?: Here): Promise<string> {
   const { board, ticket } = await findTicketBoard(query, boardQuery, here);
-  const head = [`pi-fab ${board.label} · ${formatTicket(ticket).trim()}`, `  file: ${ticket.path}`];
+  const head = [`agent-fab ${board.label} · ${formatTicket(ticket).trim()}`, `  file: ${ticket.path}`];
   if (ticket.startBlocker) head.push(`  cannot start: ${ticket.startBlocker}`);
   return `${head.join("\n")}\n\n${ticket.text ?? ""}`;
 }
@@ -280,7 +281,7 @@ async function boardForNewTicket(boardQuery: string | undefined, here: Here | un
   const cwd = here?.cwd;
   const inside = cwd ? boards.filter((b) => cwd === b.info.repo || cwd.startsWith(`${b.info.repo}/`)) : [];
   if (inside.length === 1) return pick(inside[0]!);
-  throw new Error(`Several pi-fab boards are running: ${boards.map((b) => b.label).join(", ")}. Ask the user which one and pass it as board.`);
+  throw new Error(`Several agent-fab boards are running: ${boards.map((b) => b.label).join(", ")}. Ask the user which one and pass it as board.`);
 }
 
 export interface NewTicket {
@@ -292,7 +293,7 @@ export interface NewTicket {
   board?: string;
 }
 
-/** Write a ticket into a board's backlog (pi-fab commits only that file), after the person confirms */
+/** Write a ticket into a board's backlog (agent-fab commits only that file), after the person confirms */
 export async function createTicket(params: NewTicket, here: Here | undefined, confirm: Confirm | undefined): Promise<string> {
   const board = await boardForNewTicket(params.board, here);
   if (!confirm) throw new Error(`Creating a ticket ${NO_CONFIRM}`);
@@ -303,7 +304,7 @@ export async function createTicket(params: NewTicket, here: Here | undefined, co
     `Blocked by: ${params.blockedBy?.length ? params.blockedBy.join(", ") : "None"}`,
     ...(params.criteria ?? []).map((c) => `- [ ] ${c}`),
     "",
-    "pi-fab writes the ticket and commits only that file.",
+    "agent-fab writes the ticket and commits only that file.",
   ];
   const ok = await confirm("Create ticket?", lines.join("\n"));
   if (!ok) return `The user declined to create the ticket "${params.title}".`;
@@ -349,12 +350,12 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     name: "board_status",
     label: "Board status",
     description:
-      "Show the running pi-fab boards (Kanban boards that run workflows with coding agents): their runs, the column " +
+      "Show the running agent-fab boards (Kanban boards that run workflows with coding agents): their runs, the column " +
       "(Working, Pending, Verify, Merge), the open questions with the options to answer them, and the backlog " +
       "(open tickets: ready, blocked by other tickets, or waiting for a human). " +
       "Pass run to see one run with the full context of its question, or ticket to read one ticket in full.",
-    snippet: "Show pi-fab runs, the questions waiting for an answer and the backlog of tickets",
-    guidelines: ["Use board_status when the user asks about pi-fab, its runs, gates, tickets or what waits for them."],
+    snippet: "Show agent-fab runs, the questions waiting for an answer and the backlog of tickets",
+    guidelines: ["Use board_status when the user asks about agent-fab, its runs, gates, tickets or what waits for them."],
     parameters: Type.Object({
       board: boardParam("default: all running boards"),
       run: Type.Optional(Type.String({ description: "Run id (e.g. a3d7d8) to show one run in full" })),
@@ -369,12 +370,12 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     name: "board_answer",
     label: "Board answer",
     description:
-      'Answer the open question of a pi-fab run: a human gate of the workflow (e.g. "Accept plan?") or a dialog of the ' +
+      'Answer the open question of a agent-fab run: a human gate of the workflow (e.g. "Accept plan?") or a dialog of the ' +
       "run's agent. Give choice (shortcut key, option text) and/or text (free text, or a note along with the choice that " +
       "the run passes on).",
-    snippet: "Answer a pi-fab run's open question (gate)",
+    snippet: "Answer a agent-fab run's open question (gate)",
     guidelines: [
-      "Use board_answer only with the answer the user asked for; never decide a pi-fab gate on your own.",
+      "Use board_answer only with the answer the user asked for; never decide a agent-fab gate on your own.",
       "Before board_answer, check the options with board_status unless the user named one exactly.",
       "Pass the user's note to board_answer verbatim in text: the run passes it on to the agent as written.",
     ],
@@ -392,10 +393,10 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     name: "board_start_ticket",
     label: "Board start ticket",
     description:
-      "Start a run for a ticket in a pi-fab's backlog: the workflow implement-ticket implements it, runs the checks, " +
+      "Start a run for a ticket in a agent-fab's backlog: the workflow implement-ticket implements it, runs the checks, " +
       "reviews it against the acceptance criteria and marks it resolved; the user merges it on the board. " +
       "Asks the user first. Only tickets that are ready (not blocked, ready-for-agent, committed, no run yet) can start.",
-    snippet: "Start a run for a pi-fab backlog ticket (asks the user first)",
+    snippet: "Start a run for a agent-fab backlog ticket (asks the user first)",
     guidelines: [
       "Use board_start_ticket only when the user asks to start or work on a ticket; never start tickets on your own.",
       "Before board_start_ticket, check with board_status that the ticket is startable unless the user named it exactly.",
@@ -410,14 +411,14 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     name: "board_create_ticket",
     label: "Board create ticket",
     description:
-      "Add a ticket to a running pi-fab board's backlog, as the key n on the board does: pi-fab writes it in the backlog's " +
+      "Add a ticket to a running agent-fab board's backlog, as the key n on the board does: agent-fab writes it in the backlog's " +
       "format (.scratch/<feature>/issues/<NN>-<title>.md: title, What to build, Blocked by, Status ready-for-agent, " +
       "acceptance criteria as checkboxes) at the next free number of its feature and commits only that file. " +
       "A ticket is one run of the implement-ticket workflow: it implements the ticket, runs the checks and reviews the result " +
       "against the acceptance criteria. Asks the user first. Returns the new ticket's id (feature/NN).",
-    snippet: "Add a ticket to a pi-fab board's backlog (asks the user first)",
+    snippet: "Add a ticket to a agent-fab board's backlog (asks the user first)",
     guidelines: [
-      "Use board_create_ticket when the user asks to add, create or write tickets for the pi-fab backlog; never write ticket files under .scratch yourself.",
+      "Use board_create_ticket when the user asks to add, create or write tickets for the agent-fab backlog; never write ticket files under .scratch yourself.",
       "Keep each ticket small enough for one run: one behaviour or change, with acceptance criteria that a reviewer can check (observable behaviour, a command and its output, a test that passes).",
       "For several dependent tickets, create them in order and pass the numbers returned for earlier tickets in blockedBy.",
       "Do not start tickets after creating them unless the user asks; board_start_ticket does that.",

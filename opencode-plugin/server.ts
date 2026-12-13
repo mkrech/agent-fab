@@ -1,26 +1,27 @@
-// opencode plugin of pi-fab, server part: control pi-fab boards from an opencode session.
+// opencode plugin of agent-fab, server part: control agent-fab boards from an opencode session.
 //   board_status         tool: the boards, their runs, the questions waiting for an answer, the backlog
 //   board_answer         tool: answer a run's open question (human gate or dialog of the run's agent)
 //   board_start_ticket   tool: start a run for a backlog ticket, after the user allows it
 //   board_create_ticket  tool: write a ticket into a board's backlog, after the user allows it
-// Boards are found through their control sockets (src/control/), so any pi-fab started anywhere on
-// this machine is reachable. When opencode runs in a repo set up for pi-fab (it has .board/) whose
-// daemon is not running, the tools start it first (PI_FAB_AUTOSTART=0 turns that off).
+// Boards are found through their control sockets (src/control/), so any agent-fab started anywhere on
+// this machine is reachable. When opencode runs in a repo set up for agent-fab (it has .board/) whose
+// daemon is not running, the tools start it first (AGENT_FAB_AUTOSTART=0 turns that off).
 //
-// Starting and creating ask through opencode's permissions (action "pi-fab"). opencode allows any
+// Starting and creating ask through opencode's permissions (action "agent-fab"). opencode allows any
 // action by default, so the plugin turns that allow into ask; with the plugin option
-// { "confirm": false } it keeps opencode's decision (then a permission rule for "pi-fab" decides).
+// { "confirm": false } it keeps opencode's decision (then a permission rule for "agent-fab" decides).
 //
 // The package exports it ("." and "./tui" for tui.tsx), so opencode.json loads it from npm with
-// { "plugins": ["pi-fab"] }, from a checkout with its path, and with options as
-// { "plugins": [{ "package": "pi-fab", "options": { "confirm": false } }] } (see docs/opencode.md).
+// { "plugins": ["agent-fab"] }, from a checkout with its path, and with options as
+// { "plugins": [{ "package": "agent-fab", "options": { "confirm": false } }] } (see docs/opencode.md).
 // The plugin needs nothing from @opencode/plugin: Plugin.define only returns its argument, and the
 // few context fields used here are typed below.
 
 import { BOARD_TOOLS, type Confirm } from "../src/control/board-tools.ts";
+import { startedByFab } from "../src/env.ts";
 
 /** The permission action of the board tools that change something (start a run, write a ticket) */
-export const PERMISSION_ACTION = "pi-fab";
+export const PERMISSION_ACTION = "agent-fab";
 
 /** The parts of opencode's plugin context this plugin uses (see @opencode/plugin, Plugin.Context) */
 export interface OpencodeContext {
@@ -99,10 +100,10 @@ function permitWith(ctx: OpencodeContext): Permit {
 }
 
 export default {
-  id: "pi-fab",
+  id: "agent-fab",
   async setup(ctx: OpencodeContext): Promise<void> {
-    // opencode sessions started by pi-fab itself (the agents of a run) must not control the board
-    if (process.env.PI_FAB === "1") return;
+    // opencode sessions started by agent-fab itself (the agents of a run) must not control the board
+    if (startedByFab()) return;
     // opencode allows actions without a rule; starting runs and writing tickets should ask
     if (ctx.options?.confirm !== false) {
       await ctx.permission.hook("evaluate", (evaluation) => {

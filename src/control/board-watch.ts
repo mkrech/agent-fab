@@ -1,4 +1,4 @@
-// Watches every running pi-fab board on this machine (through the control sockets in the socket
+// Watches every running agent-fab board on this machine (through the control sockets in the socket
 // directory) for a coding agent's UI: what its status line shows, and the questions that are new
 // since the last update. Shared by the pi extension and the opencode plugin.
 
@@ -37,13 +37,13 @@ export interface BoardWatch {
   stop(): void;
 }
 
-/** "pi-fab app #a3d7d8 waits: Accept plan? (Add login)" or a list for several */
+/** "agent-fab app #a3d7d8 waits: Accept plan? (Add login)" or a list for several */
 export function questionNotice(board: string, runs: WaitingRun["run"][]): string {
   if (runs.length === 1) {
     const r = runs[0]!;
-    return `pi-fab ${board} #${r.id} waits: ${r.question.title} (${r.title})`;
+    return `agent-fab ${board} #${r.id} waits: ${r.question.title} (${r.title})`;
   }
-  return `pi-fab ${board}: ${runs.length} questions wait: ${runs.map((r) => `#${r.id} ${r.question.title} (${r.title})`).join("; ")}`;
+  return `agent-fab ${board}: ${runs.length} questions wait: ${runs.map((r) => `#${r.id} ${r.question.title} (${r.title})`).join("; ")}`;
 }
 
 interface Watched {

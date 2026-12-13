@@ -1,18 +1,19 @@
-// pi extension (pi-fab.ts): control running pi-fab boards from a pi session.
+// pi extension (agent-fab.ts): control running agent-fab boards from a pi session.
 //   board_status, board_answer, board_start_ticket, board_create_ticket
 //                       tools (src/control/board-tools.ts); starting and creating ask in pi first
 //   /board              command: the same overview as board_status, one line per run and ticket
 // While the session runs, the footer shows the boards' state, and every new question is announced.
-// Boards are found through their control sockets (src/control/), so any pi-fab started anywhere
-// on this machine is reachable. When pi runs in a repo set up for pi-fab (it has .board/) whose
+// Boards are found through their control sockets (src/control/), so any agent-fab started anywhere
+// on this machine is reachable. When pi runs in a repo set up for agent-fab (it has .board/) whose
 // daemon is not running, board_status, /board, board_start_ticket and board_create_ticket start
-// it first (PI_FAB_AUTOSTART=0 turns that off).
+// it first (AGENT_FAB_AUTOSTART=0 turns that off).
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BOARD_TOOLS, type Confirm, type Here, overview } from "../src/control/board-tools.ts";
 import { type BoardWatch, questionNotice, watchBoards } from "../src/control/board-watch.ts";
+import { startedByFab } from "../src/env.ts";
 
-const STATUS_KEY = "pi-fab";
+const STATUS_KEY = "agent-fab";
 /** The user's confirmation in pi; undefined without a UI (the shared tools then refuse) */
 function confirmOf(ctx: ExtensionContext | undefined): Confirm | undefined {
   return ctx?.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined;
@@ -25,8 +26,8 @@ function hereOf(ctx: ExtensionContext | undefined): Here | undefined {
 }
 
 export default function (pi: ExtensionAPI) {
-  // pi sessions started by pi-fab itself (the agents of a run) must not control the board
-  if (process.env.PI_FAB === "1") return;
+  // pi sessions started by agent-fab itself (the agents of a run) must not control the board
+  if (startedByFab()) return;
 
   // ---------------------------------------------------------------- Live connection for the footer
 
@@ -73,7 +74,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.registerCommand("board", {
-    description: "pi-fab: runs and open questions of the running boards",
+    description: "agent-fab: runs and open questions of the running boards",
     handler: async (args, ctx) => {
       const text = await overview(args.trim() || undefined, undefined, true, hereOf(ctx));
       ctx.ui.notify(text, "info");

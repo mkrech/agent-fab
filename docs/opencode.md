@@ -1,6 +1,6 @@
 # opencode
 
-pi-fab works with [opencode](https://opencode.ai) in two ways, which you can use together or apart:
+agent-fab works with [opencode](https://opencode.ai) in two ways, which you can use together or apart:
 
 - **opencode runs the stages.** The agent and prompt nodes of a workflow run with opencode instead of pi. pi then does not need to be installed.
 - **opencode controls the board.** The opencode plugin in this package does from an opencode session what the [pi extension](control-from-pi.md) does from pi: board status, answering gates, starting and creating tickets, a status line and a notice for every new question.
@@ -10,10 +10,10 @@ You need opencode 2.x, signed in to a provider (`opencode auth login`).
 ## opencode runs the stages
 
 ```bash
-pi-fab --agent opencode ~/calc        # opencode for every node without its own agent (or PI_FAB_AGENT=opencode)
+agent-fab --agent opencode ~/calc        # opencode for every node without its own agent (or AGENT_FAB_AGENT=opencode)
 ```
 
-Or per workflow and node, with `agent=opencode` on the graph or a node (see [Agent per run or node](workflows.md#agent-per-run-or-node)). pi-fab starts `opencode acp` in the run's worktree for each session (another command: `PI_FAB_OPENCODE`), so the worktree's `opencode.json` applies: model, agents, MCP servers, permissions. Since runs see only committed files, commit `opencode.json`, or set opencode up user-wide.
+Or per workflow and node, with `agent=opencode` on the graph or a node (see [Agent per run or node](workflows.md#agent-per-run-or-node)). agent-fab starts `opencode acp` in the run's worktree for each session (another command: `AGENT_FAB_OPENCODE`), so the worktree's `opencode.json` applies: model, agents, MCP servers, permissions. Since runs see only committed files, commit `opencode.json`, or set opencode up user-wide.
 
 Models are named as opencode names them (`opencode models` lists them). Without a model in the workflow, opencode's own default model runs:
 
@@ -25,7 +25,7 @@ Models are named as opencode names them (`opencode models` lists them). Without 
 }
 ```
 
-Before runs start, the board checks each model once with a tiny prompt, as for pi. When opencode keeps retrying a model it cannot reach, the board's header names the error (`opencode keeps retrying: ETIMEDOUT …`). `PI_FAB_ACP_TRACE=<file>` writes every message between pi-fab and opencode to a file; `node scripts/acp-smoke.ts <repo>` in a pi-fab checkout tries one prompt step by step.
+Before runs start, the board checks each model once with a tiny prompt, as for pi. When opencode keeps retrying a model it cannot reach, the board's header names the error (`opencode keeps retrying: ETIMEDOUT …`). `AGENT_FAB_ACP_TRACE=<file>` writes every message between agent-fab and opencode to a file; `node scripts/acp-smoke.ts <repo>` in a agent-fab checkout tries one prompt step by step.
 
 What differs from pi, and the rest of the details: [Workflows › opencode](workflows.md#opencode).
 
@@ -36,31 +36,31 @@ Add the plugin to `opencode.json`, in a repo or user-wide; opencode installs it 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["pi-fab"]
+  "plugins": ["agent-fab"]
 }
 ```
 
-From a checkout, give its path instead: `"plugins": ["/path/to/pi-fab"]`.
+From a checkout, give its path instead: `"plugins": ["/path/to/agent-fab"]`.
 
 | In opencode | Effect |
 |---|---|
 | status line | `◆ <repo>: 2 running · 1 waiting` next to the prompt |
-| toast | every new question: `pi-fab <repo> #<run> waits: Accept plan? (<title>) — /board to answer` |
+| toast | every new question: `agent-fab <repo> #<run> waits: Accept plan? (<title>) — /board to answer` |
 | `/board` (also in the command palette) | pick a waiting question and answer it in opencode's dialogs (its options, or free text); with nothing waiting, the overview of the running boards |
 | tool `board_status` | the boards, their runs and questions, and the backlog; with `run` the full context of a question, with `ticket` one ticket in full |
 | tool `board_answer` | answer a run's open question: `choice` and/or `text` |
 | tool `board_start_ticket` | start a run for a ready ticket; opencode asks for permission first |
 | tool `board_create_ticket` | add a ticket to the backlog; opencode asks for permission first |
 
-The tools are the same as in pi (see [Control from pi](control-from-pi.md) for boards, names and sockets). When opencode runs in a repo set up for pi-fab whose daemon is not running, the tools start it first.
+The tools are the same as in pi (see [Control from pi](control-from-pi.md) for boards, names and sockets). When opencode runs in a repo set up for agent-fab whose daemon is not running, the tools start it first.
 
-**Permissions.** Starting a run and writing a ticket go through opencode's permission prompt, as the action `pi-fab` with what happens as resource (`Start ticket: calc: calc/03 Power operation`). opencode allows actions without a rule, so the plugin turns that into a question. To leave it to your own permission rules instead, load the plugin with the option `confirm: false`:
+**Permissions.** Starting a run and writing a ticket go through opencode's permission prompt, as the action `agent-fab` with what happens as resource (`Start ticket: calc: calc/03 Power operation`). opencode allows actions without a rule, so the plugin turns that into a question. To leave it to your own permission rules instead, load the plugin with the option `confirm: false`:
 
 ```jsonc
 {
-  "plugins": [{ "package": "pi-fab", "options": { "confirm": false } }],
-  "permissions": [{ "action": "pi-fab", "resource": "*", "effect": "allow" }]
+  "plugins": [{ "package": "agent-fab", "options": { "confirm": false } }],
+  "permissions": [{ "action": "agent-fab", "resource": "*", "effect": "allow" }]
 }
 ```
 
-The opencode sessions pi-fab starts for its runs do not load the plugin's tools, status line or `/board`.
+The opencode sessions agent-fab starts for its runs do not load the plugin's tools, status line or `/board`.
