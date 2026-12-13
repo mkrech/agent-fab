@@ -1,5 +1,5 @@
 <!-- Adopted from Fabro (.fabro/workflows/implement-plan/prompts/simplify.md, https://github.com/fabro-sh/fabro).
-     Changed: ${AGENT_TOOL_NAME} replaced by the `subagent` tool from pi-subagents, foreground and fallback added;
+     Changed: ${AGENT_TOOL_NAME} replaced by the agent's subagent tool (pi or opencode), foreground and fallback added;
      phase 1 diffs against the base instead of `git diff` (agent-fab commits a checkpoint after every stage). -->
 
 # Simplify: Code Review and Cleanup
@@ -12,7 +12,7 @@ Run `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD` to see everything this branch cha
 
 ## Phase 2: Launch Three Review Agents in Parallel
 
-Use the `subagent` tool to launch all three agents concurrently in a single message. Pass each agent the full diff so it has the complete context. Run them in the foreground (`async: false`) and wait until all three have returned: this stage ends with your next reply, and anything still running in the background is lost. Without a `subagent` tool, do the three reviews yourself, one after another.
+Use your tool for subagents to launch all three agents concurrently in a single message: in pi the `subagent` tool (pi-subagents), in opencode the tool that starts a subagent such as `general`. Pass each agent the full diff so it has the complete context. Run them in the foreground (with pi-subagents: `async: false`) and wait until all three have returned: this stage ends with your next reply, and anything still running in the background is lost. Without a tool for subagents, do the three reviews yourself, one after another.
 
 ### Agent 1: Code Reuse Review
 

@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update`.
 
+## [0.7.2] - 2026-12-13
+
+- Changed: the simplify prompt of `implement-plan` names the subagent tool of either agent, so with opencode the three reviews run as parallel subagents too (`agent-fab init` keeps existing files: in a set-up repo, copy `examples/workflows/prompts/simplify.md` from the package to `.board/workflows/prompts/`)
+
 ## [0.7.1] - 2026-12-13
 
 - Docs: the GitHub repository is now `mkrech/agent-fab` (the old links redirect)
