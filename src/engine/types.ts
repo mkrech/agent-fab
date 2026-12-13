@@ -140,7 +140,9 @@ export interface VersionRecord {
 }
 
 export interface ThreadInfo {
-  /** pi's session file, for `pi --session` */
+  /** What the agent needs to continue the session after a restart (pi: its session file) */
+  resume?: string;
+  /** Run files up to pi-fab 0.6.1: pi's session file; read like resume */
   sessionFile?: string;
   /** Index in history of this thread's last stage */
   lastIndex: number;
@@ -183,8 +185,8 @@ export interface LlmSessionOptions {
   thinking?: string;
   /** Additional pi arguments for extensions, skills and MCP (see workflow/pi-resources.ts) */
   resourceArgs?: string[];
-  /** Continue an existing session (after a restart) */
-  resumeSessionFile?: string;
+  /** Continue an existing session (after a restart): the resume token the agent reported */
+  resume?: string;
   /** Additional environment variables for the pi process (PI_FAB_RUN_ID, PI_FAB_BASE_BRANCH, …) */
   env?: Record<string, string>;
   sessionName: string;
@@ -210,8 +212,8 @@ export class ModelError extends Error {
 }
 
 export interface LlmSession {
-  /** File where the agent stores the session (if known) */
-  readonly sessionFile?: string;
+  /** Token to continue this session after a restart (pi: its session file), if the agent has one */
+  readonly resume?: string;
   /** true if a saved session was actually continued */
   readonly resumed?: boolean;
   prompt(text: string): Promise<LlmResult>;

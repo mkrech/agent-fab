@@ -41,10 +41,10 @@ function mockExecutors(
   const executors: Executors = {
     async openSession(options) {
       rec.sessionsOpened.push(options.nodeId);
-      const resumed = options.resumeSessionFile !== undefined && opts.resumable === true;
+      const resumed = options.resume !== undefined && opts.resumable === true;
       let release: (() => void) | undefined;
       return {
-        sessionFile: resumed ? options.resumeSessionFile! : `/tmp/sessions/${options.nodeId}-${rec.sessionsOpened.length}.jsonl`,
+        resume: resumed ? options.resume! : `/tmp/sessions/${options.nodeId}-${rec.sessionsOpened.length}.jsonl`,
         resumed,
         async prompt(text) {
           const nodeId = currentNode() || options.nodeId;
@@ -526,16 +526,38 @@ describe("WorkflowRunner", () => {
       await done;
       state.status = "interrupted";
       assert.ok(state.threads?.impl, "thread info saved");
-      state.threads!.impl!.sessionFile = "/tmp/impl.jsonl";
+      state.threads!.impl!.resume = "/tmp/impl.jsonl";
 
       const { workflow } = loadWorkflowSource(FEATURE);
       const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: true });
       const final = await new WorkflowRunner(workflow!, state, executors).run();
       assert.equal(final.status, "succeeded", final.error);
       const resumedPrompt = rec.prompts[0]!;
-      assert.equal(resumedPrompt.options.resumeSessionFile, "/tmp/impl.jsonl");
+      assert.equal(resumedPrompt.options.resume, "/tmp/impl.jsonl");
       assert.doesNotMatch(resumedPrompt.text, /Context from the run so far/, "resumed session: no preamble");
       assert.match(resumedPrompt.text, /New since your last stage[\s\S]*checks \(command\): failed/);
+    });
+
+    it("reopens a thread saved by pi-fab 0.6.1 (sessionFile) and stores it as resume", async () => {
+      const { runner, state } = setup(FEATURE, { commands: { "npm test": [1, 0] }, hang: ["fix"] }, { task: "x" });
+      const done = runner.run();
+      await waitFor(() => state.status === "waiting");
+      runner.answer(state.pending!.id, { value: "[A] Accept" });
+      await waitFor(() => state.currentNode === "fix");
+      await runner.cancel();
+      await done;
+      state.status = "interrupted";
+      // a run file written by 0.6.1 has only sessionFile
+      state.threads!.impl = { sessionFile: "/tmp/old.jsonl", lastIndex: state.threads!.impl!.lastIndex };
+
+      const { workflow } = loadWorkflowSource(FEATURE);
+      const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: true });
+      const final = await new WorkflowRunner(workflow!, state, executors).run();
+      assert.equal(final.status, "succeeded", final.error);
+      assert.equal(rec.prompts[0]!.options.resume, "/tmp/old.jsonl");
+      assert.doesNotMatch(rec.prompts[0]!.text, /Context from the run so far/, "resumed session: no preamble");
+      assert.equal(final.threads?.impl?.resume, "/tmp/old.jsonl");
+      assert.equal(final.threads?.impl?.sessionFile, undefined);
     });
 
     it("starts fresh with a detailed preamble without a saved session", async () => {
@@ -547,7 +569,7 @@ describe("WorkflowRunner", () => {
       await runner.cancel();
       await done;
       state.status = "interrupted";
-      state.threads!.impl!.sessionFile = "/does/not/exist.jsonl";
+      state.threads!.impl!.resume = "/does/not/exist.jsonl";
 
       const { workflow } = loadWorkflowSource(FEATURE);
       const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: false });

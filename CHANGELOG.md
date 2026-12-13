@@ -4,6 +4,8 @@ What changed in each release of pi-fab. pi shows the entries newer than your ins
 
 ## [Unreleased]
 
+- Changed: a run file keeps the token to resume a thread session as `threads.<id>.resume` (agent-neutral; for pi still its session file). Run files with `sessionFile` from 0.6.1 and earlier resume as before
+
 ## [0.6.1] - 2026-12-11
 
 - Docs: the README describes the daemon: runs keep going when the board closes, `pi-fab status` and `pi-fab stop`, pi without an open board, and what its control socket allows

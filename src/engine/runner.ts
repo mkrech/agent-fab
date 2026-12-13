@@ -1156,7 +1156,8 @@ export class WorkflowRunner {
     const stageIndex = this.state.history.indexOf(stage);
 
     // After a restart: reopen the saved thread session
-    const resumeFile = !existing && saved?.sessionFile ? saved.sessionFile : undefined;
+    const savedResume = saved?.resume ?? saved?.sessionFile;
+    const resumeToken = !existing && savedResume ? savedResume : undefined;
     const session = existing ?? (await this.executors.openSession({
       runId: this.state.id,
       nodeId: node.id,
@@ -1164,22 +1165,22 @@ export class WorkflowRunner {
       cwd: this.state.worktree,
       ...modelInfo,
       ...(resourceArgs.length > 0 ? { resourceArgs } : {}),
-      ...(resumeFile ? { resumeSessionFile: resumeFile } : {}),
+      ...(resumeToken ? { resume: resumeToken } : {}),
       env: this.runEnv(),
       sessionName: `pi-fab · ${this.state.title} · ${threadKey ?? node.id}`,
       onLog: (entry) => this.log(entry),
       onStats: (stats) => this.updateStats(threadKey ?? `${node.id}#${stage.visit}`, stats),
       onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request),
     }));
-    const continued = existing !== undefined || (resumeFile !== undefined && session.resumed === true);
-    if (resumeFile) {
+    const continued = existing !== undefined || (resumeToken !== undefined && session.resumed === true);
+    if (resumeToken) {
       this.log({ kind: "info", text: continued ? `Session of thread ${threadKey} resumed` : `Session of thread ${threadKey} not found, new session with summary` });
     }
     if (threadKey && !existing) {
       this.threads.set(threadKey, session);
       this.state.threads ??= {};
       this.state.threads[threadKey] = {
-        ...(session.sessionFile ? { sessionFile: session.sessionFile } : {}),
+        ...(session.resume ? { resume: session.resume } : {}),
         lastIndex: saved?.lastIndex ?? stageIndex,
       };
     }
@@ -1193,7 +1194,7 @@ export class WorkflowRunner {
       const house = innermostHouse(node);
       const subGoal = house ? this.state.context[subKey(house, "goal")] : undefined;
       const sub = house && typeof subGoal === "string" ? { name: this.workflow.subflows?.get(house)?.name ?? house, goal: subGoal } : undefined;
-      head.push(buildPreamble(this.state, resumeFile ? "summary:high" : fidelity, sub));
+      head.push(buildPreamble(this.state, resumeToken ? "summary:high" : fidelity, sub));
     } else {
       // everything since this thread's last stage (also across a restart)
       const delta = buildDelta(this.state, (saved?.lastIndex ?? stageIndex) + 1, stageIndex);

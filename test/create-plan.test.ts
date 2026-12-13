@@ -186,7 +186,7 @@ describe("create-plan", () => {
       async openSession() {
         sessions++;
         return {
-          sessionFile: "/tmp/s.jsonl",
+          resume: "/tmp/s.jsonl",
           resumed: false,
           async prompt(text) {
             prompts.push({ node: state.currentNode ?? "", text });

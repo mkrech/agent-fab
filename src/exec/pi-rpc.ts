@@ -233,7 +233,8 @@ export class PiSession implements LlmSession {
   private readonly proc: PiRpcProcess;
   private readonly options: LlmSessionOptions;
   private running = false;
-  sessionFile: string | undefined;
+  /** pi's session file: the resume token for pi --session */
+  resume: string | undefined;
   resumed = false;
 
   private constructor(proc: PiRpcProcess, options: LlmSessionOptions) {
@@ -242,7 +243,7 @@ export class PiSession implements LlmSession {
   }
 
   static async open(options: LlmSessionOptions, sessionDir: string, command?: string): Promise<PiSession> {
-    const resume = options.resumeSessionFile && existsSync(options.resumeSessionFile) ? options.resumeSessionFile : undefined;
+    const resume = options.resume && existsSync(options.resume) ? options.resume : undefined;
     const args = ["--session-dir", sessionDir, "--name", options.sessionName];
     if (resume) args.push("--session", resume);
     if (options.kind === "prompt") args.push("--no-tools");
@@ -257,11 +258,11 @@ export class PiSession implements LlmSession {
     proc.onEvent((event) => session.handleEvent(event));
     try {
       const state = (await proc.request({ type: "get_state" })) as { sessionFile?: string } | undefined;
-      if (typeof state?.sessionFile === "string") session.sessionFile = state.sessionFile;
+      if (typeof state?.sessionFile === "string") session.resume = state.sessionFile;
     } catch {
       // without a session file the thread just cannot be resumed
     }
-    session.resumed = resume !== undefined && session.sessionFile !== undefined;
+    session.resumed = resume !== undefined && session.resume !== undefined;
     return session;
   }
 
