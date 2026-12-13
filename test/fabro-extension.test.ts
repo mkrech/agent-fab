@@ -49,14 +49,6 @@ describe("workflow file extensions", () => {
     assert.equal(workflowFile(join(dir, "c.dot")), join(dir, "c.dot"), "missing: unchanged, so the error names it");
   });
 
-  it("a workflow naming its child x.dot loads x.fabro of an older repo", () => {
-    const repo = oldRepo("child");
-    // forge-pr names its children create-plan-from-task.dot and implement-plan.dot; the repo has .fabro files
-    const load = loadWorkflowFile(join(repo, ".board", "workflows", "forge-pr.fabro"));
-    assert.deepEqual(load.diagnostics.filter((d) => d.level === "error"), []);
-    assert.ok(load.workflow?.subflows?.size, "the sub-workflows are expanded");
-  });
-
   it("the board lists a repo's .fabro workflows instead of the .dot examples, and uses its lib/*.fabro", () => {
     const repo = oldRepo("board");
     const manager = new RunManager({ repo, executors: () => { throw new Error("no runs"); } });

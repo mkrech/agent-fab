@@ -11,7 +11,7 @@ agent-fab is a Kanban board in the terminal that runs your tickets through workf
 ## What you get
 
 - **A backlog that starts work.** The board reads Markdown tickets from `.scratch/<feature>/issues/`. One key starts a run for a ticket.
-- **Workflows as graphs.** You describe each process as a Graphviz DOT graph: agent stages, shell checks, branches, loops, sub-workflows and human gates. Every stage can use its own model.
+- **Workflows as graphs.** You describe each process as a Graphviz DOT graph: agent stages, shell checks, branches, loops and human gates. Every stage can use its own model.
 - **Isolated, parallel runs.** Each run works in its own worktree, so several tickets can be in progress at once without getting in each other's way.
 - **You stay in control.** You can watch any run live, steer it, answer its questions, look at the diff, and merge, discard or cancel it.
 - **From run to PR.** Finished runs are merged with `--no-ff` or delivered as GitHub PRs or GitLab MRs. The board waits for CI and fixes failures.
@@ -79,7 +79,7 @@ A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, s
 
 ![The implement-plan workflow: preflight checks, implement, two simplify rounds, verify with a fixup loop](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/implement-plan.svg)
 
-agent-fab ships ten such workflows (`quick`, `feature`, `bugfix`, `implement-ticket`, `forge-pr`, …); `agent-fab init` copies them into `.board/workflows/`, where you adapt them. Syntax and the full list: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
+agent-fab ships nine such workflows (`quick`, `feature`, `bugfix`, `implement-ticket`, `implement-plan`, …); `agent-fab init` copies them into `.board/workflows/`, where you adapt them. Syntax and the full list: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
 
 ## Documentation
 
@@ -88,8 +88,8 @@ agent-fab ships ten such workflows (`quick`, `feature`, `bugfix`, `implement-tic
 | [Getting started](https://github.com/mkrech/agent-fab/blob/main/docs/getting-started.md) | install, `agent-fab init`, requirements in the repo, pi packages, where worktrees live, files in the repo |
 | [The board](https://github.com/mkrech/agent-fab/blob/main/docs/board.md) | all keys, runs in the background (daemon, `agent-fab status`/`stop`/`serve`), updating a run with its base branch, resuming after a restart, status for Herdr |
 | [Backlog](https://github.com/mkrech/agent-fab/blob/main/docs/backlog.md) | ticket format, starting and creating tickets, done tickets, from spec to code |
-| [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, sub-workflows, checks, versions and time budget, models, pi resources |
-| [Pull and merge requests](https://github.com/mkrech/agent-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix, `forge-pr` |
+| [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, checks, versions and time budget, models, pi resources |
+| [Pull and merge requests](https://github.com/mkrech/agent-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix |
 | [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets from a pi chat |
 | [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) | running stages with opencode, and the opencode plugin: board tools, status line and `/board` in opencode |
 | [Development](https://github.com/mkrech/agent-fab/blob/main/docs/development.md) | architecture, tests, source layout |
@@ -97,4 +97,4 @@ agent-fab ships ten such workflows (`quick`, `feature`, `bugfix`, `implement-tic
 
 ## Security
 
-pi runs with your normal permissions in the worktree; command nodes execute shell commands from the workflow. Both can read and write outside the worktree, e.g. in the home directory. Only start workflows you trust; a sub-workflow runs with the same rights as its parent. The daemon's control socket (`~/.agent-fab/boards`, readable only by your user) can start and merge runs: whoever can use it can run your workflows. The delivery as PR/MR pushes to `origin` and opens requests with your `gh`/`glab` login: after `p` and its confirmation, after the push gate of `forge-pr`, or automatically in workflows with `pull_request=true`. Isolation (own VM, microVM per run) is described in [docs/ideas.md](https://github.com/mkrech/agent-fab/blob/main/docs/ideas.md).
+pi runs with your normal permissions in the worktree; command nodes execute shell commands from the workflow. Both can read and write outside the worktree, e.g. in the home directory. Only start workflows you trust. The daemon's control socket (`~/.agent-fab/boards`, readable only by your user) can start and merge runs: whoever can use it can run your workflows. The delivery as PR/MR pushes to `origin` and opens requests with your `gh`/`glab` login: after `p` and its confirmation, or automatically in workflows with `pull_request=true`. Isolation (own VM, microVM per run) is described in [docs/ideas.md](https://github.com/mkrech/agent-fab/blob/main/docs/ideas.md).

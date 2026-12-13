@@ -74,9 +74,9 @@ export interface WorkflowNode {
   line: number;
   /** Raw value of the type attribute if unknown (for validation) */
   unknownType?: string;
-  /** House nodes this node is nested in, outermost first (only for nodes of sub-workflows) */
+  /** The house node of the attached delivery or update this node belongs to */
   scope?: string[];
-  /** ID in its own workflow file (only for nodes of sub-workflows) */
+  /** ID in its own workflow file (only for nodes of the delivery and update) */
   localId?: string;
 }
 
@@ -102,7 +102,7 @@ export interface Workflow {
   edges: WorkflowEdge[];
   undeclared: Map<string, number>;
   sourcePath?: string;
-  /** Expanded sub-workflows by house node ID */
+  /** The attached delivery and update by house node ID (see subflow.ts) */
   subflows?: Map<string, Subflow>;
   /**
    * House node of the attached delivery (lib/deliver-pr.dot), only in workflows loaded for a
@@ -215,8 +215,8 @@ export function buildWorkflow(graph: DotGraph): Workflow {
 }
 
 /**
- * Graph-level default for a node. Nodes of sub-workflows never fall back to the parent graph:
- * their own graph's defaults were copied onto them when the child was expanded.
+ * Graph-level default for a node. Nodes of the attached delivery and update never fall back to the
+ * run's graph: their own graph's defaults were copied onto them when they were attached.
  */
 export function graphAttrs(workflow: Workflow, node: WorkflowNode | undefined): Attrs {
   return node?.scope ? {} : workflow.attrs;

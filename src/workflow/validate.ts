@@ -1,10 +1,9 @@
 // Validation following Fabro's rules plus agent-fab v1 limits.
 
-import { type Workflow, type WorkflowNode, SUPPORTED_TYPES, agentOf, bool, graphAttrs, int, isLlmNode, outgoing, parseDuration, str } from "./model.ts";
+import { type Workflow, type WorkflowNode, SUPPORTED_TYPES, agentOf, bool, graphAttrs, isLlmNode, outgoing, parseDuration, str } from "./model.ts";
 import { PHASES } from "../engine/types.ts";
 import { PI_RESOURCE_ATTRS } from "./pi-resources.ts";
 import { parseStylesheet } from "./stylesheet.ts";
-import { parseCondition } from "./condition.ts";
 import { placeholdersInShellQuotes } from "./template.ts";
 
 export interface Diagnostic {
@@ -143,31 +142,11 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
       warn(`"${node.id}": pi.extensions/pi.skills/pi.mcp only apply to agent and prompt nodes`, node.line);
     }
     if (node.type === "stack.manager_loop") {
-      const file = str(node.attrs, "stack.child_workflow");
-      const inline = str(node.attrs, "stack.child_dot_source");
-      if (file === undefined && inline === undefined) {
-        error(`Sub-workflow "${node.id}" needs stack.child_workflow (file) or stack.child_dot_source`, node.line);
-      }
-      if (file !== undefined && file.replace(/^@/, "").trim() === "") error(`"${node.id}": stack.child_workflow is empty`, node.line);
-      if (inline !== undefined && inline.trim() === "") error(`"${node.id}": stack.child_dot_source is empty`, node.line);
-      if (file !== undefined && inline !== undefined) error(`"${node.id}": stack.child_workflow and stack.child_dot_source are mutually exclusive`, node.line);
-      const cycles = str(node.attrs, "manager.max_cycles");
-      if (cycles !== undefined && !((int(node.attrs, "manager.max_cycles") ?? 0) > 0)) {
-        error(`"${node.id}": manager.max_cycles must be a positive whole number`, node.line);
-      }
-      const stop = str(node.attrs, "manager.stop_condition");
-      if (stop !== undefined && stop.trim() !== "") {
-        try {
-          parseCondition(stop);
-        } catch (err) {
-          error(`"${node.id}": manager.stop_condition: ${(err as Error).message}`, node.line);
-        }
-      }
-      if (str(node.attrs, "manager.poll_interval") !== undefined) {
-        warn(`"${node.id}": manager.poll_interval is ignored (agent-fab runs the child inline, there is nothing to poll)`, node.line);
-      }
-    } else if (Object.keys(node.attrs).some((k) => k.startsWith("inputs.") || k.startsWith("stack.") || k.startsWith("manager."))) {
-      warn(`"${node.id}": inputs.*, stack.* and manager.* only apply to sub-workflow nodes (shape=house)`, node.line);
+      error(
+        `"${node.id}": sub-workflows (shape=house) are no longer supported since agent-fab 0.8.0. Put the steps into this workflow; ` +
+          "for a PR/MR at the end use pull_request=true or p on the board",
+        node.line,
+      );
     }
     if (bool(node.attrs, "goal_gate") && !str(node.attrs, "retry_target") && !str(workflow.attrs, "retry_target")) {
       error(`Goal gate "${node.id}" needs a retry_target (on the node or the graph)`, node.line);

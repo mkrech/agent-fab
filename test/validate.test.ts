@@ -53,13 +53,11 @@ describe("validateWorkflow: a clean workflow", () => {
       check [script="npm test", phase=verify]
       gate [shape=diamond]
       ask [shape=hexagon, label="Ok?"]
-      sub [shape=house, stack.child_workflow="child.dot", manager.max_cycles=3, manager.stop_condition="outcome=failed"]
       start -> plan -> work -> check -> gate
       gate -> ask [condition="outcome=succeeded"]
       gate -> work [condition="outcome=failed && internal.remaining_min > 5", fidelity="summary:low"]
-      ask -> sub [label="[Y] Yes"]
+      ask -> exit [label="[Y] Yes"]
       ask -> plan [freeform=true]
-      sub -> exit
     }`);
     assert.deepEqual(d, []);
   });
@@ -273,17 +271,6 @@ describe("validateWorkflow: thread_id and node attributes", () => {
     }
   });
 
-  it("warns about inputs.*, stack.* and manager.* outside sub-workflow nodes", () => {
-    for (const key of ["inputs.plan", "stack.child_workflow", "manager.max_cycles"]) {
-      expectOne(
-        validate(wf({ node: `prompt="x", ${key}="v"` })),
-        /^"a": inputs\.\*, stack\.\* and manager\.\* only apply to sub-workflow nodes \(shape=house\)$/,
-        "warning",
-        5,
-      );
-    }
-  });
-
   it("requires a retry_target for goal gates, on the node or the graph", () => {
     expectOne(validate(wf({ node: 'prompt="x", goal_gate=true' })), /^Goal gate "a" needs a retry_target \(on the node or the graph\)$/, "error", 5);
     assert.deepEqual(validate(wf({ node: 'prompt="x", goal_gate=true, retry_target=a' })), []);
@@ -314,61 +301,13 @@ describe("validateWorkflow: quoted placeholders in scripts", () => {
 });
 
 describe("validateWorkflow: sub-workflow nodes", () => {
-  const house = (attrs: string) => wf({ node: `shape=house, ${attrs}` });
-
-  it("requires a child workflow, file or inline", () => {
+  it("rejects shape=house since 0.8.0 and names the replacement", () => {
     expectOne(
-      validate(wf({ node: "shape=house" })),
-      /^Sub-workflow "a" needs stack.child_workflow \(file\) or stack.child_dot_source$/,
+      validate(`digraph T { start [shape=Mdiamond] exit [shape=Msquare] sub [shape=house, stack.child_workflow="c.dot"] start -> sub -> exit }`),
+      /^"sub": sub-workflows \(shape=house\) are no longer supported since agent-fab 0\.8\.0\..*pull_request=true or p on the board$/,
       "error",
-      5,
+      1,
     );
-  });
-
-  it("rejects an empty child reference and both kinds at once", () => {
-    expectOne(validate(house('stack.child_workflow="@ "')), /^"a": stack.child_workflow is empty$/, "error", 5);
-    expectOne(validate(house('stack.child_dot_source="  "')), /^"a": stack.child_dot_source is empty$/, "error", 5);
-    expectOne(
-      validate(house('stack.child_workflow="c.dot", stack.child_dot_source="digraph C {}"')),
-      /^"a": stack.child_workflow and stack.child_dot_source are mutually exclusive$/,
-      "error",
-      5,
-    );
-  });
-
-  it("requires a positive whole number for manager.max_cycles", () => {
-    for (const v of ["0", "-1", "1.5", "many"]) {
-      expectOne(
-        validate(house(`stack.child_workflow="c.dot", manager.max_cycles="${v}"`)),
-        /^"a": manager.max_cycles must be a positive whole number$/,
-        "error",
-        5,
-      );
-    }
-    assert.deepEqual(validate(house('stack.child_workflow="c.dot", manager.max_cycles=1')), []);
-  });
-
-  it("checks manager.stop_condition and ignores an empty one", () => {
-    expectOne(
-      validate(house('stack.child_workflow="c.dot", manager.stop_condition="outcome="')),
-      /^"a": manager.stop_condition: .* in condition "outcome="$/,
-      "error",
-      5,
-    );
-    assert.deepEqual(validate(house('stack.child_workflow="c.dot", manager.stop_condition=""')), []);
-  });
-
-  it("warns that manager.poll_interval is ignored", () => {
-    expectOne(
-      validate(house('stack.child_workflow="c.dot", manager.poll_interval="10s"')),
-      /^"a": manager.poll_interval is ignored/,
-      "warning",
-      5,
-    );
-  });
-
-  it("accepts inputs.* on a sub-workflow node", () => {
-    assert.deepEqual(validate(house('stack.child_dot_source="digraph C {}", inputs.plan="p.md"')), []);
   });
 });
 
