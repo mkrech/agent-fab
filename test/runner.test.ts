@@ -349,7 +349,7 @@ describe("WorkflowRunner", () => {
     assert.equal(opt("simplify_sol").thinking, "max");
     assert.equal(opt("implement").thinking, "xhigh");
     const simplify = rec.prompts.find((p) => p.nodeId === "simplify_opus")!.text;
-    assert.match(simplify, /Use the `subagent` tool/);
+    assert.match(simplify, /Use your tool for subagents/);
     assert.match(simplify, /git diff "\$AGENT_FAB_BASE_BRANCH"\.\.\.HEAD/, "diff against the base, not against the last checkpoint");
     assert.doesNotMatch(simplify, /Use the \$\{AGENT_TOOL_NAME\} tool/, "Fabro's placeholder is replaced");
     const vars = { RUN_ID: "f1", TITLE: "Calculator", BRANCH: "run/f1", BASE_BRANCH: "main" };

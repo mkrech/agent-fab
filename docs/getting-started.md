@@ -60,7 +60,7 @@ agent-fab itself needs no pi extension, only a pi with at least one usable model
 | Package | Install | Purpose | Required? |
 |---|---|---|---|
 | Provider of your choice, e.g. [pi-provider-kiro](https://www.npmjs.com/package/pi-provider-kiro) | `pi install npm:pi-provider-kiro` | models via Kiro (`kiro/claude-sonnet-5-5` …); without the extension, the built-in providers or your own in `~/.pi/agent/models.json` work | one provider yes, which one doesn't matter |
-| [pi-subagents](https://github.com/nicobailon/pi-subagents) | `pi install npm:pi-subagents` | `subagent` tool: the simplify rounds in `implement-plan` run in parallel with three `reviewer` subagents | no, without it they run sequentially |
+| [pi-subagents](https://github.com/nicobailon/pi-subagents) | `pi install npm:pi-subagents` | `subagent` tool: the simplify rounds in `implement-plan` run in parallel with three `reviewer` subagents (opencode has subagents built in) | no, without it they run sequentially |
 | [Matt Pocock's Skills](https://github.com/mattpocock/skills) | `pi install git:github.com/mattpocock/skills` | develop the spec in the pi chat (`/skill:grill-with-docs`, `/skill:to-spec`), see [From spec to code](backlog.md#from-spec-to-code) | no, `create-plan-from-task` works without a spec too |
 
 The default model and thinking level live in `~/.pi/agent/settings.json` (`defaultProvider`, `defaultModel`, `defaultThinkingLevel`), see [Models](workflows.md#models). If a workflow restricts `pi.extensions`, the provider and subagent extensions must be in the list.
