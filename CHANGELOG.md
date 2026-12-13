@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update`.
 
+## [0.7.3] - 2026-12-13
+
+- Fixed: `board_answer` asks you before it answers a question, in pi through its confirm dialog and in opencode through the permission prompt (action `agent-fab`), as starting and creating tickets already did. Before, the model could decide a gate such as "Accept plan?" on its own. `/board` in opencode is your own answer and asks nothing more
+
 ## [0.7.2] - 2026-12-13
 
 - Changed: the simplify prompt of `implement-plan` names the subagent tool of either agent, so with opencode the three reviews run as parallel subagents too (`agent-fab init` keeps existing files: in a set-up repo, copy `examples/workflows/prompts/simplify.md` from the package to `.board/workflows/prompts/`)
