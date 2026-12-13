@@ -112,6 +112,7 @@ describe("opencode plugin", () => {
     const { tools } = await load();
     assert.deepEqual(Object.keys(tools), ["board_status", "board_answer", "board_start_ticket", "board_create_ticket"]);
     for (const tool of Object.values(tools)) assert.equal((tool.input as { type: string }).type, "object", tool.name);
+    assert.match(tools.board_answer!.description, /never decide a pi-fab gate on your own/, "guidelines are part of the description");
   });
 
   it("board_status shows the running boards and their runs", async () => {
@@ -139,7 +140,7 @@ describe("opencode plugin", () => {
       sessionID: "ses_1",
       agent: "build",
       action: "pi-fab",
-      resources: ['create ticket "Power operation"'],
+      resources: ["Create ticket: app"],
       metadata: undefined,
       source: { type: "tool", messageID: "msg_1", id: "call_1" },
     });

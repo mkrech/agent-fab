@@ -4,6 +4,7 @@
 // plugin (opencode-plugin/).
 
 import { existsSync } from "node:fs";
+import { type Static, type TSchema, Type } from "typebox";
 import { basename, join } from "node:path";
 import { repoRoot } from "../exec/git.ts";
 import { BoardClient, type FoundBoard, findBoards } from "./client.ts";
@@ -320,3 +321,117 @@ export async function createTicket(params: NewTicket, here: Here | undefined, co
   const commit = result.committed ? "committed" : `not committed: ${result.notCommittedReason}`;
   return `Created ticket ${t.id} (${t.title}) on ${board.label}${startedNote(board.started)}: ${t.path}, ${commit}; ${state}.`;
 }
+
+// ---------------------------------------------------------------- The board tools of every agent
+
+/**
+ * One board tool as every agent integration offers it: the pi extension registers the spec as it
+ * is, the opencode plugin with description and guidelines as one text. parameters is TypeBox,
+ * which is JSON Schema. run gets where the agent runs and how to ask the person.
+ */
+export interface BoardTool<P extends TSchema = TSchema> {
+  name: string;
+  label: string;
+  description: string;
+  /** One line for the agent's list of tools */
+  snippet: string;
+  guidelines: string[];
+  parameters: P;
+  run(params: Static<P>, here: Here | undefined, confirm: Confirm | undefined): Promise<string>;
+}
+
+const tool = <P extends TSchema>(spec: BoardTool<P>): BoardTool => spec as unknown as BoardTool;
+
+const boardParam = (needed: string) => Type.Optional(Type.String({ description: `Board name as shown (e.g. app, work/app, demo 2), repo name or path; ${needed}` }));
+
+export const BOARD_TOOLS: readonly BoardTool[] = [
+  tool({
+    name: "board_status",
+    label: "Board status",
+    description:
+      "Show the running pi-fab boards (Kanban boards that run workflows with coding agents): their runs, the column " +
+      "(Working, Pending, Verify, Merge), the open questions with the options to answer them, and the backlog " +
+      "(open tickets: ready, blocked by other tickets, or waiting for a human). " +
+      "Pass run to see one run with the full context of its question, or ticket to read one ticket in full.",
+    snippet: "Show pi-fab runs, the questions waiting for an answer and the backlog of tickets",
+    guidelines: ["Use board_status when the user asks about pi-fab, its runs, gates, tickets or what waits for them."],
+    parameters: Type.Object({
+      board: boardParam("default: all running boards"),
+      run: Type.Optional(Type.String({ description: "Run id (e.g. a3d7d8) to show one run in full" })),
+      ticket: Type.Optional(Type.String({ description: "Ticket id (calc/03), number (03) or path to read one ticket in full" })),
+    }),
+    async run(params, here) {
+      if (params.ticket) return ticketText(params.ticket, params.board, here);
+      return overview(params.board, params.run?.replace(/^#/, ""), false, here);
+    },
+  }),
+  tool({
+    name: "board_answer",
+    label: "Board answer",
+    description:
+      'Answer the open question of a pi-fab run: a human gate of the workflow (e.g. "Accept plan?") or a dialog of the ' +
+      "run's agent. Give choice (shortcut key, option text) and/or text (free text, or a note along with the choice that " +
+      "the run passes on).",
+    snippet: "Answer a pi-fab run's open question (gate)",
+    guidelines: [
+      "Use board_answer only with the answer the user asked for; never decide a pi-fab gate on your own.",
+      "Before board_answer, check the options with board_status unless the user named one exactly.",
+      "Pass the user's note to board_answer verbatim in text: the run passes it on to the agent as written.",
+    ],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      choice: Type.Optional(Type.String({ description: "Option: shortcut key (A) or text (Accept)" })),
+      text: Type.Optional(
+        Type.String({ description: "Free text, or a note along with the choice. Pass the user's words verbatim: same wording, case and language, no rephrasing" }),
+      ),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params) => answerRun(params),
+  }),
+  tool({
+    name: "board_start_ticket",
+    label: "Board start ticket",
+    description:
+      "Start a run for a ticket in a pi-fab's backlog: the workflow implement-ticket implements it, runs the checks, " +
+      "reviews it against the acceptance criteria and marks it resolved; the user merges it on the board. " +
+      "Asks the user first. Only tickets that are ready (not blocked, ready-for-agent, committed, no run yet) can start.",
+    snippet: "Start a run for a pi-fab backlog ticket (asks the user first)",
+    guidelines: [
+      "Use board_start_ticket only when the user asks to start or work on a ticket; never start tickets on your own.",
+      "Before board_start_ticket, check with board_status that the ticket is startable unless the user named it exactly.",
+    ],
+    parameters: Type.Object({
+      ticket: Type.String({ description: "Ticket id (calc/03), number (03) or path" }),
+      board: boardParam("needed when several boards have the ticket"),
+    }),
+    run: (params, here, confirm) => startTicket(params, here, confirm),
+  }),
+  tool({
+    name: "board_create_ticket",
+    label: "Board create ticket",
+    description:
+      "Add a ticket to a running pi-fab board's backlog, as the key n on the board does: pi-fab writes it in the backlog's " +
+      "format (.scratch/<feature>/issues/<NN>-<title>.md: title, What to build, Blocked by, Status ready-for-agent, " +
+      "acceptance criteria as checkboxes) at the next free number of its feature and commits only that file. " +
+      "A ticket is one run of the implement-ticket workflow: it implements the ticket, runs the checks and reviews the result " +
+      "against the acceptance criteria. Asks the user first. Returns the new ticket's id (feature/NN).",
+    snippet: "Add a ticket to a pi-fab board's backlog (asks the user first)",
+    guidelines: [
+      "Use board_create_ticket when the user asks to add, create or write tickets for the pi-fab backlog; never write ticket files under .scratch yourself.",
+      "Keep each ticket small enough for one run: one behaviour or change, with acceptance criteria that a reviewer can check (observable behaviour, a command and its output, a test that passes).",
+      "For several dependent tickets, create them in order and pass the numbers returned for earlier tickets in blockedBy.",
+      "Do not start tickets after creating them unless the user asks; board_start_ticket does that.",
+    ],
+    parameters: Type.Object({
+      title: Type.String({ description: 'Short title, e.g. "Power operation (x^y)"' }),
+      what: Type.Optional(Type.String({ description: "What to build: the behaviour or change, in one to a few sentences; the title when missing" })),
+      criteria: Type.Optional(Type.Array(Type.String(), { description: "Acceptance criteria, one checkable statement each" })),
+      blockedBy: Type.Optional(Type.Array(Type.String(), { description: 'Numbers of tickets of the same feature that must be resolved first, e.g. ["02"]' })),
+      feature: Type.Optional(
+        Type.String({ description: "Feature folder under .scratch (lowercase, hyphens), e.g. calc; default: the most recently changed one, else backlog" }),
+      ),
+      board: boardParam("needed when several boards run and the agent is in none of their repos"),
+    }),
+    run: (params, here, confirm) => createTicket(params, here, confirm),
+  }),
+];

@@ -56,11 +56,14 @@ class AcpConnection {
   private nextId = 0;
   private stderr = "";
   private exitError: Error | undefined;
+  /** The agent's process ended */
+  get exited(): boolean {
+    return this.exitError !== undefined;
+  }
   onNotification: (method: string, params: Json) => void = () => {};
   onRequest: (method: string, params: Json) => Promise<unknown> = async (method) => {
     throw new RpcError({ code: -32601, message: `Method not found: ${method}` });
   };
-  onExit: () => void = () => {};
   private readonly agent: AcpAgentOptions;
   private readonly cwd: string;
   private readonly env: Record<string, string>;
@@ -140,7 +143,6 @@ class AcpConnection {
     this.exitError = err;
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
-    this.onExit();
   }
 
   private handleLine(line: string): void {
@@ -215,7 +217,6 @@ export class AcpSession implements LlmSession {
   private readonly steers: string[] = [];
   private readonly followUps: string[] = [];
   private readonly stats: RunStats = { tokens: 0, cost: 0 };
-  private exited = false;
   /** The last error the agent retries after (opencode reports it with its retries) */
   lastRetryError: string | undefined;
   private readonly agent: AcpAgentOptions;
@@ -233,9 +234,6 @@ export class AcpSession implements LlmSession {
     const session = new AcpSession(agent, conn, options);
     conn.onNotification = (method, params) => session.handleNotification(method, params);
     conn.onRequest = (method, params) => session.handleRequest(method, params);
-    conn.onExit = () => {
-      session.exited = true;
-    };
     await conn.start();
     try {
       await session.connect();
@@ -319,17 +317,18 @@ export class AcpSession implements LlmSession {
     this.running = true;
     this.aborted = false;
     try {
-      let next: string | undefined = text;
-      let result: LlmResult = { text: "", aborted: false };
-      while (next !== undefined) {
+      for (let next = text; ; ) {
         const stopReason = await this.turn(next);
-        result = { text: this.turnText, aborted: this.aborted };
-        if (this.aborted) break;
-        // a steer cancelled the turn: its text is the next prompt; then the follow-ups
-        next = this.steers.shift() ?? (stopReason === "cancelled" ? undefined : this.followUps.shift());
-        if (stopReason === "cancelled" && next === undefined) result = { text: this.turnText, aborted: true };
+        // a steer cancelled the turn: its text is the next prompt
+        const steer = this.aborted ? undefined : this.steers.shift();
+        if (steer !== undefined) next = steer;
+        else if (this.aborted || stopReason === "cancelled") return { text: this.turnText, aborted: true };
+        else {
+          const followUp = this.followUps.shift();
+          if (followUp === undefined) return { text: this.turnText, aborted: false };
+          next = followUp;
+        }
       }
-      return result;
     } finally {
       this.running = false;
       this.steers.length = 0;
@@ -344,7 +343,7 @@ export class AcpSession implements LlmSession {
     try {
       response = (await this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] })) as typeof response;
     } catch (err) {
-      if (this.exited) throw new Error(`${this.agent.id} exited during the stage: ${(err as Error).message}`);
+      if (this.conn.exited) throw new Error(`${this.agent.id} exited during the stage: ${(err as Error).message}`);
       const data = err instanceof RpcError ? (err.data as { errorName?: string } | undefined) : undefined;
       throw new ModelError(`Model call failed: ${(err as Error).message}${data?.errorName ? ` (${data.errorName})` : ""}`);
     }
