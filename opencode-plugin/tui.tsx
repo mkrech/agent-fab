@@ -35,12 +35,12 @@ export default {
       state.text ? (
         <text fg={state.waiting > 0 ? theme.text.feedback.warning.base : theme.text.muted}>◆ {state.text}</text>
       ) : null;
-    const unclaim = [
-      context.ui.slot({ append: "prompt.footer.status", render: status }),
-      context.ui.slot({ append: "home.footer.status", render: status }),
-    ];
+    // the prompt's footer shows on the home screen and in sessions
+    const unclaim = [context.ui.slot({ append: "prompt.footer.status", render: status })];
 
+    // global: reachable from the command palette and the prompt's slash completion too
     context.keymap.layer(() => ({
+      mode: "global",
       commands: [
         {
           id: "pi-fab.board",
