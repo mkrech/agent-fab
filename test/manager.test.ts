@@ -206,13 +206,47 @@ describe("RunManager with git", () => {
         };
       },
     };
-    const manager = new RunManager({ repo: makeRepo(), backend });
+    const manager = new RunManager({ repo: makeRepo(), backends: [backend] });
     assert.equal((await manager.checkAllModels()).state, "ok");
     assert.ok(checked.length > 0, "models checked by the backend");
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const run = await manager.createRun(mini.path, "A", { task: "A" });
     await waitFor(() => run.status !== "running");
     assert.equal(opened[0], "implement", "sessions opened by the backend");
+  });
+
+  it("checks each model with its agent's backend and refuses workflows with an unknown agent", async () => {
+    const repo = makeRepo();
+    writeFileSync(
+      join(repo, ".board", "workflows", "mixed.dot"),
+      `digraph Mixed { graph [goal="{{ inputs.task }}"] start [shape=Mdiamond] exit [shape=Msquare]
+        plan [prompt="Plan", model="m-plan"] build [prompt="Build", agent=second, model="m-build"]
+        start -> plan -> build -> exit }`,
+    );
+    writeFileSync(
+      join(repo, ".board", "workflows", "unknown.dot"),
+      `digraph Unknown { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=kiro] start -> a -> exit }`,
+    );
+    const checks: string[] = [];
+    const backend = (id: string): AgentBackend => ({
+      id,
+      async checkModel(ref) {
+        checks.push(`${id}:${ref.model ?? "default"}`);
+      },
+      async openSession() {
+        throw new Error("no sessions in this test");
+      },
+    });
+    const manager = new RunManager({ repo, backends: [backend("first"), backend("second")] });
+    const result = await manager.checkAllModels();
+    assert.equal(result.state, "ok");
+    assert.ok(checks.includes("first:m-plan") && checks.includes("second:m-build"), checks.join(", "));
+    assert.ok(!checks.some((c) => c.startsWith("second:") && c !== "second:m-build"), "only nodes with agent=second go to second");
+    assert.ok(result.state === "ok" && result.models.includes("second: m-build") && result.models.includes("m-plan"));
+
+    const unknown = manager.listWorkflows().find((w) => w.name === "Unknown")!;
+    assert.deepEqual(unknown.load.diagnostics.filter((d) => d.level === "error").map((d) => d.message), [`"a": unknown agent "kiro" (available: first, second)`]);
+    await assert.rejects(manager.createRun(unknown.path, "X", {}), /unknown agent "kiro"/);
   });
 
   it("aborts on merge conflicts without touching the repo", async () => {

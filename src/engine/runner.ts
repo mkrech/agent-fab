@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import { buildGate, matchOption } from "../workflow/human.ts";
-import { type Workflow, type WorkflowEdge, type WorkflowNode, bool, graphAttrs, int, outgoing, parseDuration, startNode, str } from "../workflow/model.ts";
+import { type Workflow, type WorkflowEdge, type WorkflowNode, agentOf, bool, graphAttrs, int, outgoing, parseDuration, startNode, str } from "../workflow/model.ts";
 import { type Outcome, type RoutingDirective, extractDirective } from "../workflow/routing.ts";
 import { type StageOutcome, retryTarget, selectNext } from "../workflow/select.ts";
 import { evaluateCondition } from "../workflow/condition.ts";
@@ -1070,11 +1070,12 @@ export class WorkflowRunner {
     }
   }
 
-  /** Dialogs from pi extensions (select/confirm/input/editor) show up as a question on the board */
-  private async handleUiRequest(nodeId: string, stage: StageRecord, request: UiRequest): Promise<UiResponse> {
+  /** Dialogs of the agent (pi: of pi extensions; select/confirm/input/editor) show up as a question on the board */
+  private async handleUiRequest(nodeId: string, stage: StageRecord, request: UiRequest, agent?: string): Promise<UiResponse> {
     const question: PendingQuestion = {
       id: randomUUID(),
       kind: "extension",
+      ...(agent ? { agent } : {}),
       nodeId,
       title: request.title,
       ...(request.message ? { message: request.message } : {}),
@@ -1145,7 +1146,8 @@ export class WorkflowRunner {
     // Prompt nodes always run in a separate session without tools.
     const threadKey = kind === "agent" && fidelity === "full" ? (threadId ?? runThread(node)) : undefined;
     const modelInfo = this.resolveModel(node);
-    const prepared = this.executors.prepareAgent?.(node.attrs, graph) ?? {};
+    const agent = agentOf(node.attrs, graph) ?? this.executors.defaultAgent;
+    const prepared = this.executors.prepareAgent?.(node.attrs, graph, agent) ?? {};
     this.state.context["internal.fidelity"] = fidelity;
     if (threadKey) this.state.context["internal.thread_id"] = threadKey;
 
@@ -1155,11 +1157,14 @@ export class WorkflowRunner {
 
     // After a restart: reopen the saved thread session
     const savedResume = saved?.resume ?? saved?.sessionFile;
-    const resumeToken = !existing && savedResume ? savedResume : undefined;
+    // A resume token only means something to the backend that reported it (run files up to 0.6.1: pi)
+    const sameAgent = (saved?.agent ?? "pi") === (agent ?? "pi");
+    const resumeToken = !existing && savedResume && sameAgent ? savedResume : undefined;
     const session = existing ?? (await this.executors.openSession({
       runId: this.state.id,
       nodeId: node.id,
       kind,
+      ...(agent ? { agent } : {}),
       cwd: this.state.worktree,
       ...modelInfo,
       ...(prepared.options !== undefined ? { agentOptions: prepared.options } : {}),
@@ -1168,7 +1173,7 @@ export class WorkflowRunner {
       sessionName: `pi-fab · ${this.state.title} · ${threadKey ?? node.id}`,
       onLog: (entry) => this.log(entry),
       onStats: (stats) => this.updateStats(threadKey ?? `${node.id}#${stage.visit}`, stats),
-      onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request),
+      onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request, agent),
     }));
     const continued = existing !== undefined || (resumeToken !== undefined && session.resumed === true);
     if (resumeToken) {
@@ -1179,6 +1184,7 @@ export class WorkflowRunner {
       this.state.threads ??= {};
       this.state.threads[threadKey] = {
         ...(session.resume ? { resume: session.resume } : {}),
+        ...(agent ? { agent } : {}),
         lastIndex: saved?.lastIndex ?? stageIndex,
       };
     }
@@ -1209,18 +1215,22 @@ export class WorkflowRunner {
 
     this.activeSession = session;
     if (modelInfo.model) this.state.model = modelInfo.model;
+    if (agent) {
+      this.state.agent = agent;
+      stage.agent = agent;
+    }
     // In a thread, the resources of the node that opened the session apply
     const resourceText = existing ? "" : (prepared.describe ?? "");
     this.log({
       kind: "info",
-      text: `▶ ${node.id} (${kind}${modelInfo.model ? ` · ${modelInfo.model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,
+      text: `▶ ${node.id} (${kind}${agent && agent !== this.executors.defaultAgent ? ` · ${agent}` : ""}${modelInfo.model ? ` · ${modelInfo.model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,
     });
     const timeoutMs = parseDuration(str(node.attrs, "timeout"));
     let timedOut = false;
     const timer = timeoutMs
       ? setTimeout(() => {
           timedOut = true;
-          this.log({ kind: "error", text: `${node.id}: timeout after ${str(node.attrs, "timeout")}, cancelling pi` });
+          this.log({ kind: "error", text: `${node.id}: timeout after ${str(node.attrs, "timeout")}, cancelling the agent` });
           void session.abort();
         }, timeoutMs)
       : undefined;

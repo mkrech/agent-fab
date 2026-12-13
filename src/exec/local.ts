@@ -1,7 +1,7 @@
-// Real executors: the agent backend (pi, see pi-backend.ts), shell commands in the worktree, checkpoints via git.
+// Real executors: the agent backends (pi, see pi-backend.ts), shell commands in the worktree, checkpoints via git.
 
 import { spawn } from "node:child_process";
-import type { AgentBackend, CommandOptions, CommandResult, Executors } from "../engine/types.ts";
+import { type AgentBackend, type CommandOptions, type CommandResult, type Executors, ModelError } from "../engine/types.ts";
 import { commitAll, headCommit, tagHead } from "./git.ts";
 import { KILL_GRACE_MS, signalProcessGroup } from "./process-group.ts";
 
@@ -61,15 +61,26 @@ export function runShell(options: CommandOptions): Promise<CommandResult> {
 }
 
 export interface LocalExecutorOptions {
-  /** Runs the agent and prompt nodes */
-  backend: AgentBackend;
+  /** Run the agent and prompt nodes; the first is the default (a node picks another with agent=) */
+  backends: readonly AgentBackend[];
+}
+
+/** The backend an agent attribute names; undefined names the first (the default) */
+export function pickBackend(backends: readonly AgentBackend[], agent: string | undefined): AgentBackend {
+  const backend = agent === undefined ? backends[0] : backends.find((b) => b.id === agent);
+  if (!backend) {
+    const known = backends.map((b) => b.id).join(", ") || "none";
+    throw new ModelError(agent === undefined ? "No agent backend configured" : `Unknown agent "${agent}" (available: ${known})`);
+  }
+  return backend;
 }
 
 export function createLocalExecutors(options: LocalExecutorOptions): Executors {
-  const { backend } = options;
+  const { backends } = options;
   return {
-    openSession: (sessionOptions) => backend.openSession(sessionOptions),
-    ...(backend.prepare ? { prepareAgent: (node, graph) => backend.prepare!(node, graph) } : {}),
+    ...(backends[0] ? { defaultAgent: backends[0].id } : {}),
+    openSession: (sessionOptions) => pickBackend(backends, sessionOptions.agent).openSession(sessionOptions),
+    prepareAgent: (node, graph, agent) => pickBackend(backends, agent).prepare?.(node, graph) ?? {},
     runCommand: runShell,
     checkpoint: (cwd, message) => commitAll(cwd, message),
     tag: (cwd, name, message) => tagHead(cwd, name, message),

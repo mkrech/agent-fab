@@ -21,6 +21,8 @@ export interface StageRecord {
   startedAt: number;
   endedAt?: number;
   model?: string;
+  /** Agent backend of an LLM stage (e.g. "pi") */
+  agent?: string;
   /** Short summary for the detail view (e.g. "exit 1", "[A] Accept") */
   summary?: string;
   /** Reason for the edge choice, e.g. "condition outcome=succeeded" */
@@ -39,8 +41,10 @@ export interface QuestionOption {
 
 export interface PendingQuestion {
   id: string;
-  /** gate = human node of the workflow, extension = dialog of a pi extension */
+  /** gate = human node of the workflow, extension = dialog of the agent (pi: of a pi extension) */
   kind: "gate" | "extension";
+  /** For kind extension: the agent backend that asks */
+  agent?: string;
   nodeId: string;
   title: string;
   message?: string;
@@ -101,6 +105,8 @@ export interface RunState {
   stats: RunStats;
   diff?: DiffStat;
   model?: string;
+  /** Agent backend of the last LLM stage */
+  agent?: string;
   error?: string;
   createdAt: number;
   updatedAt: number;
@@ -146,6 +152,8 @@ export interface ThreadInfo {
   resume?: string;
   /** Run files up to pi-fab 0.6.1: pi's session file; read like resume */
   sessionFile?: string;
+  /** Agent backend that reported resume; undefined: pi (run files up to 0.6.1) */
+  agent?: string;
   /** Index in history of this thread's last stage */
   lastIndex: number;
 }
@@ -181,6 +189,8 @@ export interface LlmSessionOptions {
   runId: string;
   nodeId: string;
   kind: "agent" | "prompt";
+  /** Agent backend (agent attribute); undefined: the default */
+  agent?: string;
   cwd: string;
   model?: string;
   provider?: string;
@@ -268,8 +278,10 @@ export interface AgentBackend {
 
 export interface Executors {
   openSession(options: LlmSessionOptions): Promise<LlmSession>;
+  /** Agent backend used when a node names none (e.g. "pi") */
+  readonly defaultAgent?: string;
   /** The agent backend's prepare, called once per session before openSession */
-  prepareAgent?(node: Attrs, graph: Attrs): AgentPrepared;
+  prepareAgent?(node: Attrs, graph: Attrs, agent?: string): AgentPrepared;
   runCommand(options: CommandOptions): Promise<CommandResult>;
   /** Commit all changes in the worktree; true if something was committed */
   checkpoint?(cwd: string, message: string): Promise<boolean>;

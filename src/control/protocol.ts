@@ -94,6 +94,8 @@ export function matchesBoard(info: BoardInfo, label: string, query: string): boo
 export interface QuestionSummary {
   id: string;
   kind: PendingQuestion["kind"];
+  /** For kind extension: the agent backend that asks */
+  agent?: string;
   method?: PendingQuestion["method"];
   title: string;
   message?: string;
@@ -154,6 +156,7 @@ export function summarizeRun(s: RunState): RunSummary {
       freeform: q.freeform,
       createdAt: q.createdAt,
     };
+    if (q.agent) summary.question.agent = q.agent;
     if (q.method) summary.question.method = q.method;
     if (q.message) summary.question.message = q.message;
     if (q.details) summary.question.details = q.details.length > MAX_DETAILS ? `${q.details.slice(0, MAX_DETAILS)}\n… (cut)` : q.details;

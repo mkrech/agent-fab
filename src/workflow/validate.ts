@@ -1,6 +1,6 @@
 // Validation following Fabro's rules plus pi-fab v1 limits.
 
-import { type Workflow, SUPPORTED_TYPES, bool, int, isLlmNode, outgoing, parseDuration, str } from "./model.ts";
+import { type Workflow, SUPPORTED_TYPES, agentOf, bool, graphAttrs, int, isLlmNode, outgoing, parseDuration, str } from "./model.ts";
 import { PHASES } from "../engine/types.ts";
 import { PI_RESOURCE_ATTRS } from "./pi-resources.ts";
 import { parseStylesheet } from "./stylesheet.ts";
@@ -136,6 +136,9 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
     }
     const mcp = str(node.attrs, "pi.mcp");
     if (mcp !== undefined && bool(node.attrs, "pi.mcp") === undefined) error(`"${node.id}": pi.mcp must be true or false`, node.line);
+    if (!isLlmNode(node) && str(node.attrs, "agent") !== undefined) {
+      warn(`"${node.id}": agent only applies to agent and prompt nodes`, node.line);
+    }
     if (!isLlmNode(node) && PI_RESOURCE_ATTRS.some((k) => node.attrs[k] !== undefined)) {
       warn(`"${node.id}": pi.extensions/pi.skills/pi.mcp only apply to agent and prompt nodes`, node.line);
     }
@@ -199,18 +202,25 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
     warn("Conditions use internal.remaining_min/budget_exhausted, but the graph has no budget");
   }
 
-  // Nodes of a thread share one pi session; only the first node's resources take effect
+  // Nodes of a thread share one session of one agent; for pi only the first node's resources take effect
   const threads = new Map<string, string[]>();
+  const threadAgents = new Map<string, Set<string>>();
   for (const node of nodes) {
     const t = node.type === "agent" && str(node.attrs, "fidelity") === "full" ? str(node.attrs, "thread_id") : undefined;
     if (!t) continue;
     const key = PI_RESOURCE_ATTRS.map((k) => str(node.attrs, k) ?? "").join("|");
     threads.set(t, [...(threads.get(t) ?? []), key]);
+    const agents = threadAgents.get(t) ?? new Set<string>();
+    agents.add(agentOf(node.attrs, graphAttrs(workflow, node)) ?? "(default)");
+    threadAgents.set(t, agents);
   }
   for (const [t, keys] of threads) {
     if (new Set(keys).size > 1) {
       warn(`Thread "${t}": nodes have different pi.extensions/pi.skills/pi.mcp; the setting of the first executed node applies`);
     }
+  }
+  for (const [t, agents] of threadAgents) {
+    if (agents.size > 1) error(`Thread "${t}": nodes use different agents (${[...agents].join(", ")}); a thread is one session of one agent`);
   }
 
   const stylesheet = str(workflow.attrs, "model_stylesheet");
@@ -227,6 +237,40 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
 
 function workflowUsesBudgetKeys(workflow: Workflow): boolean {
   return workflow.edges.some((e) => /internal\.(remaining_min|budget_exhausted)/.test(e.conditionText ?? ""));
+}
+
+/** An agent backend as the validation sees it */
+export interface AgentInfo {
+  id: string;
+  /** Its own workflow attributes (e.g. pi.extensions) */
+  attrs?: readonly string[];
+}
+
+/**
+ * Checks a workflow against the agent backends a board has (the first is the default): agents
+ * it does not have, and attributes of another backend than the one a node runs with.
+ */
+export function validateAgents(workflow: Workflow, agents: readonly AgentInfo[]): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  const known = agents.map((a) => a.id);
+  for (const node of workflow.nodes.values()) {
+    if (!isLlmNode(node)) continue;
+    const line = node.line ? { line: node.line } : {};
+    const agent = agentOf(node.attrs, graphAttrs(workflow, node)) ?? known[0];
+    if (agent === undefined) continue;
+    if (!known.includes(agent)) {
+      out.push({ level: "error", message: `"${node.id}": unknown agent "${agent}" (available: ${known.join(", ") || "none"})`, ...line });
+      continue;
+    }
+    for (const other of agents) {
+      if (other.id === agent) continue;
+      const foreign = (other.attrs ?? []).filter((k) => node.attrs[k] !== undefined);
+      if (foreign.length > 0) {
+        out.push({ level: "warning", message: `"${node.id}": ${foreign.join(", ")} only apply to agent=${other.id}; the node runs with ${agent}`, ...line });
+      }
+    }
+  }
+  return out;
 }
 
 export function hasErrors(diagnostics: Diagnostic[]): boolean {

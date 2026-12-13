@@ -615,6 +615,67 @@ describe("WorkflowRunner", () => {
     assert.ok(logs.some((e) => e.kind === "info" && /▶ a \(.*Extensions: none · no MCP\)/.test(e.text)), "log names the resources");
   });
 
+  it("hands the agent attribute to the executors and records it on stage and run", async () => {
+    const prepared: (string | undefined)[] = [];
+    const { runner, rec, state, logs } = setup(
+      `digraph A { start [shape=Mdiamond] exit [shape=Msquare]
+        a [prompt="a"] b [prompt="b", agent=opencode]
+        start -> a -> b -> exit }`,
+      {},
+      {},
+      (e) => ({ ...e, defaultAgent: "pi", prepareAgent: (_n, _g, agent) => (prepared.push(agent), {}) }),
+    );
+    const final = await runner.run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.deepEqual(prepared, ["pi", "opencode"], "the default when a node names none");
+    assert.deepEqual(rec.prompts.map((p) => p.options.agent), ["pi", "opencode"]);
+    assert.deepEqual(state.history.filter((s) => s.agent).map((s) => `${s.nodeId}:${s.agent}`), ["a:pi", "b:opencode"]);
+    assert.equal(state.agent, "opencode");
+    const starts = logs.filter((e) => e.text.startsWith("▶")).map((e) => e.text);
+    assert.match(starts[0]!, /^▶ a \(agent\)$/, "the default agent is not named");
+    assert.match(starts[1]!, /^▶ b \(agent · opencode\)$/);
+  });
+
+  it("names the agent that asks in its question", async () => {
+    const { runner, state } = setup(
+      `digraph Q { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=opencode] start -> a -> exit }`,
+      {},
+      {},
+      (e) => ({
+        ...e,
+        async openSession(options) {
+          const session = await e.openSession(options);
+          return { ...session, prompt: async (text: string) => (await options.onUiRequest({ id: "u", method: "confirm", title: "Allow?" }), session.prompt(text)) };
+        },
+      }),
+    );
+    const done = runner.run();
+    await waitFor(() => state.status === "waiting");
+    assert.equal(state.pending?.kind, "extension");
+    assert.equal(state.pending?.agent, "opencode");
+    runner.answer(state.pending!.id, { value: "yes" });
+    assert.equal((await done).status, "succeeded");
+  });
+
+  it("does not hand a resume token to another agent than the one that reported it", async () => {
+    const { runner, state } = setup(FEATURE, { commands: { "npm test": [1, 0] }, hang: ["fix"] }, { task: "x" });
+    const done = runner.run();
+    await waitFor(() => state.status === "waiting");
+    runner.answer(state.pending!.id, { value: "[A] Accept" });
+    await waitFor(() => state.currentNode === "fix");
+    await runner.cancel();
+    await done;
+    state.status = "interrupted";
+    state.threads!.impl = { resume: "ses_123", agent: "opencode", lastIndex: state.threads!.impl!.lastIndex };
+
+    const { workflow } = loadWorkflowSource(FEATURE);
+    const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: true });
+    const final = await new WorkflowRunner(workflow!, state, { ...executors, defaultAgent: "pi" }).run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.equal(rec.prompts[0]!.options.resume, undefined);
+    assert.match(rec.prompts[0]!.text, /Context from the run so far/, "fresh session with the preamble");
+  });
+
   it("passes what the backend prepared through without knowing it", async () => {
     const seen: string[] = [];
     const { runner, rec } = setup(

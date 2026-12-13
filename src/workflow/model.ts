@@ -230,6 +230,14 @@ export function startNode(workflow: Workflow): WorkflowNode | undefined {
   return [...workflow.nodes.values()].find((n) => n.type === "start" && !n.scope);
 }
 
+/**
+ * The agent backend of an LLM node: its agent attribute, otherwise the graph's (agent="opencode").
+ * undefined: the board's default agent.
+ */
+export function agentOf(node: Attrs, graph: Attrs): string | undefined {
+  return str(node, "agent") ?? str(graph, "agent");
+}
+
 export function isLlmNode(node: WorkflowNode): boolean {
   return node.type === "agent" || node.type === "prompt";
 }

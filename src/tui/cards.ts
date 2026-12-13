@@ -56,7 +56,7 @@ export function lastCommandStage(state: RunState) {
 export function statusLine(state: RunState, now: number): string {
   switch (state.status) {
     case "waiting": {
-      const kind = state.pending?.kind === "extension" ? "pi asks" : "?";
+      const kind = state.pending?.kind === "extension" ? `${state.pending.agent ?? "pi"} asks` : "?";
       return c.orange(`${kind} ${state.pending?.title ?? "waiting for an answer"}`);
     }
     case "running": {
@@ -65,7 +65,7 @@ export function statusLine(state: RunState, now: number): string {
       if (state.verifyStarted && cmd && cmd.status === "failed") {
         return c.red(`✗ ${cmd.nodeId}: ${cmd.summary ?? "failed"}`) + c.gray(` → ${state.currentNode}`);
       }
-      const parts = [state.model ?? "pi", formatTokens(state.stats.tokens) + " tok", formatRunCost(state.stats)];
+      const parts = [state.model ?? state.agent ?? "pi", formatTokens(state.stats.tokens) + " tok", formatRunCost(state.stats)];
       return c.blue(spinner(now)) + " " + c.gray(parts.join(" · "));
     }
     case "succeeded": {

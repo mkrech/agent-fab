@@ -5,6 +5,7 @@ What changed in each release of pi-fab. pi shows the entries newer than your ins
 ## [Unreleased]
 
 - Changed: a run file keeps the token to resume a thread session as `threads.<id>.resume` (agent-neutral; for pi still its session file). Run files with `sessionFile` from 0.6.1 and earlier resume as before
+- Added: the `agent` attribute (graph or node) picks the agent backend of agent and prompt nodes; so far only `pi`, the default. An unknown agent is an error when the workflow loads, a thread whose nodes use different agents too. The model check asks each model's own backend, and a dialog of the agent is shown as "<agent> asks" (see `docs/workflows.md`, Agent per run or node)
 - Internal: agent and prompt nodes run through an `AgentBackend` (pi for now, `src/exec/pi-backend.ts`), which also reads the `pi.*` node attributes and checks the models; the runner no longer knows pi
 
 ## [0.6.1] - 2026-12-11

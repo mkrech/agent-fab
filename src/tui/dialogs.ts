@@ -128,7 +128,8 @@ export class QuestionDialog implements Dialog {
     const inner = w - 4;
     const q = this.question;
     const lines: string[] = [];
-    const who = q.kind === "extension" ? c.orange("pi asks") : c.orange("Human gate");
+    // run files up to 0.6.1 have no agent: their dialogs came from pi
+    const who = q.kind === "extension" ? c.orange(`${q.agent ?? "pi"} asks`) : c.orange("Human gate");
     lines.push(`${who} ${c.gray(`· ${q.nodeId}`)}`);
     lines.push(...wrapText(c.bold(c.white(q.title)), inner));
     if (q.message) lines.push(...wrapText(q.message, inner));

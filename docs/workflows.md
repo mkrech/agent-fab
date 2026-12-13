@@ -169,6 +169,20 @@ Selectors: `*` < shape (`box`, `tab`) < `.class` (also from subgraph labels, `"I
 - Nodes in the same thread keep the model of the first node; a different model needs its own session.
 - `implement-plan` sets `reasoning_effort="xhigh"` or `"max"` on its nodes; this wins over stylesheet and default. For a different level, copy the file into the repo with `pi-fab init` and change it there. High levels make runs noticeably slower and more expensive.
 
+## Agent per run or node
+
+Agent and prompt nodes run with an agent backend. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them. So far the only backend is `pi` (the default):
+
+```dot
+graph [goal="{{ inputs.task }}", agent=pi]
+review [prompt="…", agent=pi]
+```
+
+- An agent the board does not have is an error when the workflow loads; the board lists the available ones.
+- The nodes of a thread share one session, so they must use the same agent (an error otherwise).
+- Attributes of another backend than a node's own (e.g. `pi.mcp` on a node of another agent) only cause a warning.
+- The model check before runs asks each model's own backend; the board names the agent of a model when it is not the default.
+
 ## pi resources per run or node
 
 Without specifying anything, pi loads all installed extensions, skills and MCP servers in every run. This can be restricted on the graph (for all nodes) or on an individual agent or prompt node:
