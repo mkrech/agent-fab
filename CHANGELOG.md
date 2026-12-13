@@ -2,6 +2,11 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update`.
 
+## [0.8.1] - 2026-12-13
+
+- Added: **imports** as in Fabro: `implement [import="implement-plan.dot"]` copies another workflow in when the workflow loads (nodes `implement.verify` …), with no boundary at run time. The placeholder passes the last step's outcome on to its edges; `model`, `reasoning_effort` and a few more on it are defaults for the imported nodes (see `docs/workflows.md`, Imports). So one file can again be a workflow of its own and a building block of others, without the run-time rules removed in 0.8.0
+- Changed: a house node (`shape=house`) in a workflow now points to `import` in its error
+
 ## [0.8.0] - 2026-12-13
 
 - Removed: **sub-workflows** (`shape=house` with `stack.child_workflow` or `stack.child_dot_source`, `inputs.NAME` on it, `manager.max_cycles`, `manager.stop_condition`). A workflow is one graph again; `agent-fab check` and the "New Run" dialog report a house node as an error. Only `forge-pr` used them, and keeping a child apart at run time (own inputs, goal gates, restarts, limits) was the most complex part of the engine

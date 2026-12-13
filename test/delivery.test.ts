@@ -357,7 +357,7 @@ describe("delivery: load edge cases", () => {
       sub [shape=house, stack.child_workflow="${BUNDLED_DELIVERY}"]
       start -> sub
       sub -> exit [condition="outcome=succeeded"] }`);
-    assert.match(diagnostics.map((d) => `${d.level}: ${d.message}`).join("\n"), /^error: "sub": sub-workflows \(shape=house\) are no longer supported since agent-fab 0.8.0/m);
+    assert.match(diagnostics.map((d) => `${d.level}: ${d.message}`).join("\n"), /^error: "sub": sub-workflows with shape=house are no longer supported since agent-fab 0.8.0/m);
   });
 
 

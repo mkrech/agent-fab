@@ -30,6 +30,7 @@ digraph Quick {
 | `parallelogram` / `script=` | shell in the worktree, exit code 0 = `succeeded` |
 | `hexagon` (human) | Pending card; options from edge labels (`[A] Approve`), `freeform=true` for free text |
 | `diamond` (conditional) | evaluates `condition=`; see [Conditions](#conditions) |
+| `import="file.dot"` | copies another workflow in at this point; see [Imports](#imports) |
 | `thread_id` + `fidelity="full"` | one pi session across several nodes; follow-up nodes get "New since your last stage" (e.g. the check output) |
 | `model_stylesheet`, `model`, `provider`, `reasoning_effort` | `--model`, `--provider`, `--thinking`; see [Models](#models) |
 | `output_schema="routing"` | routing JSON at the end of the response, with correction rounds; on command nodes the last JSON line of the output. If the command fails (exit ≠ 0), the JSON can still choose the edge (`preferred_next_label`, `suggested_next_ids`, `context_updates`), the outcome stays `failed` |
@@ -96,9 +97,27 @@ A value ends at the next space, `&&` or `||`. A value with spaces or operators g
 
 Leave regular expressions without spaces unquoted.
 
-## Sub-workflows
+## Imports
 
-A workflow is one graph: since 0.8.0 it cannot embed another workflow (`shape=house`, `stack.child_workflow`, `manager.*`); `agent-fab check` reports such a node as an error. Put the steps into the workflow itself. For a pull or merge request at the end, use `pull_request=true` or `p` on the board (see [Pull requests](pull-requests.md)): agent-fab attaches `lib/deliver-pr.dot` and, for `u`, `lib/update.dot` to every run itself.
+A node with `import` copies another workflow file into this one, as in [Fabro](https://docs.fabro.sh/workflows/imports): one file can be a workflow of its own and a building block of others.
+
+```dot
+plan      [import="create-plan-from-task.dot"]
+implement [import="implement-plan.dot", model="kiro/claude-opus-4-8"]
+start -> plan
+plan -> implement [condition="outcome=succeeded"]
+implement -> exit [condition="outcome=succeeded"]
+```
+
+The import happens when the workflow is loaded; after that there is one graph and no boundary at run time:
+
+- The imported nodes get the placeholder as prefix (`implement.verify`) and keep their own graph's defaults (`max_node_visits`, `default_max_retries`, `retry_target`, `on_failure`, `default_fidelity`, `default_thread`, `agent`, `pi.*`, a `model_stylesheet` without placeholders).
+- Edges into the placeholder, and `retry_target` or a gate default naming it, lead to the imported workflow's first step (its start needs exactly one plain edge; a `retry_target` at its start inside it means that step, too). Edges into its exit lead back to the placeholder, which passes on the outcome of the last step: `implement -> exit [condition="outcome=succeeded"]` continues only if `implement-plan` ended well. A failure without a matching edge inside fails the run, as anywhere else.
+- On the placeholder, `model`, `provider`, `reasoning_effort`, `fidelity`, `max_retries` and `agent` are defaults for the imported agent and prompt nodes, `thread_id` for its agent nodes (their own values win); `class` is added to all imported nodes, together with a class named after the placeholder (`.implement` in the stylesheet). Other attributes are an error.
+- There are no inputs of its own: imported prompts see the run's `inputs`, `vars` and goal. Goal gates count at the end of the run. An edge back to the placeholder runs the imported steps again, and their visits add up.
+- Paths are relative to the importing file (also `@file` and `~/`); imports may import, cycles are an error. `agent-fab check` reports problems of imported nodes at the line of the import.
+
+Up to 0.7, agent-fab also had sub-workflows with a boundary at run time (`shape=house`, `stack.child_workflow`, `inputs.NAME`, `manager.*`); `agent-fab check` now reports such a node as an error. agent-fab attaches the delivery as PR/MR (`lib/deliver-pr.dot`, see [Pull requests](pull-requests.md)) and the update (`lib/update.dot`, `u`) to every run itself.
 
 ## Checks
 

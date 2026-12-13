@@ -5,8 +5,8 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { DotParseError, parseDot } from "../dot/parse.ts";
 import { parseCondition } from "./condition.ts";
-import { type Workflow, type WorkflowNode, bool, buildWorkflow } from "./model.ts";
-import { inlineSubflow } from "./subflow.ts";
+import { type Workflow, type WorkflowNode, bool, buildWorkflow, str } from "./model.ts";
+import { IMPORT_ATTRS, importWorkflow, inlineSubflow } from "./subflow.ts";
 import { type Diagnostic, hasErrors, validateWorkflow } from "./validate.ts";
 
 /** Extensions of workflow files: .dot, and .fabro from earlier versions of agent-fab */
@@ -41,8 +41,11 @@ function resolveRef(ref: string, baseDir: string): string {
   return resolve(baseDir, path);
 }
 
-/** Parse, resolve @file references and validate */
-export function loadWorkflowSource(source: string, sourcePath?: string): LoadResult {
+/**
+ * Parse, resolve @file references, expand imports and validate. `chain` holds the files that import
+ * this one (for cycles).
+ */
+export function loadWorkflowSource(source: string, sourcePath?: string, chain: string[] = []): LoadResult {
   let graph;
   try {
     graph = parseDot(source);
@@ -71,13 +74,49 @@ export function loadWorkflowSource(source: string, sourcePath?: string): LoadRes
     }
   }
 
+  diagnostics.push(...expandImports(workflow, baseDir, sourcePath ? [...chain, sourcePath] : chain));
   diagnostics.push(...validateWorkflow(workflow));
   return { workflow, diagnostics };
 }
 
-export function loadWorkflowFile(path: string): LoadResult {
+export function loadWorkflowFile(path: string, chain: string[] = []): LoadResult {
   const absolute = resolve(path);
-  return loadWorkflowSource(readFileSync(absolute, "utf8"), absolute);
+  return loadWorkflowSource(readFileSync(absolute, "utf8"), absolute, chain);
+}
+
+/**
+ * Expand the nodes with import="file" (Fabro's imports): load the file (its own imports first) and
+ * copy it in at the placeholder, which then passes the last step's outcome to its edges.
+ */
+function expandImports(workflow: Workflow, baseDir: string, chain: string[]): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  for (const node of [...workflow.nodes.values()]) {
+    const ref = str(node.attrs, "import");
+    if (ref === undefined) continue;
+    node.type = "conditional";
+    const fail = (message: string) => out.push({ level: "error", message: `"${node.id}": ${message}`, line: node.line });
+    const extra = Object.keys(node.attrs).filter((k) => !IMPORT_ATTRS.has(k));
+    if (extra.length > 0) {
+      fail(`${extra.join(", ")} not allowed on an import (allowed: ${[...IMPORT_ATTRS].filter((k) => k !== "import").join(", ")})`);
+      continue;
+    }
+    const path = workflowFile(resolveRef(ref.startsWith("@") ? ref : `@${ref}`, baseDir));
+    if (!isFile(path)) {
+      fail(`file ${ref} not found`);
+      continue;
+    }
+    if (chain.includes(path)) {
+      fail(`import cycle (${[...chain, path].map((p) => p.split("/").at(-1)).join(" → ")})`);
+      continue;
+    }
+    const child = loadWorkflowFile(path, chain);
+    const errors = child.diagnostics.filter((d) => d.level === "error");
+    for (const d of errors) fail(`${ref}${d.line ? ` line ${d.line}` : ""}: ${d.message}`);
+    if (!child.workflow || errors.length > 0) continue;
+    const why = importWorkflow(workflow, node, child.workflow);
+    if (why) fail(`${ref}: ${why}`);
+  }
+  return out;
 }
 
 /** Is path an existing regular file (not a directory)? */

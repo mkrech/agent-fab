@@ -304,7 +304,7 @@ describe("validateWorkflow: sub-workflow nodes", () => {
   it("rejects shape=house since 0.8.0 and names the replacement", () => {
     expectOne(
       validate(`digraph T { start [shape=Mdiamond] exit [shape=Msquare] sub [shape=house, stack.child_workflow="c.dot"] start -> sub -> exit }`),
-      /^"sub": sub-workflows \(shape=house\) are no longer supported since agent-fab 0\.8\.0\..*pull_request=true or p on the board$/,
+      /^"sub": sub-workflows with shape=house are no longer supported since agent-fab 0\.8\.0\. To reuse another workflow, import it: sub \[import="file\.dot"\]; .*pull_request=true or p on the board$/,
       "error",
       1,
     );
