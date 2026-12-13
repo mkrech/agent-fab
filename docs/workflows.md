@@ -171,17 +171,27 @@ Selectors: `*` < shape (`box`, `tab`) < `.class` (also from subgraph labels, `"I
 
 ## Agent per run or node
 
-Agent and prompt nodes run with an agent backend. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them. So far the only backend is `pi` (the default):
+Agent and prompt nodes run with an agent backend: `pi` or `opencode`. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them: `pi`, or the one `pi-fab --agent <pi|opencode>` (or `PI_FAB_AGENT`) names.
 
 ```dot
-graph [goal="{{ inputs.task }}", agent=pi]
-review [prompt="…", agent=pi]
+graph [goal="{{ inputs.task }}", agent=opencode]
+review [prompt="…", agent=pi, model="kiro/claude-opus-5-5"]
 ```
 
 - An agent the board does not have is an error when the workflow loads (and in `pi-fab check`); the message lists the available ones.
 - The nodes of a thread share one session, so they must use the same agent (an error otherwise).
 - Attributes of another backend than a node's own (e.g. `pi.mcp` on a node of another agent) only cause a warning.
 - The model check before runs asks each model's own backend; the board names the agent of a model when it is not the default.
+
+### opencode
+
+pi-fab runs opencode through the Agent Client Protocol: `opencode acp`, one process per session, in the run's worktree (another command: `PI_FAB_OPENCODE`). Sign in first (`opencode auth login`); the worktree's opencode configuration (agents, MCP servers, permissions) applies.
+
+- Models as opencode names them, `provider/model` (`opencode models` lists them): `model="anthropic/claude-sonnet-5-5"`, or `provider` and `model` separately. A model without a provider works when exactly one provider offers it. `reasoning_effort` picks one of the model's variants; one the model does not have is ignored (the log says so).
+- opencode's permission requests show up on the board as a question ("opencode asks"), like a human gate.
+- Cost and tokens come from opencode and show on the card as with pi.
+- A thread (`fidelity=full`) continues after a restart with opencode's saved session.
+- Differences to pi: prompt nodes keep their tools (ACP has no switch for that), and steering (a note to the running agent, the time budget running out, a requested stop) cancels the current turn and sends the note as the next prompt. `pi.*` attributes do not apply.
 
 ## pi resources per run or node
 

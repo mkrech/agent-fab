@@ -14,6 +14,8 @@ const IDLE_CHECK_MS = 30_000;
 export interface DaemonOptions {
   repo: string;
   piCommand?: string;
+  /** Default agent (--agent) */
+  agent?: string;
   worktreeDir?: string;
   /** Stop after this long without an active run and without a connected TUI; 0 = never */
   idleMs?: number;
@@ -45,6 +47,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     new RunManager({
       repo: options.repo,
       ...(options.piCommand ? { piCommand: options.piCommand } : {}),
+      ...(options.agent ? { defaultAgent: options.agent } : {}),
       ...(options.worktreeDir ? { worktreeDir: options.worktreeDir } : {}),
     });
   const tookOver = manager.lock();

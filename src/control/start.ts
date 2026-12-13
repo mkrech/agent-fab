@@ -18,6 +18,8 @@ const START_TIMEOUT_MS = 15_000;
 
 export interface StartOptions {
   piCommand?: string;
+  /** Default agent (--agent) */
+  agent?: string;
   worktreeDir?: string;
 }
 
@@ -50,6 +52,7 @@ export async function startDaemonProcess(repo: string, options: StartOptions = {
     "serve",
     repo,
     ...(options.piCommand ? ["--pi", options.piCommand] : []),
+    ...(options.agent ? ["--agent", options.agent] : []),
     ...(options.worktreeDir ? ["--worktrees", options.worktreeDir] : []),
   ];
   const child = spawn(nodeCommand(), args, { cwd: repo, detached: true, stdio: ["ignore", out, out] });

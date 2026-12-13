@@ -21,7 +21,7 @@ import { BoardApp } from "../src/tui/app.ts";
 import { VERSION } from "../src/version.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { validateAgents } from "../src/workflow/validate.ts";
-import { PI_AGENT } from "../src/exec/pi-backend.ts";
+import { BUILTIN_AGENTS } from "../src/exec/agents.ts";
 
 const HELP = `pi-fab – a Kanban board that runs your workflows with pi
 
@@ -47,6 +47,8 @@ PI_FAB_IDLE_MINUTES (default ${DEFAULT_IDLE_MS / 60_000}, 0 = never) without an 
 
 Options:
   --pi <command>             pi command (default: pi, or PI_FAB_PI)
+  --agent <pi|opencode>      agent of nodes without an agent attribute (default: pi, or
+                             PI_FAB_AGENT); opencode runs as opencode acp (command: PI_FAB_OPENCODE)
   --worktrees <dir>          directory for the worktrees of new runs, absolute or relative to the
                              repo (default: next to the repo, or PI_FAB_WORKTREES)
   --no-daemon                runs live in the board's process and end when it quits (as before
@@ -82,7 +84,7 @@ function check(files: string[]): number {
   for (const file of files) {
     const { workflow, diagnostics } = loadWorkflowFile(file);
     // checked against the agents pi-fab brings (a board checks against its own again)
-    if (workflow) diagnostics.push(...validateAgents(workflow, [PI_AGENT]));
+    if (workflow) diagnostics.push(...validateAgents(workflow, BUILTIN_AGENTS));
     const errors = diagnostics.filter((d) => d.level === "error");
     const status = errors.length > 0 ? "✗" : "✓";
     const summary = workflow ? `${workflow.name}, ${workflow.nodes.size} nodes, ${workflow.edges.length} edges` : "unreadable";
@@ -264,7 +266,7 @@ async function connectDaemon(repo: string, options: StartOptions): Promise<Remot
 }
 
 /** pi-fab serve: the daemon in the foreground, until stop, SIGTERM, ^C or idle */
-async function serve(repo: string, options: { piCommand?: string; worktreeDir?: string }): Promise<number> {
+async function serve(repo: string, options: { piCommand?: string; agent?: string; worktreeDir?: string }): Promise<number> {
   const idle = process.env.PI_FAB_IDLE_MINUTES;
   const idleMs = idle !== undefined && idle !== "" && Number.isFinite(Number(idle)) ? Number(idle) * 60_000 : DEFAULT_IDLE_MS;
   let daemon;
@@ -357,12 +359,18 @@ async function main(): Promise<number> {
     return 0;
   }
   let piCommand: string | undefined;
+  let agent = process.env.PI_FAB_AGENT || undefined;
   let worktreeDir = process.env.PI_FAB_WORKTREES || undefined;
   try {
     piCommand = takeOption(args, "--pi") ?? piCommand;
+    agent = takeOption(args, "--agent") ?? agent;
     worktreeDir = takeOption(args, "--worktrees") ?? worktreeDir;
   } catch (err) {
     console.error((err as Error).message);
+    return 2;
+  }
+  if (agent && !BUILTIN_AGENTS.some((a) => a.id === agent)) {
+    console.error(`Unknown agent "${agent}" (available: ${BUILTIN_AGENTS.map((a) => a.id).join(", ")})`);
     return 2;
   }
   if (args[0] === "check") return check(args.slice(1));
@@ -382,7 +390,7 @@ async function main(): Promise<number> {
   }
   const repo = await findRepo(rest[0]);
   if (!repo) return 1;
-  const options = { ...(piCommand ? { piCommand } : {}), ...(worktreeDir ? { worktreeDir } : {}) };
+  const options = { ...(piCommand ? { piCommand } : {}), ...(agent ? { agent } : {}), ...(worktreeDir ? { worktreeDir } : {}) };
   if (command === "serve") return serve(repo, options);
   if (command === "stop") return stopCommand(repo);
   if (command === "status") return statusCommand(repo);
@@ -392,7 +400,12 @@ async function main(): Promise<number> {
     return -1;
   }
 
-  const manager = new RunManager({ repo, ...options });
+  const manager = new RunManager({
+    repo,
+    ...(piCommand ? { piCommand } : {}),
+    ...(agent ? { defaultAgent: agent } : {}),
+    ...(worktreeDir ? { worktreeDir } : {}),
+  });
   try {
     const tookOver = manager.lock();
     if (tookOver) console.error(`Note: took over orphaned lock from PID ${tookOver.pid}.`);

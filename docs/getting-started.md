@@ -4,7 +4,7 @@ Setting up a repo for pi-fab, what it needs, and where its files go.
 
 ## Install
 
-You need Node ≥ 22.18, git ≥ 2.38 (for `git merge-tree --write-tree`), and a configured pi (`pi` in PATH; another command with `--pi <command>` or `PI_FAB_PI`).
+You need Node ≥ 22.18, git ≥ 2.38 (for `git merge-tree --write-tree`), and a configured pi (`pi` in PATH; another command with `--pi <command>` or `PI_FAB_PI`), or opencode instead (`pi-fab --agent opencode`, see [Agent per run or node](workflows.md#agent-per-run-or-node)).
 
 ```bash
 npm install -g pi-fab           # the pi-fab command

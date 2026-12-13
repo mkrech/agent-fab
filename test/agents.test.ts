@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { parseDot } from "../src/dot/parse.ts";
 import { type AgentBackend, type LlmSessionOptions, ModelError } from "../src/engine/types.ts";
+import { RunManager } from "../src/board/manager.ts";
+import { createBuiltinBackends } from "../src/exec/agents.ts";
 import { createLocalExecutors, pickBackend } from "../src/exec/local.ts";
 import { agentOf, buildWorkflow } from "../src/workflow/model.ts";
 import { describeModel, modelKey, workflowModels } from "../src/workflow/models.ts";
@@ -122,6 +124,27 @@ describe("pi-fab check", () => {
     const bin = join(import.meta.dirname, "..", "bin", "pi-fab.ts");
     const result = spawnSync(process.execPath, [bin, "check", file], { encoding: "utf8" });
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stdout, /error line 1: "a": unknown agent "kiro" \(available: pi\)/);
+    assert.match(result.stdout, /error line 1: "a": unknown agent "kiro" \(available: pi, opencode\)/);
+  });
+});
+
+describe("built-in backends", () => {
+  it("are pi and opencode, the default agent first", () => {
+    assert.deepEqual(createBuiltinBackends({ sessionDir: "/tmp/x" }).map((b) => b.id), ["pi", "opencode"]);
+    assert.deepEqual(createBuiltinBackends({ sessionDir: "/tmp/x", defaultAgent: "opencode" }).map((b) => b.id), ["opencode", "pi"]);
+    assert.throws(() => createBuiltinBackends({ sessionDir: "/tmp/x", defaultAgent: "kiro" }), /Unknown agent "kiro" \(available: pi, opencode\)/);
+  });
+
+  it("are what a board runs, with its default agent first", () => {
+    assert.deepEqual(new RunManager({ repo: "/tmp/repo" }).backends.map((b) => b.id), ["pi", "opencode"]);
+    const board = new RunManager({ repo: "/tmp/repo", defaultAgent: "opencode" });
+    assert.equal(board.defaultAgent, "opencode");
+  });
+
+  it("pi-fab refuses an unknown --agent", () => {
+    const bin = join(import.meta.dirname, "..", "bin", "pi-fab.ts");
+    const result = spawnSync(process.execPath, [bin, "--agent", "kiro", "status"], { encoding: "utf8" });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /Unknown agent "kiro" \(available: pi, opencode\)/);
   });
 });

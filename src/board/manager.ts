@@ -13,7 +13,7 @@ import * as gitOps from "../exec/git.ts";
 import type { Board } from "./board.ts";
 import { type LockInfo, acquireLock } from "./lock.ts";
 import { createLocalExecutors, pickBackend } from "../exec/local.ts";
-import { createPiBackend } from "../exec/pi-backend.ts";
+import { createBuiltinBackends } from "../exec/agents.ts";
 import { DELIVERY_UNAVAILABLE, type LoadResult, UPDATE_UNAVAILABLE, deliveryUnavailableReason, isFile, loadRunWorkflow, loadWorkflowFile, workflowFile } from "../workflow/load.ts";
 import { hasErrors, validateAgents } from "../workflow/validate.ts";
 import { placeholders } from "../workflow/template.ts";
@@ -46,11 +46,13 @@ export interface ManagerOptions {
   repo: string;
   /** Custom executors (demo, tests); otherwise the agent backend + shell + git */
   executors?: (run: RunState) => Executors;
-  /** Agent backends of the real executors, the first is the default; default: pi alone (with piCommand) */
+  /** Agent backends of the real executors, the first is the default; default: pi and opencode */
   backends?: readonly AgentBackend[];
+  /** Default agent among the built-in backends (pi, opencode); default pi */
+  defaultAgent?: string;
   /** Without git: no worktree, no merge (demo) */
   noGit?: boolean;
-  /** pi command of the default pi backend */
+  /** pi command of the built-in pi backend */
   piCommand?: string;
   /**
    * Directory for the worktrees of new runs (absolute, or relative to the repo). Default: next
@@ -209,11 +211,15 @@ export class RunManager implements Board {
     this.repoName = basename(options.repo);
   }
 
-  /** Agent backends of the real executors: options.backends, otherwise pi; the first is the default */
+  /** Agent backends of the real executors: options.backends, otherwise pi and opencode; the first is the default */
   get backends(): readonly AgentBackend[] {
     this.agentBackends ??= this.options.backends?.length
       ? this.options.backends
-      : [createPiBackend({ sessionDir: join(this.boardDir, "sessions"), ...(this.options.piCommand ? { command: this.options.piCommand } : {}) })];
+      : createBuiltinBackends({
+          sessionDir: join(this.boardDir, "sessions"),
+          ...(this.options.piCommand ? { piCommand: this.options.piCommand } : {}),
+          ...(this.options.defaultAgent ? { defaultAgent: this.options.defaultAgent } : {}),
+        });
     return this.agentBackends;
   }
 
