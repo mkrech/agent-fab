@@ -17,6 +17,7 @@ pi-fab is a Kanban board in the terminal that runs your tickets through workflow
 - **From run to PR.** Finished runs are merged with `--no-ff` or delivered as GitHub PRs or GitLab MRs. The board waits for CI and fixes failures.
 - **Built for unattended operation.** Runs live in a daemon per repo and keep going when you close the board or the terminal. They have time budgets, can be resumed after a restart and are versioned (`v1`, `v2`, …). Status goes to herdr.
 - **Control from pi.** The pi extension lets you check boards, answer gates and start tickets from inside a pi chat, also while no board is open; it starts the daemon of the repo pi runs in when needed.
+- **Works with opencode too.** Stages can run with [opencode](https://opencode.ai) instead of pi (`pi-fab --agent opencode`, or `agent=opencode` per node), and the opencode plugin in this package brings the board tools, a status line and `/board` into opencode. See [opencode](https://github.com/mkrech/pi-fab/blob/main/docs/opencode.md).
 
 pi-fab follows the *dark software factory* model: humans own the specs, the gates and the verification, and the factory handles the steps in between.
 
@@ -26,7 +27,7 @@ Workflows are Graphviz DOT graphs whose node shapes and attributes follow the co
 
 ## Quick start
 
-You need Node ≥ 22.18, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH).
+You need Node ≥ 22.18, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or [opencode](https://opencode.ai) instead (see [opencode](https://github.com/mkrech/pi-fab/blob/main/docs/opencode.md)).
 
 ```bash
 npm install -g pi-fab           # the pi-fab command
@@ -90,6 +91,7 @@ pi-fab ships ten such workflows (`quick`, `feature`, `bugfix`, `implement-ticket
 | [Workflows](https://github.com/mkrech/pi-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, sub-workflows, checks, versions and time budget, models, pi resources |
 | [Pull and merge requests](https://github.com/mkrech/pi-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix, `forge-pr` |
 | [Control from pi](https://github.com/mkrech/pi-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets from a pi chat |
+| [opencode](https://github.com/mkrech/pi-fab/blob/main/docs/opencode.md) | running stages with opencode, and the opencode plugin: board tools, status line and `/board` in opencode |
 | [Development](https://github.com/mkrech/pi-fab/blob/main/docs/development.md) | architecture, tests, source layout |
 | [Decisions](https://github.com/mkrech/pi-fab/blob/main/docs/decisions.md) | where pi-fab differs from Fabro, and why |
 

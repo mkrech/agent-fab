@@ -11,9 +11,9 @@
 // action by default, so the plugin turns that allow into ask; with the plugin option
 // { "confirm": false } it keeps opencode's decision (then a permission rule for "pi-fab" decides).
 //
-// The TUI part (tui.tsx) comes with the same entry. Load it in opencode.json:
-// { "plugins": ["<path to pi-fab>/opencode-plugin"] }, or with options
-// { "plugins": [{ "package": "<path>", "options": { "confirm": false } }] }.
+// The package exports it ("." and "./tui" for tui.tsx), so opencode.json loads it from npm with
+// { "plugins": ["pi-fab"] }, from a checkout with its path, and with options as
+// { "plugins": [{ "package": "pi-fab", "options": { "confirm": false } }] } (see docs/opencode.md).
 // The plugin needs nothing from @opencode/plugin: Plugin.define only returns its argument, and the
 // few context fields used here are typed below.
 
