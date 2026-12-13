@@ -178,7 +178,7 @@ graph [goal="{{ inputs.task }}", agent=pi]
 review [prompt="…", agent=pi]
 ```
 
-- An agent the board does not have is an error when the workflow loads; the board lists the available ones.
+- An agent the board does not have is an error when the workflow loads (and in `pi-fab check`); the message lists the available ones.
 - The nodes of a thread share one session, so they must use the same agent (an error otherwise).
 - Attributes of another backend than a node's own (e.g. `pi.mcp` on a node of another agent) only cause a warning.
 - The model check before runs asks each model's own backend; the board names the agent of a model when it is not the default.

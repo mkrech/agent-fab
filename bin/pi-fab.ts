@@ -20,6 +20,8 @@ import { GitError, checkGitVersion, repoRoot } from "../src/exec/git.ts";
 import { BoardApp } from "../src/tui/app.ts";
 import { VERSION } from "../src/version.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
+import { validateAgents } from "../src/workflow/validate.ts";
+import { PI_AGENT } from "../src/exec/pi-backend.ts";
 
 const HELP = `pi-fab – a Kanban board that runs your workflows with pi
 
@@ -79,6 +81,8 @@ function check(files: string[]): number {
   let failed = false;
   for (const file of files) {
     const { workflow, diagnostics } = loadWorkflowFile(file);
+    // checked against the agents pi-fab brings (a board checks against its own again)
+    if (workflow) diagnostics.push(...validateAgents(workflow, [PI_AGENT]));
     const errors = diagnostics.filter((d) => d.level === "error");
     const status = errors.length > 0 ? "✗" : "✓";
     const summary = workflow ? `${workflow.name}, ${workflow.nodes.size} nodes, ${workflow.edges.length} edges` : "unreadable";

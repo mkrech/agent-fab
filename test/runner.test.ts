@@ -3,8 +3,6 @@ import { describe, it } from "node:test";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
 import { type CommandOptions, type Executors, type LlmSessionOptions, type LogEntry, ModelError, type RunState } from "../src/engine/types.ts";
-import { createPiBackend } from "../src/exec/pi-backend.ts";
-import type { PiAgentOptions } from "../src/exec/pi-rpc.ts";
 import { loadWorkflowSource } from "../src/workflow/load.ts";
 import { str } from "../src/workflow/model.ts";
 import { readFileSync } from "node:fs";
@@ -593,47 +591,43 @@ describe("WorkflowRunner", () => {
     });
   });
 
-  it("passes pi.extensions, pi.skills and pi.mcp on as pi arguments (pi backend)", async () => {
-    const pi = createPiBackend({ sessionDir: "/tmp/unused" });
-    const { runner, rec, logs } = setup(
-      `digraph P { graph [pi.extensions=none, pi.mcp=false]
-        start [shape=Mdiamond] exit [shape=Msquare]
-        a [prompt="a"]
-        b [prompt="b", pi.extensions="builtin:mcp", pi.skills=none, pi.mcp=true]
-        c [prompt="c", pi.extensions=all, pi.mcp=true]
-        start -> a -> b -> c -> exit }`,
+  it("hands the node's and the graph's attributes to the backend and logs its settings", async () => {
+    const seen: string[] = [];
+    const { runner, logs } = setup(
+      `digraph X { graph [team="blue"] start [shape=Mdiamond] exit [shape=Msquare]
+        a [prompt="a", flavor="mild"]
+        start -> a -> exit }`,
       {},
       {},
-      (e) => ({ ...e, prepareAgent: pi.prepare! }),
+      (e) => ({
+        ...e,
+        async openSession(options) {
+          seen.push(`${str(options.attrs!.node, "flavor")}/${str(options.attrs!.graph, "team")}`);
+          return { ...(await e.openSession(options)), settings: "no MCP" };
+        },
+      }),
     );
     const final = await runner.run();
     assert.equal(final.status, "succeeded", final.error);
-    const args = (id: string) => (rec.prompts.find((p) => p.nodeId === id)!.options.agentOptions as PiAgentOptions | undefined)?.resourceArgs;
-    assert.deepEqual(args("a"), ["--no-extensions", "--no-mcp"]);
-    assert.deepEqual(args("b"), ["--no-extensions", "-e", "builtin:mcp", "--no-skills"]);
-    assert.equal(args("c"), undefined, "pi default: no additional arguments");
-    assert.ok(logs.some((e) => e.kind === "info" && /▶ a \(.*Extensions: none · no MCP\)/.test(e.text)), "log names the resources");
+    assert.deepEqual(seen, ["mild/blue"]);
+    assert.ok(logs.some((e) => e.text === "▶ a (agent · no MCP)"), logs.map((e) => e.text).join("\n"));
   });
 
-  it("hands the agent attribute to the executors and records it on stage and run", async () => {
-    const prepared: (string | undefined)[] = [];
+  it("hands the agent attribute to the executors and records it on the run", async () => {
     const { runner, rec, state, logs } = setup(
       `digraph A { start [shape=Mdiamond] exit [shape=Msquare]
         a [prompt="a"] b [prompt="b", agent=opencode]
         start -> a -> b -> exit }`,
       {},
       {},
-      (e) => ({ ...e, defaultAgent: "pi", prepareAgent: (_n, _g, agent) => (prepared.push(agent), {}) }),
+      (e) => ({ ...e, defaultAgent: "pi" }),
     );
     const final = await runner.run();
     assert.equal(final.status, "succeeded", final.error);
-    assert.deepEqual(prepared, ["pi", "opencode"], "the default when a node names none");
-    assert.deepEqual(rec.prompts.map((p) => p.options.agent), ["pi", "opencode"]);
-    assert.deepEqual(state.history.filter((s) => s.agent).map((s) => `${s.nodeId}:${s.agent}`), ["a:pi", "b:opencode"]);
+    assert.deepEqual(rec.prompts.map((p) => p.options.agent), ["pi", "opencode"], "the default when a node names none");
     assert.equal(state.agent, "opencode");
     const starts = logs.filter((e) => e.text.startsWith("▶")).map((e) => e.text);
-    assert.match(starts[0]!, /^▶ a \(agent\)$/, "the default agent is not named");
-    assert.match(starts[1]!, /^▶ b \(agent · opencode\)$/);
+    assert.deepEqual(starts, ["▶ a (agent)", "▶ b (agent · opencode)"], "the default agent is not named");
   });
 
   it("names the agent that asks in its question", async () => {
@@ -657,46 +651,6 @@ describe("WorkflowRunner", () => {
     assert.equal((await done).status, "succeeded");
   });
 
-  it("does not hand a resume token to another agent than the one that reported it", async () => {
-    const { runner, state } = setup(FEATURE, { commands: { "npm test": [1, 0] }, hang: ["fix"] }, { task: "x" });
-    const done = runner.run();
-    await waitFor(() => state.status === "waiting");
-    runner.answer(state.pending!.id, { value: "[A] Accept" });
-    await waitFor(() => state.currentNode === "fix");
-    await runner.cancel();
-    await done;
-    state.status = "interrupted";
-    state.threads!.impl = { resume: "ses_123", agent: "opencode", lastIndex: state.threads!.impl!.lastIndex };
-
-    const { workflow } = loadWorkflowSource(FEATURE);
-    const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: true });
-    const final = await new WorkflowRunner(workflow!, state, { ...executors, defaultAgent: "pi" }).run();
-    assert.equal(final.status, "succeeded", final.error);
-    assert.equal(rec.prompts[0]!.options.resume, undefined);
-    assert.match(rec.prompts[0]!.text, /Context from the run so far/, "fresh session with the preamble");
-  });
-
-  it("passes what the backend prepared through without knowing it", async () => {
-    const seen: string[] = [];
-    const { runner, rec } = setup(
-      `digraph X { graph [team="blue"] start [shape=Mdiamond] exit [shape=Msquare]
-        a [prompt="a", flavor="mild"]
-        start -> a -> exit }`,
-      {},
-      {},
-      (e) => ({
-        ...e,
-        prepareAgent: (node, graph) => {
-          seen.push(`${str(node, "flavor")}/${str(graph, "team")}`);
-          return { options: { token: 42 } };
-        },
-      }),
-    );
-    const final = await runner.run();
-    assert.equal(final.status, "succeeded", final.error);
-    assert.deepEqual(seen, ["mild/blue"]);
-    assert.deepEqual(rec.prompts[0]!.options.agentOptions, { token: 42 });
-  });
 
   it("asks again for missing routing JSON and fails after output_retries", async () => {
     const { runner, rec } = setup(

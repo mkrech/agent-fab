@@ -2,11 +2,15 @@
 // executors and the models per backend.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { parseDot } from "../src/dot/parse.ts";
 import { type AgentBackend, type LlmSessionOptions, ModelError } from "../src/engine/types.ts";
 import { createLocalExecutors, pickBackend } from "../src/exec/local.ts";
-import { agentOf, buildWorkflow, str } from "../src/workflow/model.ts";
+import { agentOf, buildWorkflow } from "../src/workflow/model.ts";
 import { describeModel, modelKey, workflowModels } from "../src/workflow/models.ts";
 import { type Diagnostic, validateAgents, validateWorkflow } from "../src/workflow/validate.ts";
 
@@ -14,18 +18,11 @@ const build = (source: string) => buildWorkflow(parseDot(source));
 const messages = (ds: Diagnostic[], level: Diagnostic["level"]) => ds.filter((d) => d.level === level).map((d) => d.message);
 
 /** Backend that records what reaches it */
-function fakeBackend(id: string, attrs: string[] = []): AgentBackend & { opened: LlmSessionOptions[]; prepared: string[] } {
+function fakeBackend(id: string): AgentBackend & { opened: LlmSessionOptions[] } {
   const opened: LlmSessionOptions[] = [];
-  const prepared: string[] = [];
   return {
     id,
-    attrs,
     opened,
-    prepared,
-    prepare(node) {
-      prepared.push(str(node, "prompt") ?? "");
-      return { options: { from: id } };
-    },
     async openSession(options) {
       opened.push(options);
       return {
@@ -53,15 +50,6 @@ describe("agent attribute", () => {
     assert.deepEqual(messages(ds, "warning").filter((m) => /agent only applies/.test(m)), [`"c": agent only applies to agent and prompt nodes`]);
   });
 
-  it("refuses a thread whose nodes use different agents", () => {
-    const ds = validateWorkflow(
-      build(`digraph G { start [shape=Mdiamond] exit [shape=Msquare]
-        a [prompt="a", fidelity=full, thread_id=t]
-        b [prompt="b", fidelity=full, thread_id=t, agent=opencode]
-        start -> a -> b -> exit }`),
-    );
-    assert.deepEqual(messages(ds, "error"), [`Thread "t": nodes use different agents ((default), opencode); a thread is one session of one agent`]);
-  });
 });
 
 describe("validateAgents", () => {
@@ -75,6 +63,16 @@ describe("validateAgents", () => {
   it("refuses an agent the board does not have, naming the ones it has", () => {
     const wf = build(`digraph G { graph [agent=kiro] start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a"] start -> a -> exit }`);
     assert.deepEqual(messages(validateAgents(wf, agents), "error"), [`"a": unknown agent "kiro" (available: pi, opencode)`]);
+  });
+
+  it("refuses a thread whose nodes use different agents, the default counting as itself", () => {
+    const thread = (b: string) =>
+      build(`digraph G { start [shape=Mdiamond] exit [shape=Msquare]
+        a [prompt="a", fidelity=full, thread_id=t]
+        b [prompt="b", fidelity=full, thread_id=t, ${b}]
+        start -> a -> b -> exit }`);
+    assert.deepEqual(messages(validateAgents(thread("agent=opencode"), agents), "error"), [`Thread "t": nodes use different agents (pi, opencode); a thread is one session of one agent`]);
+    assert.deepEqual(validateAgents(thread("agent=pi"), agents), [], "no agent and agent=pi are the same");
   });
 
   it("warns about attributes of another backend", () => {
@@ -94,7 +92,6 @@ describe("local executors with several backends", () => {
     await executors.openSession({ ...base, agent: "opencode" });
     assert.equal(pi.opened.length, 1);
     assert.equal(oc.opened.length, 1);
-    assert.deepEqual(executors.prepareAgent!({ prompt: { value: "p" } } as never, {}, "opencode"), { options: { from: "opencode" } });
   });
 
   it("refuse an unknown agent with a model error, so the run stops instead of retrying in a loop", () => {
@@ -114,5 +111,17 @@ describe("models per agent", () => {
     assert.equal(describeModel(refs[1]!, "pi"), "opencode: m1");
     assert.equal(describeModel({}, "pi"), "pi default model");
     assert.equal(describeModel({ agent: "opencode" }, "pi"), "opencode default model");
+  });
+});
+
+describe("pi-fab check", () => {
+  it("reports an agent pi-fab does not have", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-fab-check-"));
+    const file = join(dir, "w.dot");
+    writeFileSync(file, `digraph W { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=kiro] start -> a -> exit }`);
+    const bin = join(import.meta.dirname, "..", "bin", "pi-fab.ts");
+    const result = spawnSync(process.execPath, [bin, "check", file], { encoding: "utf8" });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /error line 1: "a": unknown agent "kiro" \(available: pi\)/);
   });
 });

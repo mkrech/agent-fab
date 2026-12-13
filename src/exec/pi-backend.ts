@@ -1,11 +1,15 @@
-// pi as agent backend: sessions over `pi --mode rpc` (pi-rpc.ts), pi's own node attributes
-// (pi.extensions, pi.skills, pi.mcp, see workflow/pi-resources.ts) and the model check.
+// pi as agent backend: sessions over `pi --mode rpc` (pi-rpc.ts) with pi's own node attributes
+// (pi.extensions, pi.skills, pi.mcp, see workflow/pi-resources.ts), and the model check.
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentBackend } from "../engine/types.ts";
+import type { AgentInfo } from "../workflow/validate.ts";
 import { PI_RESOURCE_ATTRS, describePiResources, piResourceArgs, resolvePiResources } from "../workflow/pi-resources.ts";
-import { PiSession, type PiAgentOptions, checkModel } from "./pi-rpc.ts";
+import { PiSession, checkModel } from "./pi-rpc.ts";
+
+/** pi as the validation sees it (pi-fab check, which runs no board) */
+export const PI_AGENT: AgentInfo = { id: "pi", attrs: PI_RESOURCE_ATTRS };
 
 export interface PiBackendOptions {
   /** Directory for pi's sessions, one subdirectory per run */
@@ -15,22 +19,16 @@ export interface PiBackendOptions {
 }
 
 export function createPiBackend(options: PiBackendOptions): AgentBackend {
-  const command = options.command ? { command: options.command } : {};
   return {
-    id: "pi",
-    attrs: PI_RESOURCE_ATTRS,
-    prepare(node, graph) {
-      const resources = resolvePiResources(node, graph);
-      const resourceArgs = piResourceArgs(resources);
-      const describe = describePiResources(resources);
-      const agentOptions: PiAgentOptions = { resourceArgs };
-      return { ...(resourceArgs.length > 0 ? { options: agentOptions } : {}), ...(describe ? { describe } : {}) };
-    },
+    ...PI_AGENT,
     async openSession(sessionOptions) {
       const dir = join(options.sessionDir, sessionOptions.runId);
       mkdirSync(dir, { recursive: true });
-      return PiSession.open(sessionOptions, dir, options.command);
+      const resources = resolvePiResources(sessionOptions.attrs?.node ?? {}, sessionOptions.attrs?.graph ?? {});
+      const session = await PiSession.open(sessionOptions, dir, options.command, piResourceArgs(resources));
+      session.settings = describePiResources(resources) || undefined;
+      return session;
     },
-    checkModel: (ref, cwd) => checkModel({ cwd, ...ref, ...command }),
+    checkModel: (ref, cwd) => checkModel({ cwd, ...ref, ...(options.command ? { command: options.command } : {}) }),
   };
 }

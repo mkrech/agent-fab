@@ -220,8 +220,9 @@ describe("RunManager with git", () => {
     writeFileSync(
       join(repo, ".board", "workflows", "mixed.dot"),
       `digraph Mixed { graph [goal="{{ inputs.task }}"] start [shape=Mdiamond] exit [shape=Msquare]
-        plan [prompt="Plan", model="m-plan"] build [prompt="Build", agent=second, model="m-build"]
-        start -> plan -> build -> exit }`,
+        plan [prompt="Plan", model="m-plan"] again [prompt="Again", agent=first, model="m-plan"]
+        build [prompt="Build", agent=second, model="m-build"]
+        start -> plan -> again -> build -> exit }`,
     );
     writeFileSync(
       join(repo, ".board", "workflows", "unknown.dot"),
@@ -241,6 +242,7 @@ describe("RunManager with git", () => {
     const result = await manager.checkAllModels();
     assert.equal(result.state, "ok");
     assert.ok(checks.includes("first:m-plan") && checks.includes("second:m-build"), checks.join(", "));
+    assert.equal(checks.filter((c) => c === "first:m-plan").length, 1, "no agent and agent=first (the default) are one model");
     assert.ok(!checks.some((c) => c.startsWith("second:") && c !== "second:m-build"), "only nodes with agent=second go to second");
     assert.ok(result.state === "ok" && result.models.includes("second: m-build") && result.models.includes("m-plan"));
 

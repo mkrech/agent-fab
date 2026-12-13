@@ -21,8 +21,6 @@ export interface StageRecord {
   startedAt: number;
   endedAt?: number;
   model?: string;
-  /** Agent backend of an LLM stage (e.g. "pi") */
-  agent?: string;
   /** Short summary for the detail view (e.g. "exit 1", "[A] Accept") */
   summary?: string;
   /** Reason for the edge choice, e.g. "condition outcome=succeeded" */
@@ -152,8 +150,6 @@ export interface ThreadInfo {
   resume?: string;
   /** Run files up to pi-fab 0.6.1: pi's session file; read like resume */
   sessionFile?: string;
-  /** Agent backend that reported resume; undefined: pi (run files up to 0.6.1) */
-  agent?: string;
   /** Index in history of this thread's last stage */
   lastIndex: number;
 }
@@ -191,13 +187,16 @@ export interface LlmSessionOptions {
   kind: "agent" | "prompt";
   /** Agent backend (agent attribute); undefined: the default */
   agent?: string;
+  /** The node's and the graph's attributes, for the backend's own ones (pi.extensions, …) */
+  attrs?: { node: Attrs; graph: Attrs };
   cwd: string;
   model?: string;
   provider?: string;
   thinking?: string;
-  /** What the backend made of the node's attributes in prepare (pi: extra arguments); opaque to the engine */
-  agentOptions?: unknown;
-  /** Continue an existing session (after a restart): the resume token the agent reported */
+  /**
+   * Continue an existing session (after a restart): the resume token a backend reported. It may
+   * come from another backend (the workflow changed); a backend ignores tokens it does not know.
+   */
   resume?: string;
   /** Additional environment variables for the pi process (PI_FAB_RUN_ID, PI_FAB_BASE_BRANCH, …) */
   env?: Record<string, string>;
@@ -228,6 +227,8 @@ export interface LlmSession {
   readonly resume?: string;
   /** true if a saved session was actually continued */
   readonly resumed?: boolean;
+  /** The backend's own settings of this session for the log, empty for its defaults (pi: "no MCP") */
+  readonly settings?: string;
   prompt(text: string): Promise<LlmResult>;
   steer(text: string): Promise<void>;
   followUp(text: string): Promise<void>;
@@ -252,14 +253,6 @@ export interface CommandResult {
   timedOut: boolean;
 }
 
-/** What an agent backend made of a node's attributes (pi: pi.extensions, pi.skills, pi.mcp) */
-export interface AgentPrepared {
-  /** Passed on to openSession as agentOptions */
-  options?: unknown;
-  /** Short form for log and detail view; empty for the backend's defaults */
-  describe?: string;
-}
-
 /**
  * A coding agent that runs the agent and prompt nodes (pi, …). The engine only sees it through
  * Executors; the board uses checkModel before runs start.
@@ -269,8 +262,6 @@ export interface AgentBackend {
   readonly id: string;
   /** Workflow attributes of this backend (e.g. pi.extensions), for validation */
   readonly attrs?: readonly string[];
-  /** Read the backend's own attributes of a node (node before graph) */
-  prepare?(node: Attrs, graph: Attrs): AgentPrepared;
   openSession(options: LlmSessionOptions): Promise<LlmSession>;
   /** Check that a model answers (throws ModelError with the provider's error) */
   checkModel?(ref: ModelRef, cwd: string): Promise<void>;
@@ -280,8 +271,6 @@ export interface Executors {
   openSession(options: LlmSessionOptions): Promise<LlmSession>;
   /** Agent backend used when a node names none (e.g. "pi") */
   readonly defaultAgent?: string;
-  /** The agent backend's prepare, called once per session before openSession */
-  prepareAgent?(node: Attrs, graph: Attrs, agent?: string): AgentPrepared;
   runCommand(options: CommandOptions): Promise<CommandResult>;
   /** Commit all changes in the worktree; true if something was committed */
   checkpoint?(cwd: string, message: string): Promise<boolean>;

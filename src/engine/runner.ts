@@ -1147,7 +1147,6 @@ export class WorkflowRunner {
     const threadKey = kind === "agent" && fidelity === "full" ? (threadId ?? runThread(node)) : undefined;
     const modelInfo = this.resolveModel(node);
     const agent = agentOf(node.attrs, graph) ?? this.executors.defaultAgent;
-    const prepared = this.executors.prepareAgent?.(node.attrs, graph, agent) ?? {};
     this.state.context["internal.fidelity"] = fidelity;
     if (threadKey) this.state.context["internal.thread_id"] = threadKey;
 
@@ -1157,17 +1156,15 @@ export class WorkflowRunner {
 
     // After a restart: reopen the saved thread session
     const savedResume = saved?.resume ?? saved?.sessionFile;
-    // A resume token only means something to the backend that reported it (run files up to 0.6.1: pi)
-    const sameAgent = (saved?.agent ?? "pi") === (agent ?? "pi");
-    const resumeToken = !existing && savedResume && sameAgent ? savedResume : undefined;
+    const resumeToken = !existing && savedResume ? savedResume : undefined;
     const session = existing ?? (await this.executors.openSession({
       runId: this.state.id,
       nodeId: node.id,
       kind,
       ...(agent ? { agent } : {}),
+      attrs: { node: node.attrs, graph },
       cwd: this.state.worktree,
       ...modelInfo,
-      ...(prepared.options !== undefined ? { agentOptions: prepared.options } : {}),
       ...(resumeToken ? { resume: resumeToken } : {}),
       env: this.runEnv(),
       sessionName: `pi-fab · ${this.state.title} · ${threadKey ?? node.id}`,
@@ -1184,7 +1181,6 @@ export class WorkflowRunner {
       this.state.threads ??= {};
       this.state.threads[threadKey] = {
         ...(session.resume ? { resume: session.resume } : {}),
-        ...(agent ? { agent } : {}),
         lastIndex: saved?.lastIndex ?? stageIndex,
       };
     }
@@ -1215,12 +1211,9 @@ export class WorkflowRunner {
 
     this.activeSession = session;
     if (modelInfo.model) this.state.model = modelInfo.model;
-    if (agent) {
-      this.state.agent = agent;
-      stage.agent = agent;
-    }
-    // In a thread, the resources of the node that opened the session apply
-    const resourceText = existing ? "" : (prepared.describe ?? "");
+    if (agent) this.state.agent = agent;
+    // In a thread, the settings of the node that opened the session apply
+    const resourceText = existing ? "" : (session.settings ?? "");
     this.log({
       kind: "info",
       text: `▶ ${node.id} (${kind}${agent && agent !== this.executors.defaultAgent ? ` · ${agent}` : ""}${modelInfo.model ? ` · ${modelInfo.model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,

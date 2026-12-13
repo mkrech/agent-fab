@@ -482,7 +482,11 @@ export class RunManager implements Board {
       const refs = new Map<string, ModelRef>();
       for (const info of this.listWorkflows()) {
         if (!info.load.workflow || hasErrors(info.load.diagnostics)) continue;
-        for (const ref of workflowModels(info.load.workflow, { inputs: {}, vars: {} })) refs.set(modelKey(ref), ref);
+        for (const found of workflowModels(info.load.workflow, { inputs: {}, vars: {} })) {
+          // agent=pi and no agent are the same backend: check the model once
+          const ref = { ...found, ...(this.defaultAgent && !found.agent ? { agent: this.defaultAgent } : {}) };
+          refs.set(modelKey(ref), ref);
+        }
       }
       const list = [...refs.values()];
       if (!check || list.length === 0) return { state: "ok", models: list.map((ref) => describeModel(ref, this.defaultAgent)), at: Date.now() };

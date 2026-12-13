@@ -80,7 +80,6 @@ export function createLocalExecutors(options: LocalExecutorOptions): Executors {
   return {
     ...(backends[0] ? { defaultAgent: backends[0].id } : {}),
     openSession: (sessionOptions) => pickBackend(backends, sessionOptions.agent).openSession(sessionOptions),
-    prepareAgent: (node, graph, agent) => pickBackend(backends, agent).prepare?.(node, graph) ?? {},
     runCommand: runShell,
     checkpoint: (cwd, message) => commitAll(cwd, message),
     tag: (cwd, name, message) => tagHead(cwd, name, message),
