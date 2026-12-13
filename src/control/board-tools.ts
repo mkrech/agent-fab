@@ -219,7 +219,11 @@ export async function ticketText(query: string, boardQuery?: string, here?: Here
 }
 
 /** Answer a run's open question; the run is looked up on all running boards (or the one named) */
-export async function answerRun(params: { run: string; choice?: string; text?: string; board?: string }): Promise<string> {
+/**
+ * Answer a run's open question. A gate is the person's decision: confirm asks them (an agent's tool
+ * call); the person's own answer, e.g. picked in a dialog, passes answeredByPerson.
+ */
+export async function answerRun(params: { run: string; choice?: string; text?: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
   const run = params.run.replace(/^#/, "");
   const { boards, error } = await boardsWithLabels(params.board);
   if (error) throw new Error(error);
@@ -242,24 +246,33 @@ export async function answerRun(params: { run: string; choice?: string; text?: s
     throw new Error(`Run #${run} exists on several boards: ${where}. Ask the user which one and pass it as board.`);
   }
   const { board, run: r } = hits[0]!;
+  const question = r.question;
+  if (!question) throw new Error(`Run ${run} has no open question (status: ${r.status})`);
+  const answer = [params.choice, params.text].filter(Boolean).join(" — ");
+  if (!confirm) throw new Error(`Answering a question ${NO_CONFIRM}`);
+  const ok = await confirm("Answer question?", `${board.label}: #${run} ${r.title}\n${question.title}: ${answer}`);
+  if (!ok) return `The user declined to answer "${question.title}" of #${run}.`;
   await withClient(board, (c) =>
     c.answer({
       run,
       ...(params.choice ? { choice: params.choice } : {}),
       ...(params.text ? { text: params.text } : {}),
-      ...(r.question ? { question: r.question.id } : {}),
+      question: question.id,
     }),
   );
-  return `Answered "${r.question?.title ?? "question"}" of #${run} (${r.title}) on ${board.label}: ${[params.choice, params.text].filter(Boolean).join(" — ")}`;
+  return `Answered "${question.title}" of #${run} (${r.title}) on ${board.label}: ${answer}`;
 }
 
 /**
  * Asks the person (a coding agent's confirm dialog or permission prompt); true when they agree.
- * Starting a run and writing a ticket change their repo and cost tokens: they decide, not the model.
+ * Starting a run, writing a ticket and answering a gate are their decisions, not the model's.
  */
 export type Confirm = (title: string, message: string) => Promise<boolean>;
 
 const NO_CONFIRM = "needs the user's confirmation, and this session cannot ask";
+
+/** The person gave the answer themselves (e.g. in a dialog of the board or the TUI): nothing to confirm */
+export const answeredByPerson: Confirm = async () => true;
 
 /** Start the implement-ticket run of a backlog ticket, after the person confirms */
 export async function startTicket(params: { ticket: string; board?: string }, here: Here | undefined, confirm: Confirm | undefined): Promise<string> {
@@ -387,7 +400,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       ),
       board: boardParam("needed when the run id exists on several boards"),
     }),
-    run: (params) => answerRun(params),
+    run: (params, _here, confirm) => answerRun(params, confirm),
   }),
   tool({
     name: "board_start_ticket",

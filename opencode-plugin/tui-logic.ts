@@ -1,7 +1,7 @@
 // opencode plugin of agent-fab, TUI part without rendering (tui.tsx draws): the status line text and
 // /board, which answers a waiting question through opencode's dialogs or shows the boards.
 
-import { type Here, answerRun, optionList, overview } from "../src/control/board-tools.ts";
+import { type Here, answerRun, answeredByPerson, optionList, overview } from "../src/control/board-tools.ts";
 import type { BoardSummary, WaitingRun } from "../src/control/board-watch.ts";
 
 /** The parts of opencode's TUI ui this plugin uses (see @opencode/plugin/tui, Context["ui"]) */
@@ -47,7 +47,7 @@ export async function answerWaiting(ui: TuiUi, waiting: WaitingRun): Promise<voi
     params = { run: run.id, board, text };
   }
   try {
-    ui.toast.show({ title: "agent-fab", message: await answerRun(params), variant: "success" });
+    ui.toast.show({ title: "agent-fab", message: await answerRun(params, answeredByPerson), variant: "success" });
   } catch (err) {
     ui.toast.show({ title: "agent-fab", message: (err as Error).message, variant: "error" });
   }
