@@ -48,13 +48,13 @@ From a checkout, give its path instead: `"plugins": ["/path/to/agent-fab"]`.
 | toast | every new question: `agent-fab <repo> #<run> waits: Accept plan? (<title>) — /board to answer` |
 | `/board` (also in the command palette) | pick a waiting question and answer it in opencode's dialogs (its options, or free text); with nothing waiting, the overview of the running boards |
 | tool `board_status` | the boards, their runs and questions, and the backlog; with `run` the full context of a question, with `ticket` one ticket in full |
-| tool `board_answer` | answer a run's open question: `choice` and/or `text` |
+| tool `board_answer` | answer a run's open question: `choice` and/or `text`; opencode asks for permission first |
 | tool `board_start_ticket` | start a run for a ready ticket; opencode asks for permission first |
 | tool `board_create_ticket` | add a ticket to the backlog; opencode asks for permission first |
 
 The tools are the same as in pi (see [Control from pi](control-from-pi.md) for boards, names and sockets). When opencode runs in a repo set up for agent-fab whose daemon is not running, the tools start it first.
 
-**Permissions.** Starting a run and writing a ticket go through opencode's permission prompt, as the action `agent-fab` with what happens as resource (`Start ticket: calc: calc/03 Power operation`). opencode allows actions without a rule, so the plugin turns that into a question. To leave it to your own permission rules instead, load the plugin with the option `confirm: false`:
+**Permissions.** Answering a question, starting a run and writing a ticket go through opencode's permission prompt, as the action `agent-fab` with what happens as resource (`Start ticket: calc: calc/03 Power operation`). opencode allows actions without a rule, so the plugin turns that into a question. To leave it to your own permission rules instead, load the plugin with the option `confirm: false`:
 
 ```jsonc
 {

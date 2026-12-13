@@ -7,7 +7,7 @@
 // this machine is reachable. When opencode runs in a repo set up for agent-fab (it has .board/) whose
 // daemon is not running, the tools start it first (AGENT_FAB_AUTOSTART=0 turns that off).
 //
-// Starting and creating ask through opencode's permissions (action "agent-fab"). opencode allows any
+// Answering, starting and creating ask through opencode's permissions (action "agent-fab"). opencode allows any
 // action by default, so the plugin turns that allow into ask; with the plugin option
 // { "confirm": false } it keeps opencode's decision (then a permission rule for "agent-fab" decides).
 //

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { type TuiUi, boardCommand, statusText } from "../opencode-plugin/tui-logic.ts";
 import { RunManager } from "../src/board/manager.ts";
+import { BOARD_TOOLS } from "../src/control/board-tools.ts";
 import { type BoardSummary, type BoardWatch, questionNotice, watchBoards } from "../src/control/board-watch.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
@@ -115,6 +116,26 @@ describe("board watch", () => {
     assert.deepEqual(watch.waiting().map((w) => `${w.board} #${w.run.id} ${w.run.question.title}`), [`app #${runId} Accept plan?`]);
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(notices.length, 1, "announced once, not on every update");
+  });
+});
+
+describe("board_answer (an agent's tool call)", () => {
+  const answer = BOARD_TOOLS.find((t) => t.name === "board_answer")!;
+
+  it("refuses without a way to ask the person; the gate stays open", async () => {
+    await assert.rejects(answer.run({ run: runId, choice: "A" } as never, undefined, undefined), /needs the user's confirmation/);
+    assert.equal(manager.get(runId)?.state.status, "waiting");
+  });
+
+  it("asks the person first and leaves the gate open when they decline", async () => {
+    const asked: string[] = [];
+    const out = await answer.run({ run: runId, choice: "A" } as never, undefined, async (title, message) => {
+      asked.push(`${title} ${message}`);
+      return false;
+    });
+    assert.deepEqual(asked, [`Answer question? app: #${runId} Add rate limiting\nAccept plan?: A`]);
+    assert.equal(out, `The user declined to answer "Accept plan?" of #${runId}.`);
+    assert.equal(manager.get(runId)?.state.status, "waiting");
   });
 });
 
