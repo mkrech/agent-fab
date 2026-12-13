@@ -7,7 +7,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome; for an
 You need Node ≥ 22.18 (it runs the TypeScript sources directly) and git ≥ 2.38.
 
 ```bash
-git clone https://github.com/mkrech/pi-fab.git
+git clone https://github.com/mkrech/agent-fab.git
 cd agent-fab
 npm install
 node bin/agent-fab.ts --demo        # the board with simulated runs: no pi, no tokens
@@ -42,4 +42,4 @@ Maintainers only: `npm version patch|minor` (commit and tag), push both, `npm pu
 
 ## Security
 
-agent-fab runs agents and shell commands with your permissions. If you find a way to make it do that unexpectedly, please do not open a public issue: use [GitHub's private vulnerability reporting](https://github.com/mkrech/pi-fab/security/advisories/new) instead.
+agent-fab runs agents and shell commands with your permissions. If you find a way to make it do that unexpectedly, please do not open a public issue: use [GitHub's private vulnerability reporting](https://github.com/mkrech/agent-fab/security/advisories/new) instead.

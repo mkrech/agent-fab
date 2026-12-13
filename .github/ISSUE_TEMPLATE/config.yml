@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security issue
-    url: https://github.com/mkrech/pi-fab/security/advisories/new
+    url: https://github.com/mkrech/agent-fab/security/advisories/new
     about: Report it privately, not as a public issue
