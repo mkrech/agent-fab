@@ -58,14 +58,18 @@ interface CopyOptions {
   classes?: string[];
   /** House node of an attached delivery or update */
   scope?: string;
-  /** Leave out the child's start (an import starts at the child's first step) */
-  skipStart?: boolean;
+  /** Leave out the child's start and send references to it here (an import starts at the child's first step) */
+  start?: string;
+  /** Line for the copied nodes and edges in diagnostics (an import: the placeholder's line in the parent file) */
+  line?: number;
 }
 
 /** Copy the nodes and edges of `child` into `parent` (without its exit) */
 function copyChild(parent: Workflow, child: Workflow, opts: CopyOptions): void {
   const { id } = opts;
   const childExit = [...child.nodes.values()].find((n) => n.type === "exit")!;
+  const childStart = [...child.nodes.values()].find((n) => n.type === "start")!;
+  const skip = (node: WorkflowNode) => node === childExit || (opts.start !== undefined && node === childStart);
   // Child stylesheet applied at load time (node attributes win); one with placeholders is ignored
   const sheetText = str(child.attrs, "model_stylesheet");
   let sheet: ReturnType<typeof parseStylesheet> = [];
@@ -81,10 +85,14 @@ function copyChild(parent: Workflow, child: Workflow, opts: CopyOptions): void {
   const defaults = opts.defaults ?? {};
 
   for (const node of child.nodes.values()) {
-    if (node === childExit || (opts.skipStart && node.type === "start")) continue;
+    if (skip(node)) continue;
     const attrs: Attrs = { ...node.attrs };
     const llm = node.type === "agent" || node.type === "prompt";
-    if (llm) for (const [key, value] of Object.entries(defaults)) if (attrs[key] === undefined) attrs[key] = value;
+    for (const [key, value] of Object.entries(defaults)) {
+      // a thread is shared by agent nodes only; prompt nodes always run in a session of their own
+      const applies = key === "thread_id" ? node.type === "agent" : llm;
+      if (applies && attrs[key] === undefined) attrs[key] = value;
+    }
     for (const [graphKey, nodeKey] of NODE_DEFAULTS) {
       const v = child.attrs[graphKey];
       if (v !== undefined && attrs[nodeKey] === undefined) attrs[nodeKey] = v;
@@ -107,6 +115,10 @@ function copyChild(parent: Workflow, child: Workflow, opts: CopyOptions): void {
     for (const key of NODE_REF_ATTRS) {
       const ref = str(attrs, key);
       if (ref === undefined) continue;
+      if (opts.start !== undefined && ref === childStart.id) {
+        attrs[key] = text(opts.start);
+        continue;
+      }
       if (ref === childExit.id) {
         // a gate default to the exit ends the child; a retry target at the exit means no retry
         if (key === "human.default_choice") attrs[key] = text(opts.end);
@@ -121,14 +133,17 @@ function copyChild(parent: Workflow, child: Workflow, opts: CopyOptions): void {
       attrs,
       classes: [...new Set([...node.classes, ...(opts.classes ?? [])])],
       localId: node.localId ?? node.id,
+      ...(opts.line !== undefined ? { line: opts.line } : {}),
     };
     if (opts.scope) copy.scope = [opts.scope];
     parent.nodes.set(copy.id, copy);
   }
 
   for (const edge of child.edges) {
-    if (!child.nodes.has(edge.from) || (opts.skipStart && child.nodes.get(edge.from)!.type === "start")) continue;
+    const from = child.nodes.get(edge.from);
+    if (!from || skip(from)) continue;
     const copy: WorkflowEdge = { ...edge, from: id(edge.from), to: edge.to === childExit.id ? opts.end : id(edge.to) };
+    if (opts.line !== undefined) copy.line = opts.line;
     if (edge.threadId !== undefined) copy.threadId = id(edge.threadId);
     parent.edges.push(copy);
   }
@@ -176,9 +191,16 @@ export function importWorkflow(parent: Workflow, placeholder: WorkflowNode, chil
   if (clash) return `node "${clash}" exists already`;
   const defaults: Attrs = {};
   for (const key of IMPORT_DEFAULTS) if (placeholder.attrs[key] !== undefined) defaults[key] = placeholder.attrs[key]!;
-  copyChild(parent, child, { id, end: placeholder.id, defaults, classes: [...placeholder.classes, placeholder.id], skipStart: true });
   const entry = id(first[0]!.to);
-  for (const edge of parent.edges) if (edge.to === placeholder.id && !edge.from.startsWith(`${placeholder.id}.`)) edge.to = entry;
+  // the parent's edges and references into the placeholder lead to the first step
+  for (const edge of parent.edges) if (edge.to === placeholder.id) edge.to = entry;
+  for (const node of parent.nodes.values()) {
+    for (const key of NODE_REF_ATTRS) if (str(node.attrs, key) === placeholder.id) node.attrs[key] = text(entry);
+  }
+  for (const key of ["retry_target", "fallback_retry_target"]) if (str(parent.attrs, key) === placeholder.id) parent.attrs[key] = text(entry);
+  copyChild(parent, child, {
+    id, end: placeholder.id, defaults, classes: [...placeholder.classes, placeholder.id], start: entry, line: placeholder.line,
+  });
   return undefined;
 }
 

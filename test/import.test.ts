@@ -112,6 +112,27 @@ describe("import: loading", () => {
     assert.match(load(files({ "parent.dot": PARENT('import="b.dot"'), "b.dot": broken })).errors.join("\n"), /"checks": b\.dot line \d+: Node "a" has no outgoing edge/);
   });
 
+  it("references to the placeholder or the imported start lead to the first step; diagnostics carry the placeholder's line", () => {
+    const child = `digraph C { start [shape=Mdiamond] exit [shape=Msquare]
+      a [prompt="a"] p [shape=tab, prompt="p"]
+      g [shape=parallelogram, script="g", goal_gate=true, retry_target="start", selection="random"]
+      start -> a -> p -> g
+      g -> exit [condition="outcome=succeeded"]
+      g -> a }`;
+    const parent = PARENT('import="c.dot", thread_id="t", fidelity="full"').replace('work   [prompt="work"]', 'work   [prompt="work", retry_target="checks"]');
+    const result = loadWorkflowFile(join(files({ "parent.dot": parent, "c.dot": child }), "parent.dot"));
+    assert.deepEqual(result.diagnostics.filter((d) => d.level === "error"), []);
+    const wf = result.workflow!;
+    assert.equal(str(wf.nodes.get("checks.g")!.attrs, "retry_target"), "checks.a", "the imported start means its first step");
+    assert.equal(str(wf.nodes.get("work")!.attrs, "retry_target"), "checks.a", "the placeholder means the first step, too");
+    assert.equal(str(wf.nodes.get("checks.a")!.attrs, "thread_id"), "t", "the placeholder's thread for agent nodes");
+    assert.equal(str(wf.nodes.get("checks.p")!.attrs, "thread_id"), undefined, "prompt nodes run in their own session");
+    const placeholderLine = wf.nodes.get("checks")!.line;
+    assert.equal(wf.nodes.get("checks.g")!.line, placeholderLine);
+    const warning = result.diagnostics.find((d) => /selection="random"/.test(d.message));
+    assert.equal(warning?.line, placeholderLine, "a warning about an imported node points to the import in this file");
+  });
+
   it("imports inside imports get both prefixes", () => {
     const outer = `digraph O { start [shape=Mdiamond] exit [shape=Msquare] inner [import="checks.dot"] start -> inner -> exit }`;
     const { workflow, errors } = load(files({ "parent.dot": PARENT('import="outer.dot"'), "outer.dot": outer, "checks.dot": CHECKS }));
