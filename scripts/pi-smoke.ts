@@ -18,7 +18,6 @@ const session = await PiSession.open(
     kind,
     cwd: dir,
     sessionName: "pi-fab smoke",
-    ...(resourceArgs.length > 0 ? { resourceArgs } : {}),
     onLog: (e) => {
       if (e.kind !== "text" && e.kind !== "thinking") console.log(`[${e.kind}] ${e.text}`);
     },
@@ -29,6 +28,8 @@ const session = await PiSession.open(
     },
   },
   join(dir, "sessions"),
+  undefined,
+  resourceArgs,
 );
 console.log(`pi started after ${Date.now() - started} ms`);
 const prompt =

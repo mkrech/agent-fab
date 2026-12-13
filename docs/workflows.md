@@ -190,6 +190,7 @@ pi-fab runs opencode through the Agent Client Protocol: `opencode acp`, one proc
 - Models as opencode names them, `provider/model` (`opencode models` lists them): `model="anthropic/claude-sonnet-5-5"`, or `provider` and `model` separately. A model without a provider works when exactly one provider offers it. `reasoning_effort` picks one of the model's variants; one the model does not have is ignored (the log says so).
 - opencode's permission requests show up on the board as a question ("opencode asks"), like a human gate.
 - Cost and tokens come from opencode and show on the card as with pi.
+- If opencode does not answer (e.g. the model check runs out of time), `PI_FAB_ACP_TRACE=<file>` writes every ACP message and opencode's own log to that file; `node scripts/acp-smoke.ts <repo>` in a pi-fab checkout tries one prompt step by step.
 - A thread (`fidelity=full`) continues after a restart with opencode's saved session.
 - Differences to pi: prompt nodes keep their tools (ACP has no switch for that), and steering (a note to the running agent, the time budget running out, a requested stop) cancels the current turn and sends the note as the next prompt. `pi.*` attributes do not apply.
 

@@ -18,6 +18,7 @@ npm run typecheck           # tsc
 npm run build               # tsc into dist/, for the published package (npm pack and npm publish run it)
 node scripts/snapshot.ts    # render the TUI headless with demo data as text
 node scripts/pi-smoke.ts    # verify the real pi RPC connection (few tokens), further pi arguments possible
+node scripts/acp-smoke.ts [dir] [provider/model]   # verify opencode over ACP step by step (few tokens); trace in dir/acp-trace.log
 node scripts/e2e.ts         # quick workflow with real pi in a throwaway repo
 ```
 

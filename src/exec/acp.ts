@@ -8,6 +8,7 @@
 // it after the turn.
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { type AgentBackend, type LlmResult, type LlmSession, type LlmSessionOptions, ModelError, type RunStats } from "../engine/types.ts";
 import type { ModelRef } from "../workflow/models.ts";
@@ -15,6 +16,17 @@ import { VERSION } from "../version.ts";
 import { stopProcessGroup } from "./process-group.ts";
 
 const PROTOCOL_VERSION = 1;
+
+/** PI_FAB_ACP_TRACE=<file>: every ACP message and the agent's stderr, with time, for debugging */
+function trace(what: string, text: string): void {
+  const file = process.env.PI_FAB_ACP_TRACE;
+  if (!file) return;
+  try {
+    appendFileSync(file, `${new Date().toISOString()} ${what} ${text.trimEnd()}\n`);
+  } catch {
+    // tracing must never break a run
+  }
+}
 
 type Json = Record<string, unknown>;
 
@@ -69,8 +81,10 @@ class AcpConnection {
       detached: true,
     });
     this.child = child;
+    trace("spawn", `${this.agent.command} ${this.agent.args.join(" ")} (cwd ${this.cwd}, pid ${child.pid})`);
     child.stderr.on("data", (d: Buffer) => {
       this.stderr = (this.stderr + d.toString()).slice(-8000);
+      trace("stderr", d.toString());
     });
     child.stdin.on("error", () => {});
     const decoder = new StringDecoder("utf8");
@@ -92,6 +106,7 @@ class AcpConnection {
       });
       child.once("exit", (code, signal) => {
         const why = this.stderr.trim().slice(-500);
+        trace("exit", `code ${code} signal ${signal}`);
         this.fail(new Error(`${this.agent.id} exited (code ${code ?? "–"}${signal ? `, ${signal}` : ""})${why ? `: ${why}` : ""}`));
       });
     });
@@ -115,7 +130,9 @@ class AcpConnection {
   }
 
   private write(message: Json): void {
-    this.child?.stdin.write(`${JSON.stringify(message)}\n`);
+    const line = JSON.stringify(message);
+    trace("→", line);
+    this.child?.stdin.write(`${line}\n`);
   }
 
   private fail(err: Error): void {
@@ -127,6 +144,7 @@ class AcpConnection {
   }
 
   private handleLine(line: string): void {
+    trace("←", line);
     let msg: Json;
     try {
       msg = JSON.parse(line) as Json;
