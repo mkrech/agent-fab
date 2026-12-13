@@ -2,6 +2,11 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update`.
 
+## [0.7.1] - 2026-12-13
+
+- Docs: the GitHub repository is now `mkrech/agent-fab` (the old links redirect)
+- Fixed: `agent-fab --help` lines up again after the rename
+
 ## [0.7.0] - 2026-12-13
 
 - Changed: **pi-fab is now agent-fab**, since it runs with pi and opencode. The npm package and the command are `agent-fab`; `pi-fab` stays as a second command name. Environment variables are `AGENT_FAB_*`; the `PI_FAB_*` names still work (agent-fab reads both and sets both for workflow scripts). The control sockets moved to `~/.agent-fab/boards`; stop a running pi-fab daemon (`pi-fab stop`) before updating. In pi: `pi install npm:agent-fab` (and `pi remove npm:pi-fab`)

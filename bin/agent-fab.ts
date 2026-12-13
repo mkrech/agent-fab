@@ -27,29 +27,31 @@ import { fabEnv } from "../src/env.ts";
 const HELP = `agent-fab – a Kanban board that runs your workflows with a coding agent (pi, opencode)
 
 Usage:
-  agent-fab [repo]            open the board for a git repo (default: current directory). The runs
+  agent-fab [repo]         open the board for a git repo (default: current directory). The runs
                            live in the repo's daemon, which starts on demand: q only closes the
                            board and the runs keep going; Q on the board stops the daemon
-  agent-fab --demo            board with a backlog and simulated runs (no pi, no tokens)
-  agent-fab serve [repo]      run the repo's daemon in the foreground (log on stderr)
-  agent-fab stop [repo]       stop the repo's daemon: active runs are saved as interrupted
-  agent-fab status [repo]     is a daemon running for the repo, and which runs does it have
-  agent-fab check <file…>     validate workflow files
-  agent-fab init [dir]        set up a repo step by step: create it if needed (git init, first
+  agent-fab --demo         board with a backlog and simulated runs (no pi, no tokens)
+  agent-fab serve [repo]   run the repo's daemon in the foreground (log on stderr)
+  agent-fab stop [repo]    stop the repo's daemon: active runs are saved as interrupted
+  agent-fab status [repo]  is a daemon running for the repo, and which runs does it have
+  agent-fab check <file…>  validate workflow files
+  agent-fab init [dir]     set up a repo step by step: create it if needed (git init, first
                            commit), copy the example workflows to .board/workflows/, create
                            .board/check.sh, show it and commit .board/
     -y, --yes              take every default without asking
     --node, --python, --plain
                            project skeleton when init creates a new repo (default: asks, plain)
 
-Daemon: it serves the runs on a socket in ~/.agent-fab/boards (AGENT_FAB_SOCKET_DIR), to the board and
-to the pi extension of this package, logs to .board/daemon.log, and stops after
-AGENT_FAB_IDLE_MINUTES (default ${DEFAULT_IDLE_MS / 60_000}, 0 = never) without an active run and without an open board.
+Daemon: it serves the runs on a socket in ~/.agent-fab/boards (AGENT_FAB_SOCKET_DIR), to the
+board and to the pi extension and opencode plugin of this package, logs to .board/daemon.log, and
+stops after AGENT_FAB_IDLE_MINUTES (default ${DEFAULT_IDLE_MS / 60_000}, 0 = never) without an active
+run and without an open board.
 
 Options:
   --pi <command>             pi command (default: pi, or AGENT_FAB_PI)
   --agent <pi|opencode>      agent of nodes without an agent attribute (default: pi, or
-                             AGENT_FAB_AGENT); opencode runs as opencode acp (command: AGENT_FAB_OPENCODE)
+                             AGENT_FAB_AGENT); opencode runs as opencode acp (command:
+                             AGENT_FAB_OPENCODE)
   --worktrees <dir>          directory for the worktrees of new runs, absolute or relative to the
                              repo (default: next to the repo, or AGENT_FAB_WORKTREES)
   --no-daemon                runs live in the board's process and end when it quits (as before
