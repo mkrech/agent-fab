@@ -4,6 +4,8 @@ What changed in each release of pi-fab. pi shows the entries newer than your ins
 
 ## [Unreleased]
 
+- Added: an opencode plugin (`opencode-plugin/`, load it through `plugins` in opencode.json) with the board tools of the pi extension: `board_status`, `board_answer`, `board_start_ticket` and `board_create_ticket`. Starting a run and writing a ticket ask through opencode's permission prompt (action `pi-fab`); the plugin option `confirm: false` leaves that to opencode's permission rules
+- Internal: the board logic of the pi extension moved to `src/control/board-tools.ts`, shared with the opencode plugin
 - Added: opencode as agent backend, through the Agent Client Protocol (`opencode acp`): `agent=opencode` on a graph or node, or `pi-fab --agent opencode` (`PI_FAB_AGENT`) for nodes without one, so pi-fab runs without pi too. Models as `provider/model`, reasoning effort as the model's variants, permission requests as questions on the board, cost and tokens on the card, threads resume after a restart. Prompt nodes keep their tools there, and steering cancels the turn and sends the note as the next prompt (see `docs/workflows.md`, opencode)
 - Changed: a run file keeps the token to resume a thread session as `threads.<id>.resume` (agent-neutral; for pi still its session file). Run files with `sessionFile` from 0.6.1 and earlier resume as before
 - Added: the `agent` attribute (graph or node) picks the agent backend of agent and prompt nodes; so far only `pi`, the default. An unknown agent is an error when the workflow loads, a thread whose nodes use different agents too. The model check asks each model's own backend, and a dialog of the agent is shown as "<agent> asks" (see `docs/workflows.md`, Agent per run or node)

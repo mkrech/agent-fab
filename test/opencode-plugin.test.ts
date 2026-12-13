@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import plugin, { type OpencodeContext, type OpencodeTool } from "../opencode-plugin/server.ts";
+import { existsSync, readdirSync } from "node:fs";
+import plugin, { type OpencodeContext, type OpencodeTool, type PermissionEvaluation, type PermissionRequest } from "../opencode-plugin/server.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
@@ -48,14 +49,32 @@ async function board(runId: string, title: string): Promise<void> {
   servers.push(await startControlServer(manager, { path: socketPath(repo, sockets) }));
 }
 
-/** Loads the plugin like opencode does and returns the tools it registered */
-async function load(env: Record<string, string> = {}): Promise<Record<string, OpencodeTool>> {
-  const tools: Record<string, OpencodeTool> = {};
+interface Loaded {
+  tools: Record<string, OpencodeTool>;
+  /** Permission requests the tools made */
+  asked: PermissionRequest[];
+  /** The evaluate hook the plugin registered, if any */
+  evaluate?: (e: PermissionEvaluation) => void;
+}
+
+/** Loads the plugin like opencode does; allow: what the user answers to permission prompts */
+async function load(env: Record<string, string> = {}, options?: Record<string, unknown>, allow = true): Promise<Loaded> {
+  const loaded: Loaded = { tools: {}, asked: [] };
   const ctx: OpencodeContext = {
-    location: { directory: root },
+    location: { directory: join(root, "app") },
+    ...(options ? { options } : {}),
     tool: {
       async transform(fn) {
-        fn({ add: (tool) => (tools[tool.name] = tool) });
+        fn({ add: (tool) => (loaded.tools[tool.name] = tool) });
+      },
+    },
+    permission: {
+      async assert(request) {
+        loaded.asked.push(request);
+        if (!allow) throw new Error("The user rejected permission to use this specific tool call.");
+      },
+      async hook(_name, callback) {
+        loaded.evaluate = callback;
       },
     },
   };
@@ -67,8 +86,10 @@ async function load(env: Record<string, string> = {}): Promise<Record<string, Op
     if (saved === undefined) delete process.env.PI_FAB;
     else process.env.PI_FAB = saved;
   }
-  return tools;
+  return loaded;
 }
+
+const call = { sessionID: "ses_1", agent: "build", messageID: "msg_1", id: "call_1" };
 
 before(async () => {
   process.env.PI_FAB_SOCKET_DIR = sockets;
@@ -86,26 +107,76 @@ after(async () => {
 });
 
 describe("opencode plugin", () => {
-  it("is called pi-fab and registers board_status with a JSON schema", async () => {
+  it("is called pi-fab and registers the four board tools with JSON schemas", async () => {
     assert.equal(plugin.id, "pi-fab");
-    const tools = await load();
-    assert.deepEqual(Object.keys(tools), ["board_status"]);
-    assert.equal((tools.board_status!.input as { type: string }).type, "object");
+    const { tools } = await load();
+    assert.deepEqual(Object.keys(tools), ["board_status", "board_answer", "board_start_ticket", "board_create_ticket"]);
+    for (const tool of Object.values(tools)) assert.equal((tool.input as { type: string }).type, "object", tool.name);
   });
 
   it("board_status shows the running boards and their runs", async () => {
-    const { content } = await (await load()).board_status!.execute({}, {});
+    const { content } = await (await load()).tools.board_status!.execute({}, call);
     assert.match(content, /pi-fab app · .* 1 run\(s\)/);
     assert.match(content, /#abc123 \[Merge\] Work run/);
   });
 
   it("board_status narrows to one run, and names the boards when none matches", async () => {
-    const tools = await load();
-    assert.match((await tools.board_status!.execute({ run: "#abc123" }, {})).content, /Work run/);
-    assert.match((await tools.board_status!.execute({ board: "nope" }, {})).content, /No running pi-fab matches "nope"\. Running: app/);
+    const { tools } = await load();
+    assert.match((await tools.board_status!.execute({ run: "#abc123" }, call)).content, /Work run/);
+    assert.match((await tools.board_status!.execute({ board: "nope" }, call)).content, /No running pi-fab matches "nope"\. Running: app/);
+  });
+
+  it("board_answer answers on the board (here refused by it: the run has no question)", async () => {
+    const { tools } = await load();
+    await assert.rejects(tools.board_answer!.execute({ run: "abc123", choice: "A" }, call), /Run abc123 has no open question/);
+  });
+
+  it("asks opencode for permission before writing a ticket, as action pi-fab (then the test board refuses: no git, no backlog)", async () => {
+    const { tools, asked } = await load();
+    await assert.rejects(tools.board_create_ticket!.execute({ title: "Power operation", criteria: ["2^10 is 1024"] }, call), /This board has no backlog/);
+    assert.equal(asked.length, 1);
+    assert.deepEqual({ ...asked[0], metadata: undefined }, {
+      sessionID: "ses_1",
+      agent: "build",
+      action: "pi-fab",
+      resources: ['create ticket "Power operation"'],
+      metadata: undefined,
+      source: { type: "tool", messageID: "msg_1", id: "call_1" },
+    });
+    assert.match(String(asked[0]!.metadata!.message), /Title: Power operation[\s\S]*- \[ \] 2\^10 is 1024/);
+  });
+
+  it("writes nothing when the user rejects the permission", async () => {
+    const issues = () => (existsSync(join(root, "app", ".scratch")) ? readdirSync(join(root, "app", ".scratch"), { recursive: true }).length : 0);
+    const before = issues();
+    const { tools } = await load({}, undefined, false);
+    await assert.rejects(tools.board_create_ticket!.execute({ title: "Rejected" }, call), /rejected permission/);
+    assert.equal(issues(), before);
+  });
+
+  it("asks nothing for a ticket that cannot start", async () => {
+    const { tools, asked } = await load();
+    await assert.rejects(tools.board_start_ticket!.execute({ ticket: "nope/99" }, call), /No ticket nope\/99/);
+    assert.deepEqual(asked, []);
+  });
+
+  it("turns opencode's default allow for pi-fab into ask, unless the option confirm is false", async () => {
+    const { evaluate } = await load();
+    const allowed: PermissionEvaluation = { action: "pi-fab", effect: "allow" };
+    evaluate!(allowed);
+    assert.equal(allowed.effect, "ask");
+    const other: PermissionEvaluation = { action: "read", effect: "allow" };
+    evaluate!(other);
+    assert.equal(other.effect, "allow", "other actions untouched");
+    const denied: PermissionEvaluation = { action: "pi-fab", effect: "deny" };
+    evaluate!(denied);
+    assert.equal(denied.effect, "deny");
+    assert.equal((await load({}, { confirm: false })).evaluate, undefined);
   });
 
   it("registers nothing in opencode sessions that pi-fab started itself", async () => {
-    assert.deepEqual(await load({ PI_FAB: "1" }), {});
+    const { tools, evaluate } = await load({ PI_FAB: "1" });
+    assert.deepEqual(tools, {});
+    assert.equal(evaluate, undefined);
   });
 });

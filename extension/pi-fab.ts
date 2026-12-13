@@ -13,20 +13,17 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
-import {
-  type Here,
-  boardsWithLabels,
-  findTicketBoard,
-  overview,
-  startedNote,
-  ticketText,
-  withClient,
-} from "../src/control/board-tools.ts";
-import { BoardClient, type FoundBoard, findBoards } from "../src/control/client.ts";
+import { type Confirm, type Here, answerRun, createTicket, overview, startTicket, ticketText } from "../src/control/board-tools.ts";
+import { BoardClient } from "../src/control/client.ts";
 import { type BoardInfo, type RunSummary, boardLabels, socketDir } from "../src/control/protocol.ts";
 
 const SCAN_INTERVAL_MS = 3000;
 const STATUS_KEY = "pi-fab";
+/** The user's confirmation in pi; undefined without a UI (the shared tools then refuse) */
+function confirmOf(ctx: ExtensionContext | undefined): Confirm | undefined {
+  return ctx?.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined;
+}
+
 /** Where a tool or command runs; the tests call tools without a context */
 function hereOf(ctx: ExtensionContext | undefined): Here | undefined {
   if (!ctx?.cwd) return undefined;
@@ -190,38 +187,7 @@ export default function (pi: ExtensionAPI) {
       ),
     }),
     async execute(_id, params) {
-      const run = params.run.replace(/^#/, "");
-      const { boards, error } = await boardsWithLabels(params.board);
-      if (error) throw new Error(error);
-      // which boards have the run? ids are random per board, so the same id on two boards is rare but possible
-      const hits = (
-        await Promise.all(
-          boards.map(async (b) => {
-            try {
-              const r = (await withClient(b, (c) => c.list())).find((x) => x.id === run);
-              return r ? { board: b, run: r } : undefined;
-            } catch {
-              return undefined;
-            }
-          }),
-        )
-      ).filter((h) => h !== undefined);
-      if (hits.length === 0) throw new Error(`No run #${run} on ${params.board ? `board "${params.board}"` : "the running boards"}`);
-      if (hits.length > 1) {
-        const where = hits.map((h) => `${h.board.label} (${h.run.title})`).join(", ");
-        throw new Error(`Run #${run} exists on several boards: ${where}. Ask the user which one and pass it as board.`);
-      }
-      const { board, run: r } = hits[0]!;
-      await withClient(board, (c) =>
-        c.answer({
-          run,
-          ...(params.choice ? { choice: params.choice } : {}),
-          ...(params.text ? { text: params.text } : {}),
-          ...(r.question ? { question: r.question.id } : {}),
-        }),
-      );
-      const text = `Answered "${r.question?.title ?? "question"}" of #${run} (${r.title}) on ${board.label}: ${[params.choice, params.text].filter(Boolean).join(" — ")}`;
-      return { content: [{ type: "text", text }], details: undefined };
+      return { content: [{ type: "text", text: await answerRun(params) }], details: undefined };
     },
   });
 
@@ -244,28 +210,9 @@ export default function (pi: ExtensionAPI) {
       ),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const { board, ticket, started } = await findTicketBoard(params.ticket, params.board, hereOf(ctx));
-      if (ticket.startBlocker) throw new Error(ticket.startBlocker);
-      // starting a run costs tokens and changes a worktree: the person decides, not the model
-      if (!ctx.hasUI) throw new Error("Starting a ticket needs the user's confirmation, and this pi session has no UI");
-      const ok = await ctx.ui.confirm("Start ticket?", `${board.label}: ${ticket.id} ${ticket.title}\nWorkflow implement-ticket in a new worktree. You merge the result on the board.`);
-      if (!ok) return { content: [{ type: "text", text: `The user declined to start ${ticket.id}.` }], details: undefined };
-      const { run } = await withClient(board, (c) => c.startTicket(ticket.id));
-      return { content: [{ type: "text", text: `Started run #${run.id} for ticket ${ticket.id} (${ticket.title}) on ${board.label}${startedNote(started)}.` }], details: undefined };
+      return { content: [{ type: "text", text: await startTicket(params, hereOf(ctx), confirmOf(ctx)) }], details: undefined };
     },
   });
-
-  /** The board a new ticket goes to: the one named, the only one running, or the one pi runs in */
-  async function boardForNewTicket(boardQuery: string | undefined, ctx: ExtensionContext): Promise<FoundBoard & { label: string; started?: string }> {
-    const { boards, error, started } = await boardsWithLabels(boardQuery, hereOf(ctx));
-    if (error) throw new Error(error);
-    const cwd = ctx.cwd;
-    const pick = (b: FoundBoard & { label: string }) => (started ? { ...b, started } : b);
-    if (boards.length === 1) return pick(boards[0]!);
-    const here = boards.filter((b) => cwd === b.info.repo || cwd.startsWith(`${b.info.repo}/`));
-    if (here.length === 1) return pick(here[0]!);
-    throw new Error(`Several pi-fab boards are running: ${boards.map((b) => b.label).join(", ")}. Ask the user which one and pass it as board.`);
-  }
 
   pi.registerTool({
     name: "board_create_ticket",
@@ -296,34 +243,7 @@ export default function (pi: ExtensionAPI) {
       ),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const board = await boardForNewTicket(params.board, ctx);
-      // a ticket is a commit in the person's repo: they decide, not the model
-      if (!ctx.hasUI) throw new Error("Creating a ticket needs the user's confirmation, and this pi session has no UI");
-      const lines = [
-        `${board.label}${params.feature ? ` · feature ${params.feature}` : ""}`,
-        `Title: ${params.title}`,
-        ...(params.what ? [`What to build: ${params.what}`] : []),
-        `Blocked by: ${params.blockedBy?.length ? params.blockedBy.join(", ") : "None"}`,
-        ...(params.criteria ?? []).map((c) => `- [ ] ${c}`),
-        "",
-        "pi-fab writes the ticket and commits only that file.",
-      ];
-      const ok = await ctx.ui.confirm("Create ticket?", lines.join("\n"));
-      if (!ok) return { content: [{ type: "text", text: `The user declined to create the ticket "${params.title}".` }], details: undefined };
-      const result = await withClient(board, (c) =>
-        c.createTicket({
-          title: params.title,
-          ...(params.what ? { what: params.what } : {}),
-          ...(params.criteria ? { criteria: params.criteria } : {}),
-          ...(params.blockedBy ? { blockedBy: params.blockedBy } : {}),
-          ...(params.feature ? { feature: params.feature } : {}),
-        }),
-      );
-      const t = result.ticket;
-      const state = t.startBlocker ? `cannot start yet: ${t.startBlocker}` : "ready to start";
-      const commit = result.committed ? "committed" : `not committed: ${result.notCommittedReason}`;
-      const text = `Created ticket ${t.id} (${t.title}) on ${board.label}${startedNote(board.started)}: ${t.path}, ${commit}; ${state}.`;
-      return { content: [{ type: "text", text }], details: undefined };
+      return { content: [{ type: "text", text: await createTicket(params, hereOf(ctx), confirmOf(ctx)) }], details: undefined };
     },
   });
 

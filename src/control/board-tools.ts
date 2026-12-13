@@ -215,3 +215,108 @@ export async function ticketText(query: string, boardQuery?: string, here?: Here
   if (ticket.startBlocker) head.push(`  cannot start: ${ticket.startBlocker}`);
   return `${head.join("\n")}\n\n${ticket.text ?? ""}`;
 }
+
+/** Answer a run's open question; the run is looked up on all running boards (or the one named) */
+export async function answerRun(params: { run: string; choice?: string; text?: string; board?: string }): Promise<string> {
+  const run = params.run.replace(/^#/, "");
+  const { boards, error } = await boardsWithLabels(params.board);
+  if (error) throw new Error(error);
+  // which boards have the run? ids are random per board, so the same id on two boards is rare but possible
+  const hits = (
+    await Promise.all(
+      boards.map(async (b) => {
+        try {
+          const r = (await withClient(b, (c) => c.list())).find((x) => x.id === run);
+          return r ? { board: b, run: r } : undefined;
+        } catch {
+          return undefined;
+        }
+      }),
+    )
+  ).filter((h) => h !== undefined);
+  if (hits.length === 0) throw new Error(`No run #${run} on ${params.board ? `board "${params.board}"` : "the running boards"}`);
+  if (hits.length > 1) {
+    const where = hits.map((h) => `${h.board.label} (${h.run.title})`).join(", ");
+    throw new Error(`Run #${run} exists on several boards: ${where}. Ask the user which one and pass it as board.`);
+  }
+  const { board, run: r } = hits[0]!;
+  await withClient(board, (c) =>
+    c.answer({
+      run,
+      ...(params.choice ? { choice: params.choice } : {}),
+      ...(params.text ? { text: params.text } : {}),
+      ...(r.question ? { question: r.question.id } : {}),
+    }),
+  );
+  return `Answered "${r.question?.title ?? "question"}" of #${run} (${r.title}) on ${board.label}: ${[params.choice, params.text].filter(Boolean).join(" — ")}`;
+}
+
+/**
+ * Asks the person (a coding agent's confirm dialog or permission prompt); true when they agree.
+ * Starting a run and writing a ticket change their repo and cost tokens: they decide, not the model.
+ */
+export type Confirm = (title: string, message: string) => Promise<boolean>;
+
+const NO_CONFIRM = "needs the user's confirmation, and this session cannot ask";
+
+/** Start the implement-ticket run of a backlog ticket, after the person confirms */
+export async function startTicket(params: { ticket: string; board?: string }, here: Here | undefined, confirm: Confirm | undefined): Promise<string> {
+  const { board, ticket, started } = await findTicketBoard(params.ticket, params.board, here);
+  if (ticket.startBlocker) throw new Error(ticket.startBlocker);
+  if (!confirm) throw new Error(`Starting a ticket ${NO_CONFIRM}`);
+  const ok = await confirm("Start ticket?", `${board.label}: ${ticket.id} ${ticket.title}\nWorkflow implement-ticket in a new worktree. You merge the result on the board.`);
+  if (!ok) return `The user declined to start ${ticket.id}.`;
+  const { run } = await withClient(board, (c) => c.startTicket(ticket.id));
+  return `Started run #${run.id} for ticket ${ticket.id} (${ticket.title}) on ${board.label}${startedNote(started)}.`;
+}
+
+/** The board a new ticket goes to: the one named, the only one running, or the one the agent runs in */
+async function boardForNewTicket(boardQuery: string | undefined, here: Here | undefined): Promise<FoundBoard & { label: string; started?: string }> {
+  const { boards, error, started } = await boardsWithLabels(boardQuery, here);
+  if (error) throw new Error(error);
+  const pick = (b: FoundBoard & { label: string }) => (started ? { ...b, started } : b);
+  if (boards.length === 1) return pick(boards[0]!);
+  const cwd = here?.cwd;
+  const inside = cwd ? boards.filter((b) => cwd === b.info.repo || cwd.startsWith(`${b.info.repo}/`)) : [];
+  if (inside.length === 1) return pick(inside[0]!);
+  throw new Error(`Several pi-fab boards are running: ${boards.map((b) => b.label).join(", ")}. Ask the user which one and pass it as board.`);
+}
+
+export interface NewTicket {
+  title: string;
+  what?: string;
+  criteria?: string[];
+  blockedBy?: string[];
+  feature?: string;
+  board?: string;
+}
+
+/** Write a ticket into a board's backlog (pi-fab commits only that file), after the person confirms */
+export async function createTicket(params: NewTicket, here: Here | undefined, confirm: Confirm | undefined): Promise<string> {
+  const board = await boardForNewTicket(params.board, here);
+  if (!confirm) throw new Error(`Creating a ticket ${NO_CONFIRM}`);
+  const lines = [
+    `${board.label}${params.feature ? ` · feature ${params.feature}` : ""}`,
+    `Title: ${params.title}`,
+    ...(params.what ? [`What to build: ${params.what}`] : []),
+    `Blocked by: ${params.blockedBy?.length ? params.blockedBy.join(", ") : "None"}`,
+    ...(params.criteria ?? []).map((c) => `- [ ] ${c}`),
+    "",
+    "pi-fab writes the ticket and commits only that file.",
+  ];
+  const ok = await confirm("Create ticket?", lines.join("\n"));
+  if (!ok) return `The user declined to create the ticket "${params.title}".`;
+  const result = await withClient(board, (c) =>
+    c.createTicket({
+      title: params.title,
+      ...(params.what ? { what: params.what } : {}),
+      ...(params.criteria ? { criteria: params.criteria } : {}),
+      ...(params.blockedBy ? { blockedBy: params.blockedBy } : {}),
+      ...(params.feature ? { feature: params.feature } : {}),
+    }),
+  );
+  const t = result.ticket;
+  const state = t.startBlocker ? `cannot start yet: ${t.startBlocker}` : "ready to start";
+  const commit = result.committed ? "committed" : `not committed: ${result.notCommittedReason}`;
+  return `Created ticket ${t.id} (${t.title}) on ${board.label}${startedNote(board.started)}: ${t.path}, ${commit}; ${state}.`;
+}
