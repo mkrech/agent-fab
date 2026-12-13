@@ -2,10 +2,14 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update`.
 
+## [0.8.1] - 2026-12-13
+
+- Added: **imports** as in Fabro: `implement [import="implement-plan.dot"]` copies another workflow in when the workflow loads (nodes `implement.verify` …), with no boundary at run time. The placeholder passes the last step's outcome on to its edges; `model`, `reasoning_effort` and a few more on it are defaults for the imported nodes (see `docs/workflows.md`, Imports). So one file can again be a workflow of its own and a building block of others, without the run-time rules removed in 0.8.0
+- Changed: a house node (`shape=house`) in a workflow now points to `import` in its error
+
 ## [0.8.0] - 2026-12-13
 
-- Added: **imports** as in Fabro: `implement [import="implement-plan.dot"]` copies another workflow in when the workflow loads (nodes `implement.verify` …), with no boundary at run time. The placeholder passes the last step's outcome on to its edges; `model`, `reasoning_effort` and a few more on it are defaults for the imported nodes (see `docs/workflows.md`, Imports)
-- Removed: **sub-workflows with a boundary at run time** (`shape=house` with `stack.child_workflow` or `stack.child_dot_source`, `inputs.NAME` on it, `manager.max_cycles`, `manager.stop_condition`). `agent-fab check` and the "New Run" dialog report a house node as an error and point to `import`. Only `forge-pr` used them, and keeping a child apart at run time (own inputs, goal gates, restarts, limits) was the most complex part of the engine
+- Removed: **sub-workflows** (`shape=house` with `stack.child_workflow` or `stack.child_dot_source`, `inputs.NAME` on it, `manager.max_cycles`, `manager.stop_condition`). A workflow is one graph again; `agent-fab check` and the "New Run" dialog report a house node as an error. Only `forge-pr` used them, and keeping a child apart at run time (own inputs, goal gates, restarts, limits) was the most complex part of the engine
 - Removed: the bundled workflow `forge-pr`. For a PR/MR at the end, run any workflow with `pull_request=true` or press `p` on the board, e.g. after `feature` or `implement-plan`. A repo set up with an earlier version still has `.board/workflows/forge-pr.dot` (or `.fabro`): delete it, the dialog shows it as invalid
 - Changed: the delivery as PR/MR (`lib/deliver-pr.dot`) and the update (`lib/update.dot`) are still attached to every run by agent-fab itself, as before; `delivery=true` on the graph no longer means anything (copies with it keep working)
 - Internal: the runner no longer tracks sub-workflows in the run's context; preparing a delivery and an update share one function
