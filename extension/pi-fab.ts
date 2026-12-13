@@ -10,14 +10,10 @@
 // it first (PI_FAB_AUTOSTART=0 turns that off).
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
 import { Type } from "typebox";
 import { type Confirm, type Here, answerRun, createTicket, overview, startTicket, ticketText } from "../src/control/board-tools.ts";
-import { BoardClient } from "../src/control/client.ts";
-import { type BoardInfo, type RunSummary, boardLabels, socketDir } from "../src/control/protocol.ts";
+import { type BoardWatch, questionNotice, watchBoards } from "../src/control/board-watch.ts";
 
-const SCAN_INTERVAL_MS = 3000;
 const STATUS_KEY = "pi-fab";
 /** The user's confirmation in pi; undefined without a UI (the shared tools then refuse) */
 function confirmOf(ctx: ExtensionContext | undefined): Confirm | undefined {
@@ -36,102 +32,30 @@ export default function (pi: ExtensionAPI) {
 
   // ---------------------------------------------------------------- Live connection for the footer
 
-  interface Watched {
-    client: BoardClient;
-    info: BoardInfo;
-    runs: RunSummary[];
-  }
-  const watched = new Map<string, Watched>();
-  const connecting = new Set<string>();
-  /** Questions already announced (by question id) */
-  const announced = new Set<string>();
-  let scanTimer: NodeJS.Timeout | undefined;
+  let watch: BoardWatch | undefined;
   let uiCtx: ExtensionContext | undefined;
-
-  /** Names of the watched boards, unique among them (see boardLabels) */
-  const labelOf = (w: Watched): string => boardLabels([...watched.values()].map((x) => x.info)).get(w.info.repo) ?? w.info.repoName;
-
-  const updateFooter = () => {
-    const ctx = uiCtx;
-    if (!ctx) return;
-    if (watched.size === 0) {
-      ctx.ui.setStatus(STATUS_KEY, undefined);
-      return;
-    }
-    const all = [...watched.values()].flatMap((w) => w.runs);
-    const running = all.filter((r) => r.status === "running").length;
-    const waiting = all.filter((r) => r.status === "waiting").length;
-    const theme = ctx.ui.theme;
-    const parts = [`${running} running`];
-    if (waiting > 0) parts.push(theme.fg("warning", `${waiting} waiting`));
-    const boards = watched.size === 1 ? labelOf([...watched.values()][0]!) : `${watched.size} boards`;
-    ctx.ui.setStatus(STATUS_KEY, `${theme.fg("accent", "◆")} ${boards}: ${parts.join(" · ")}`);
-  };
-
-  const onRuns = (w: Watched, runs: RunSummary[]) => {
-    w.runs = runs;
-    // info notifications replace each other: one per update, naming every new question
-    const fresh = runs.filter((r) => r.question && !announced.has(r.question.id));
-    for (const r of fresh) announced.add(r.question!.id);
-    if (fresh.length === 1) {
-      const r = fresh[0]!;
-      uiCtx?.ui.notify(`pi-fab ${labelOf(w)} #${r.id} waits: ${r.question!.title} (${r.title})`, "info");
-    } else if (fresh.length > 1) {
-      const list = fresh.map((r) => `#${r.id} ${r.question!.title} (${r.title})`).join("; ");
-      uiCtx?.ui.notify(`pi-fab ${labelOf(w)}: ${fresh.length} questions wait: ${list}`, "info");
-    }
-    updateFooter();
-  };
-
-  const connect = async (path: string) => {
-    if (watched.has(path) || connecting.has(path)) return;
-    connecting.add(path);
-    try {
-      const client = await BoardClient.connect(path);
-      const info = await client.hello();
-      const w: Watched = { client, info, runs: [] };
-      watched.set(path, w);
-      client.onClose(() => {
-        watched.delete(path);
-        updateFooter();
-      });
-      await client.subscribe((e) => onRuns(w, e.runs));
-    } catch {
-      // not a live board (findBoards cleans up stale sockets)
-    } finally {
-      connecting.delete(path);
-    }
-  };
-
-  const scan = () => {
-    let files: string[];
-    try {
-      files = readdirSync(socketDir()).filter((f) => f.endsWith(".sock"));
-    } catch {
-      return;
-    }
-    for (const f of files) void connect(join(socketDir(), f));
-  };
-
-  const stopWatching = () => {
-    if (scanTimer) clearInterval(scanTimer);
-    scanTimer = undefined;
-    for (const w of watched.values()) w.client.close();
-    watched.clear();
-    uiCtx?.ui.setStatus(STATUS_KEY, undefined);
-    uiCtx = undefined;
-  };
 
   pi.on("session_start", async (_event, ctx) => {
     if (!ctx.hasUI) return;
     uiCtx = ctx;
-    scan();
-    scanTimer = setInterval(scan, SCAN_INTERVAL_MS);
-    scanTimer.unref();
+    const theme = ctx.ui.theme;
+    watch = watchBoards({
+      onChange(summary) {
+        if (!summary) return ctx.ui.setStatus(STATUS_KEY, undefined);
+        const parts = [`${summary.running} running`];
+        if (summary.waiting > 0) parts.push(theme.fg("warning", `${summary.waiting} waiting`));
+        ctx.ui.setStatus(STATUS_KEY, `${theme.fg("accent", "◆")} ${summary.where}: ${parts.join(" · ")}`);
+      },
+      // info notifications replace each other: one per update, naming every new question
+      onQuestions: (board, runs) => ctx.ui.notify(questionNotice(board, runs), "info"),
+    });
   });
 
   pi.on("session_shutdown", async () => {
-    stopWatching();
+    watch?.stop();
+    watch = undefined;
+    uiCtx?.ui.setStatus(STATUS_KEY, undefined);
+    uiCtx = undefined;
   });
 
   // ---------------------------------------------------------------- Overview
