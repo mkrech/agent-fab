@@ -108,12 +108,11 @@ describe("delivery: attached at load time", () => {
     assert.ok(wf.edges.some((e) => e.from === "deliver" && e.to === "exit" && e.conditionText === "outcome=succeeded"));
   });
 
-  it("picks another node ID if the workflow has a node called deliver (forge-pr)", () => {
-    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "forge-pr.dot"), BUNDLED_DELIVERY);
-    assert.deepEqual(load.diagnostics, []);
-    assert.equal(load.workflow!.delivery, "deliver_pr");
-    assert.ok(load.workflow!.nodes.has("deliver/pr"), "forge-pr's own delivery stays");
-    assert.ok(load.workflow!.nodes.has("deliver_pr/pr"));
+  it("picks another node ID if the workflow has a node called deliver", () => {
+    const { workflow } = loadWorkflowSource(WORK().replace('work [script="work"]', 'work [script="work"] deliver [script="other"]').replace("work -> exit", "work -> deliver -> exit"));
+    assert.deepEqual(attachDelivery(workflow!, BUNDLED_DELIVERY), []);
+    assert.equal(workflow!.delivery, "deliver_pr");
+    assert.ok(workflow!.nodes.has("deliver_pr/pr"));
   });
 
   it("a missing delivery file is a warning; the workflow loads without delivery", () => {
@@ -218,7 +217,7 @@ describe("delivery: a finished run (key p)", () => {
     const first = setup(WORK(", pull_request=true"), { "wait-ci": [{ exitCode: 1, output: "FAIL: CI red" }] });
     const failed = await first.runner.run();
     assert.equal(failed.status, "failed");
-    assert.equal(failed.currentNode, "deliver", "the house node of the delivery");
+    assert.equal(failed.currentNode, "deliver/ci", "the stage of the delivery that failed");
     const retry = setup(WORK(", pull_request=true"), {}, { deliver: true, state: failed });
     const final = await retry.runner.run();
     assert.equal(final.status, "succeeded", final.error);
@@ -274,34 +273,11 @@ describe("delivery: demo", () => {
 });
 
 describe("delivery: error text", () => {
-  it("a workflow's own delivery (like forge-pr) fails with the same short text, no graph jargon", async () => {
-    const inline = `digraph Copy { graph [delivery=true] start [shape=Mdiamond] exit [shape=Msquare] pr [script="open-pr"] start -> pr pr -> exit [condition="outcome=succeeded"] }`;
-    const source = `digraph G {
-      graph [goal="x"]
-      start [shape=Mdiamond] exit [shape=Msquare]
-      work [script="work"]
-      own  [shape=house, stack.child_dot_source="${inline.replaceAll('"', '\\"')}"]
-      start -> work -> own
-      own -> exit [condition="outcome=succeeded"]
-    }`;
-    const { runner } = setup(source, { "open-pr": [{ exitCode: 1, output: "FAIL: gh is not logged in" }] });
+  it("a failed delivery says which stage failed and why, without graph jargon", async () => {
+    const { runner } = setup(WORK(", pull_request=true"), { "open-pr": [{ exitCode: 1, output: "FAIL: gh is not logged in" }] });
     const final = await runner.run();
     assert.equal(final.status, "failed");
-    assert.equal(final.error, "Delivery as PR/MR failed: own/pr: gh is not logged in");
-  });
-
-  it("other sub-workflows keep the detailed text", async () => {
-    const inline = `digraph Child { start [shape=Mdiamond] exit [shape=Msquare] step [script="open-pr"] start -> step step -> exit [condition="outcome=succeeded"] }`;
-    const source = `digraph G {
-      graph [goal="x"]
-      start [shape=Mdiamond] exit [shape=Msquare]
-      sub [shape=house, stack.child_dot_source="${inline.replaceAll('"', '\\"')}"]
-      start -> sub
-      sub -> exit [condition="outcome=succeeded"]
-    }`;
-    const { runner } = setup(source, { "open-pr": [{ exitCode: 1, output: "FAIL: boom" }] });
-    const final = await runner.run();
-    assert.match(final.error ?? "", /^"sub" failed: .*"sub\/step" failed: exit 1: boom \(no edge for failed\)/);
+    assert.equal(final.error, "Delivery as PR/MR failed: deliver/pr: gh is not logged in");
   });
 });
 
@@ -353,33 +329,6 @@ describe("delivery: pull_request=true does not deliver", () => {
     assert.equal(final.context.pr_url, undefined);
   });
 
-  it("workflows with their own delivery: Keep local at their push gate stays local", async () => {
-    const source = `digraph G {
-      graph [goal="x", pull_request=true]
-      start [shape=Mdiamond] exit [shape=Msquare]
-      work    [script="work"]
-      publish [shape=hexagon, label="Push?"]
-      own     [shape=house, stack.child_workflow="${BUNDLED_DELIVERY}"]
-      start -> work -> publish
-      publish -> own  [label="[P] Push"]
-      publish -> exit [label="[K] Keep local"]
-      own -> exit [condition="outcome=succeeded"]
-    }`;
-    const warnings = loadWorkflowSource(source).diagnostics.filter((d) => d.level === "warning").map((d) => d.message);
-    assert.match(warnings.join("\n"), /pull_request=true is ignored: "own" delivers the run itself/);
-    const { runner, state, commands } = setup(source, {});
-    const done = runner.run();
-    const end = Date.now() + 2000;
-    while (state.status !== "waiting") {
-      if (Date.now() > end) throw new Error("no gate");
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    runner.answer(state.pending!.id, { value: "[K] Keep local" });
-    const final = await done;
-    assert.equal(final.status, "succeeded", final.error);
-    assert.deepEqual(commands, ["work"]);
-    assert.equal(final.context.pr_url, undefined);
-  });
 });
 
 describe("delivery: blockers from the run state", () => {
@@ -393,41 +342,6 @@ describe("delivery: blockers from the run state", () => {
 });
 
 describe("delivery: load edge cases", () => {
-  it("an inline copy of a delivery (delivery=true) counts as the workflow's own delivery", () => {
-    const inline = `digraph Copy { graph [delivery=true] start [shape=Mdiamond] exit [shape=Msquare] pr [script="open-pr"] start -> pr -> exit }`;
-    const { workflow, diagnostics } = loadWorkflowSource(`digraph G {
-      graph [goal="x", pull_request=true]
-      start [shape=Mdiamond] exit [shape=Msquare]
-      own [shape=house, stack.child_dot_source="${inline.replaceAll('"', '\\"')}"]
-      start -> own
-      own -> exit [condition="outcome=succeeded"]
-    }`);
-    assert.ok(workflow?.subflows?.get("own")?.delivery);
-    assert.match(diagnostics.map((d) => d.message).join("\n"), /pull_request=true is ignored: "own" delivers the run itself/);
-  });
-
-  it("a sub-workflow with pull_request=true and its own delivery gets one warning, not two", () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-delivery-")));
-    roots.push(dir);
-    writeFileSync(
-      join(dir, "child.dot"),
-      `digraph C { graph [pull_request=true] start [shape=Mdiamond] exit [shape=Msquare]
-        own [shape=house, stack.child_workflow="${BUNDLED_DELIVERY}"]
-        start -> own
-        own -> exit [condition="outcome=succeeded"] }`,
-    );
-    writeFileSync(
-      join(dir, "parent.dot"),
-      `digraph P { start [shape=Mdiamond] exit [shape=Msquare]
-        sub [shape=house, stack.child_workflow="child.dot"]
-        start -> sub
-        sub -> exit [condition="outcome=succeeded"] }`,
-    );
-    const messages = loadWorkflowFile(join(dir, "parent.dot")).diagnostics.map((d) => d.message);
-    assert.equal(messages.filter((m) => /pull_request=true/.test(m)).length, 1, messages.join("\n"));
-    assert.match(messages.join("\n"), /pull_request=true of the sub-workflow is ignored/);
-  });
-
   it("pull_request=true in the delivery file itself is reported as ignored", () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-delivery-")));
     roots.push(dir);
@@ -438,20 +352,14 @@ describe("delivery: load edge cases", () => {
     assert.match(load.diagnostics.map((d) => d.message).join("\n"), /pull_request=true in .* is ignored/);
   });
 
-  it("pull_request=true in a sub-workflow is reported as ignored", () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-delivery-")));
-    roots.push(dir);
-    writeFileSync(join(dir, "child.dot"), WORK(", pull_request=true"));
-    writeFileSync(
-      join(dir, "parent.dot"),
-      `digraph P { start [shape=Mdiamond] exit [shape=Msquare]
-        sub [shape=house, stack.child_workflow="child.dot"]
-        start -> sub
-        sub -> exit [condition="outcome=succeeded"] }`,
-    );
-    const warnings = loadWorkflowFile(join(dir, "parent.dot")).diagnostics.map((d) => d.message).join("\n");
-    assert.match(warnings, /pull_request=true of the sub-workflow is ignored/);
+  it("a workflow cannot embed another one (shape=house) since 0.8.0", () => {
+    const { diagnostics } = loadWorkflowSource(`digraph G { start [shape=Mdiamond] exit [shape=Msquare]
+      sub [shape=house, stack.child_workflow="${BUNDLED_DELIVERY}"]
+      start -> sub
+      sub -> exit [condition="outcome=succeeded"] }`);
+    assert.match(diagnostics.map((d) => `${d.level}: ${d.message}`).join("\n"), /^error: "sub": sub-workflows \(shape=house\) are no longer supported since agent-fab 0.8.0/m);
   });
+
 
   it("a directory instead of a delivery file is a warning, not a crash", () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-delivery-")));

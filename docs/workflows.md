@@ -30,7 +30,6 @@ digraph Quick {
 | `parallelogram` / `script=` | shell in the worktree, exit code 0 = `succeeded` |
 | `hexagon` (human) | Pending card; options from edge labels (`[A] Approve`), `freeform=true` for free text |
 | `diamond` (conditional) | evaluates `condition=`; see [Conditions](#conditions) |
-| `house` + `stack.child_workflow="file.dot"` | sub-workflow: runs another workflow inside this run; see [Sub-workflows](#sub-workflows) |
 | `thread_id` + `fidelity="full"` | one pi session across several nodes; follow-up nodes get "New since your last stage" (e.g. the check output) |
 | `model_stylesheet`, `model`, `provider`, `reasoning_effort` | `--model`, `--provider`, `--thinking`; see [Models](#models) |
 | `output_schema="routing"` | routing JSON at the end of the response, with correction rounds; on command nodes the last JSON line of the output. If the command fails (exit ≠ 0), the JSON can still choose the edge (`preferred_next_label`, `suggested_next_ids`, `context_updates`), the outcome stays `failed` |
@@ -39,7 +38,6 @@ digraph Quick {
 | `prompt="@file.md"`, `script="@file.sh"` | file relative to the workflow file, read in at load time; in scripts, placeholders are shell-quoted, so write them without quotes (`spec={{ inputs.spec }}`, not `"{{ inputs.spec }}"`); `agent-fab check` warns about quoted ones |
 | `phase="plan"`, `"work"`, `"verify"` (agent-fab) | column while the node runs: `plan` and `work` in Working, `verify` in Verify; from the first `verify` the card stays in Verify, except for `plan`. Without it: command nodes are `verify`, all others `work` |
 | `pull_request=true` on the graph (agent-fab) | after a successful run, deliver it as a pull/merge request automatically; see [Pull requests](pull-requests.md) |
-| `delivery=true` on the graph (agent-fab) | marks a sub-workflow as a delivery as PR/MR, like `lib/deliver-pr.dot`; a workflow that contains one delivers itself, so `pull_request=true` does not deliver it again |
 | `update=true` on the graph (agent-fab) | marks `lib/update.dot`, the building block for `u`; see [Updating a run](board.md#updating-a-run) |
 
 Command nodes and pi see the environment variables `PI_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`.
@@ -57,7 +55,6 @@ Bundled in `examples/workflows/`:
 | `versions` | next → checks ⇄ fix (green = version vN) → audit → next version until the goal is reached, budget is used up or stop (`f`); see [below](#versions-and-time-budget) | task |
 | `goal` | work ⇄ Completion Audit (Done/Continue) → verify ⇄ fixup; from [Fabro](https://github.com/fabro-sh/fabro/tree/main/.fabro/workflows/goal), the audit runs in its own session (`#audit` in the stylesheet) | task |
 | `implement-ticket` | implement → checks ⇄ fix → review against the acceptance criteria → resolve (sets the ticket's `Status:` to `resolved`); no gate, started with `s` on a [backlog](backlog.md) ticket | task, `ticket` |
-| `forge-pr` | `create-plan-from-task` → accept plan → `implement-plan` → push gate → `lib/deliver-pr` (PR/MR → wait for CI ⇄ fix CI), all three as sub-workflows; see [Pull requests](pull-requests.md) | task |
 
 What the planning and implementation workflows do in detail:
 
@@ -69,7 +66,7 @@ You can validate a workflow with `agent-fab check <file>`; errors are also shown
 
 ## Conditions
 
-Edges choose the next stage with `condition=`, e.g. `checks -> exit [condition="outcome=succeeded"]`; `manager.stop_condition` on a [sub-workflow](#sub-workflows) uses the same language.
+Edges choose the next stage with `condition=`, e.g. `checks -> exit [condition="outcome=succeeded"]`.
 
 | Part | Meaning |
 |---|---|
@@ -101,25 +98,7 @@ Leave regular expressions without spaces unquoted.
 
 ## Sub-workflows
 
-A node with `shape=house` runs another workflow as a step. This lets you wrap an existing workflow such as `implement-plan` without copying it:
-
-```dot
-implement [shape=house, stack.child_workflow="implement-plan.dot", inputs.plan="{{ context.plan_path }}"]
-```
-
-| Attribute | Effect |
-|---|---|
-| `stack.child_workflow` | child workflow file, relative to this file (also `@file`); alternatively `stack.child_dot_source` with the DOT source inline |
-| `inputs.NAME` | input of the child; may use `{{ inputs.X }}`, `{{ vars.X }}` and `{{ context.KEY }}`. Without it the child sees the inputs of the run |
-| `manager.stop_condition` | condition checked after every stage of the child; when true the child ends early and the house node succeeds |
-| `manager.max_cycles` | at most this many stages per run of the child (its start is not counted; default 1000), then the house node fails |
-
-The child runs in the same run, worktree and branch; its stages appear as `implement/verify` on the card and in the detail view. It keeps its own graph settings (goal, `default_fidelity`, threads, `max_node_visits`, `default_max_retries`, `retry_target`, `on_failure`, stylesheet, also with placeholders, `pi.*`) and never falls back to the parent graph's; its pi sessions are never shared with the parent. Every start of the child begins fresh: visit counters, thread sessions and goal gates of an earlier run of the same child do not count (the history stays); `max_visits` on the house node limits how often the child runs (checked before each new start). Gates, retries, steer and resume work inside the child as usual. Outcome of the house node:
-
-- **succeeded** when the child reaches its exit (after its goal gates are met) or the stop condition applies
-- **failed** when a stage of the child fails without a matching edge, hits a visit limit, reaches the exit over a failed stage (e.g. `implement-plan` without `.board/check.sh`), a goal gate stays unmet (a `retry_target` at the child's start or exit means no retry) or `manager.max_cycles` is exceeded
-
-Then the parent's edges decide, e.g. `implement -> publish [condition="outcome=succeeded"]`. An edge back to the house node starts the child again. Context changes of the child stay visible to the parent. Children can be nested up to 3 levels; cycles are rejected by `agent-fab check`.
+A workflow is one graph: since 0.8.0 it cannot embed another workflow (`shape=house`, `stack.child_workflow`, `manager.*`); `agent-fab check` reports such a node as an error. Put the steps into the workflow itself. For a pull or merge request at the end, use `pull_request=true` or `p` on the board (see [Pull requests](pull-requests.md)): agent-fab attaches `lib/deliver-pr.dot` and, for `u`, `lib/update.dot` to every run itself.
 
 ## Checks
 

@@ -1,13 +1,13 @@
 // Placeholders in goal, prompt, script and model_stylesheet.
-// Supports the Fabro subset {{ goal }}, {{ inputs.NAME }}, {{ vars.NAME }}; inputs.NAME of
-// sub-workflow nodes (shape=house) may also read {{ context.KEY }}.
+// Supports the Fabro subset {{ goal }}, {{ inputs.NAME }}, {{ vars.NAME }}; the inputs that the
+// attached update maps (inputs.base) may also read {{ context.KEY }}.
 // Not a full MiniJinja: there are no filters, loops or conditions.
 
 export interface TemplateScope {
   goal?: string;
   inputs: Record<string, string>;
   vars: Record<string, string>;
-  /** Only when rendering inputs.NAME of a sub-workflow node */
+  /** Only when rendering the inputs an attached delivery or update maps */
   context?: Record<string, unknown>;
 }
 

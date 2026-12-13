@@ -575,11 +575,11 @@ describe("RunManager with git", () => {
     assert.match(manager.resumeBlocker(state.id) ?? "", /stopped in its delivery as PR\/MR, which cannot continue: \/.*deliver-pr\.dot: .*exit node/);
   });
 
-  it("names the reason when the delivery cannot be attached for other reasons than the file (cycle)", async () => {
+  it("names the reason when the delivery cannot be attached for other reasons than the file", async () => {
     const repo = makeRepo();
     const lib = join(repo, ".board", "workflows", "lib");
     mkdirSync(lib);
-    // the delivery file loads on its own, but runs auto.dot as a sub-workflow: attached to auto, a cycle
+    // the delivery file parses, but embeds another workflow, which is no longer supported
     writeFileSync(
       join(lib, "deliver-pr.dot"),
       `digraph D { start [shape=Mdiamond] exit [shape=Msquare]
@@ -594,8 +594,8 @@ describe("RunManager with git", () => {
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const auto = manager.listWorkflows().find((w) => w.name === "Auto")!;
     const errors = auto.load.diagnostics.filter((d) => d.level === "error").map((d) => d.message).join("\n");
-    assert.match(errors, /pull_request=true, but the delivery as PR\/MR is unavailable: .*deliver-pr\.dot: .*sub-workflow cycle/);
-    await assert.rejects(manager.createRun(auto.path, "A", { task: "A" }), /delivery as PR\/MR is unavailable: .*sub-workflow cycle \(auto\.dot → deliver-pr\.dot → auto\.dot\)/);
+    assert.match(errors, /pull_request=true, but the delivery as PR\/MR is unavailable: .*deliver-pr\.dot: .*no longer supported/);
+    await assert.rejects(manager.createRun(auto.path, "A", { task: "A" }), /delivery as PR\/MR is unavailable: .*no longer supported/);
   });
 
   it("p: a failed delivery is retried even if its node got another ID; a run without changes is refused", async () => {
@@ -742,19 +742,6 @@ describe("RunManager with git", () => {
     state.status = "succeeded";
     state.versions = [{ n: 1, tag: "run/x/v1", commit: "abc", at: 0 } as never];
     assert.match(manager.deliverBlocker(state.id) ?? "", /Runs with versions are merged with m/);
-  });
-
-  it("asks only for inputs that sub-workflows do not get mapped, including the child's goal", () => {
-    const repo = makeRepo();
-    const dir = join(repo, ".board", "workflows");
-    writeFileSync(join(dir, "child.dot"), `digraph Child { graph [goal="{{ inputs.plan }} with {{ inputs.extra }}"]
-      start [shape=Mdiamond] exit [shape=Msquare] w [prompt="{{ inputs.plan }}"] start -> w -> exit }`);
-    writeFileSync(join(dir, "wrap.dot"), `digraph Wrap { start [shape=Mdiamond] exit [shape=Msquare]
-      h [shape=house, stack.child_workflow="child.dot", inputs.plan="{{ inputs.task }}.md"] start -> h -> exit }`);
-    const manager = new RunManager({ repo, executors: fakeExecutors });
-    const wrap = manager.listWorkflows().find((w) => w.name === "Wrap")!;
-    assert.deepEqual(wrap.load.diagnostics, []);
-    assert.deepEqual(wrap.inputs.sort(), ["extra", "task"]);
   });
 
   it("rejects repos without a commit", async () => {

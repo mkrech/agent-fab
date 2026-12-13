@@ -27,12 +27,9 @@ export function describeModel(ref: ModelRef, defaultAgent?: string): string {
 
 /**
  * Distinct models of the nodes a run reaches from its start. The attached delivery and update are
- * left out (they only run later, on p/u or with pull_request=true). Stylesheets of sub-workflows
- * with placeholders need the child's inputs, which only exist at run time: those nodes count with
- * their own attributes.
+ * left out (they only run later, on p/u or with pull_request=true).
  */
 export function workflowModels(workflow: Workflow, scope: TemplateScope): ModelRef[] {
-  const attached = [workflow.delivery, workflow.update].filter((h): h is string => !!h);
   let sheet: StyleRule[] = [];
   const source = str(workflow.attrs, "model_stylesheet");
   if (source) {
@@ -45,11 +42,11 @@ export function workflowModels(workflow: Workflow, scope: TemplateScope): ModelR
   const seen = new Map<string, ModelRef>();
   for (const node of workflow.nodes.values()) {
     if (node.type !== "agent" && node.type !== "prompt") continue;
-    if (node.scope?.some((h) => attached.includes(h))) continue;
-    const style = node.scope ? {} : resolveStyle(sheet, { id: node.id, shape: node.shape, classes: node.classes });
+    if (node.scope) continue;
+    const style = resolveStyle(sheet, { id: node.id, shape: node.shape, classes: node.classes });
     const model = str(node.attrs, "model") ?? style.model;
     const provider = str(node.attrs, "provider") ?? style.provider;
-    const agent = agentOf(node.attrs, node.scope ? {} : workflow.attrs);
+    const agent = agentOf(node.attrs, workflow.attrs);
     const ref: ModelRef = { ...(agent ? { agent } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
     seen.set(modelKey(ref), ref);
   }

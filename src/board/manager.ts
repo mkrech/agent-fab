@@ -160,19 +160,10 @@ export function listWorkflowsOf(boardDir: string): WorkflowInfo[] {
       if (load.workflow) {
         const texts = [str(load.workflow.attrs, "goal") ?? "", str(load.workflow.attrs, "model_stylesheet") ?? ""];
         for (const t of texts) for (const p of placeholders(t)) if (p.startsWith("inputs.")) inputs.add(p.slice(7));
-        // Nodes of sub-workflows need only the inputs their house nodes do not map
-        const subflows = load.workflow.subflows;
         for (const node of load.workflow.nodes.values()) {
-          const mapped = new Set((node.scope ?? []).flatMap((h) => Object.keys(subflows?.get(h)?.inputs ?? {})));
-          const own = [str(node.attrs, "prompt") ?? "", str(node.attrs, "script") ?? ""];
-          if (node.type === "stack.manager_loop") {
-            const sub = subflows?.get(node.id);
-            own.push(...Object.values(sub?.inputs ?? {}));
-            // the child's goal sees the inputs this house node maps, too
-            const ownMapped = new Set([...mapped, ...Object.keys(sub?.inputs ?? {})]);
-            for (const p of placeholders(sub?.goal ?? "")) if (p.startsWith("inputs.") && !ownMapped.has(p.slice(7))) inputs.add(p.slice(7));
+          for (const t of [str(node.attrs, "prompt") ?? "", str(node.attrs, "script") ?? ""]) {
+            for (const p of placeholders(t)) if (p.startsWith("inputs.")) inputs.add(p.slice(7));
           }
-          for (const t of own) for (const p of placeholders(t)) if (p.startsWith("inputs.") && !mapped.has(p.slice(7))) inputs.add(p.slice(7));
         }
       }
       // the dialog refuses to start a run that promises a PR/MR it cannot open

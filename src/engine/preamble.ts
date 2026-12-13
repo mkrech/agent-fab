@@ -16,7 +16,7 @@ function formatValue(value: unknown): string {
   return clip(s.replace(/\s+/g, " "), 300);
 }
 
-/** sub: name and goal of the sub-workflow the stage belongs to */
+/** sub: name and goal of the delivery or update the stage belongs to */
 export function buildPreamble(state: RunState, fidelity: string, sub?: { name: string; goal: string }): string {
   const lines: string[] = [];
   lines.push(`## Context from the run so far (agent-fab, workflow ${state.workflowName}, run ${state.id})`);
