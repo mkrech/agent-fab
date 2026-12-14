@@ -9,7 +9,8 @@ import type { Backlog, Ticket } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
 import type { RunState } from "../src/engine/types.ts";
 import { BoardApp } from "../src/tui/app.ts";
-import { buildRows, type ListInput, type ListRow, lastEvent, listKeys, nextWanting, renderList, rowDetail, rowWindow } from "../src/tui/list-view.ts";
+import { SELECTED_BG, STRIPE_BG, withBg } from "../src/tui/draw.ts";
+import { buildRows, type ListInput, type ListRow, lastEvent, listKeys, nextWanting, renderList, rowDetail, rowWindow, zebraStripes } from "../src/tui/list-view.ts";
 
 function ticket(feature: string, number: string, title: string, over: Partial<Ticket> = {}): Ticket {
   return {
@@ -195,6 +196,30 @@ describe("renderList", () => {
     assert.deepEqual(ids(folded), ["feature:a"]);
     assert.equal(nextWanting(folded, 0), 0);
     assert.match(plain(renderList({ runs, repoLabel: "r", demo: false, filter: "", filterActive: false, rows: folded, selected: 0, now: 0, keys: "" }, 100, 6)), /▶▸ a {2}2 open · 0 done · 1 waiting/);
+  });
+});
+
+describe("zebra lines", () => {
+  it("keep a background through the colors inside a line", () => {
+    const line = withBg("a\u001b[32mgreen\u001b[0m b", STRIPE_BG);
+    assert.equal(line, `\u001b[${STRIPE_BG}ma\u001b[32mgreen\u001b[0m\u001b[${STRIPE_BG}m b\u001b[0m`);
+    assert.equal(stripTerminalSequences(line), "agreen b");
+  });
+
+  it("stripe every other ticket line, counted afresh below each feature and done line, and light the selected one", () => {
+    const tickets = ["01", "02", "03", "04"].map((n) => ticket("aoc", n, `T${n}`)).concat([ticket("web", "01", "W1"), ticket("web", "02", "W2")]);
+    const rows = buildRows(input({ tickets }));
+    assert.deepEqual(
+      rows.map((r) => r.kind),
+      ["feature", "ticket", "ticket", "ticket", "ticket", "feature", "ticket", "ticket"],
+    );
+    assert.deepEqual(zebraStripes(rows), [false, false, true, false, true, false, false, true]);
+
+    const model = { runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 1, now: 0, keys: "" };
+    const lines = renderList(model, 100, 16).slice(3, 11);
+    const bg = (l: string) => (l.startsWith(`\u001b[${SELECTED_BG}m`) ? "sel" : l.startsWith(`\u001b[${STRIPE_BG}m`) ? "stripe" : "-");
+    assert.deepEqual(lines.map(bg), ["-", "sel", "stripe", "-", "stripe", "-", "-", "stripe"]);
+    assert.ok(!renderList({ ...model, zebra: false }, 100, 16).some((l) => l.includes("\u001b[48;5;")), "zebra off: no background at all");
   });
 });
 

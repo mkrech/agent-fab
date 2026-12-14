@@ -4,6 +4,7 @@
 
 import { Input, type Component, type Focusable, type Terminal, type TUI, matchesKey } from "@earendil-works/pi-tui";
 import { homedir } from "node:os";
+import { readBoardConfig } from "../board/config.ts";
 import { Backlog, TICKET_WORKFLOW, type Ticket, deliveredTicket, runForTicket, ticketStartBlocker } from "../board/backlog.ts";
 import { BOARD_COLUMNS } from "../board/columns.ts";
 import type { Board, MaybePromise } from "../board/board.ts";
@@ -47,12 +48,23 @@ export interface AppOptions {
   layout?: "list" | "board";
 }
 
+
+/** Whether the list shows zebra lines: on unless .board/config.json says "zebra": false (an invalid file shows them) */
+function zebraOn(repo: string): boolean {
+  try {
+    return readBoardConfig(repo).zebra !== false;
+  } catch {
+    return true;
+  }
+}
 export class BoardApp implements Component, Focusable {
   focused = false;
   private readonly manager: Board;
   private readonly tui: TUI;
   private readonly terminal: Terminal;
   private readonly demo: boolean;
+  /** The list's background on every other line and the selected one: .board/config.json zebra, read on opening */
+  private readonly zebra: boolean;
   private readonly onQuit: () => void;
   private readonly onStop: (() => void) | undefined;
   private readonly backlog: Backlog;
@@ -81,6 +93,7 @@ export class BoardApp implements Component, Focusable {
 
   constructor(options: AppOptions) {
     this.manager = options.manager;
+    this.zebra = zebraOn(this.manager.repo);
     this.tui = options.tui;
     this.terminal = options.terminal;
     this.demo = options.demo;
@@ -1302,6 +1315,7 @@ export class BoardApp implements Component, Focusable {
         now,
         keys: listKeys(rows[selected], { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard, checked: this.checks.size }),
         ticker: this.toast(now) ?? lastEvent(this.manager.list(), this.passes(), now),
+        zebra: this.zebra,
       },
       width,
       height,
