@@ -262,6 +262,8 @@ describe("the autopilot on the board", () => {
     let passes: AutoPass[] = [running];
     const acted: string[] = [];
     const manager = new RunManager({ repo: join(root, "none"), executors });
+    let runOnBoard: RunState["status"] | undefined = "running";
+    Object.defineProperty(manager, "get", { value: (id: string) => (id === "abc" && runOnBoard ? { state: { id, status: runOnBoard }, log: [] } : undefined) });
     const make = (autopilot: unknown) => {
       if (autopilot) Object.defineProperty(manager, "autopilot", { value: autopilot, configurable: true });
       return new BoardApp({ manager, backlog: new Backlog("/nonexistent", { noGit: true }), tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, onQuit: () => {} });
@@ -295,7 +297,14 @@ describe("the autopilot on the board", () => {
     assert.match(screen(app), /✓ Pass p1 stopped/);
     (app as unknown as { message?: unknown }).message = undefined;
     passes = [{ ...running, status: "stopped", reason: "stopped by the user", current: "abc" }];
+    runOnBoard = "cancelled";
+    assert.match(screen(app), /⏎ run \(d there discards it, then m\/d here\) {2}r resume {2}s new pass {2}esc back/, "no take-over while its run is on the board");
+    app.handleInput("d");
+    assert.match(screen(app), /✗ Run abc of the pass is still on the board \(cancelled\): ⏎ opens it, d there discards it; then m or d here/);
+    (app as unknown as { message?: unknown }).message = undefined;
+    runOnBoard = undefined;
     assert.match(screen(app), /r resume {2}m merge {2}d discard {2}s new pass/);
+    assert.doesNotMatch(screen(app), /⏎ run/, "its run is gone");
     app.handleInput("r");
     assert.match(dialog(app), /Resume pass p1 over calc \(stopped by the user\)\?/);
     app.handleInput("y");

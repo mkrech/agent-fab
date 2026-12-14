@@ -776,7 +776,8 @@ export class BoardApp implements Component, Focusable {
     }
     const passes = this.passes();
     const pass = passes[view.selected];
-    const can = passKeys(pass);
+    const run = pass?.current && !pass.closed ? this.manager.get(pass.current)?.state : undefined;
+    const can = passKeys(pass, run !== undefined);
     const page = Math.max(1, this.terminal.rows - 4);
     const step = scrollKey(data);
     if (matchesKey(data, "left") || data === "h") view.selected = Math.max(0, view.selected - 1);
@@ -784,13 +785,16 @@ export class BoardApp implements Component, Focusable {
     else if (matchesKey(data, "up") || data === "k") view.scroll = Math.max(0, view.scroll - 1);
     else if (matchesKey(data, "down") || data === "j") view.scroll += 1;
     else if (step) view.scroll = Math.max(0, view.scroll + scrollLines(step, page));
-    else if (matchesKey(data, "enter") && pass?.current && !pass.closed) this.openDetail(pass.current);
+    else if (matchesKey(data, "enter") && run) this.openDetail(run.id);
     else if (data === "s" && !passes.some((p) => !p.closed && p.status === "running")) this.startAutopilot();
     else if (!pass) return;
     else if (data === "x" && can.stop) this.confirmPass(pass, "stop");
     else if (data === "r" && can.resume) this.confirmPass(pass, "resume");
     else if (data === "m" && can.takeOver) this.confirmPass(pass, "merge");
     else if (data === "d" && can.takeOver) this.confirmPass(pass, "discard");
+    else if ((data === "m" || data === "d") && can.runFirst && run) {
+      this.notify(`Run ${run.id} of the pass is still on the board (${run.status}): ⏎ opens it, d there discards it; then m or d here`, "error");
+    }
   }
 
   private confirmPass(pass: AutoPass, action: "stop" | "resume" | "merge" | "discard"): void {
@@ -1014,7 +1018,7 @@ export class BoardApp implements Component, Focusable {
         break;
       }
       case "autopilot":
-        lines = renderAutopilot(this.passes(), this.view, width, height);
+        lines = renderAutopilot(this.passes(), this.view, width, height, (id) => this.manager.get(id) !== undefined);
         break;
     }
 

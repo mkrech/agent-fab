@@ -5,13 +5,18 @@ import { type AutoPass, formatPass } from "../board/auto.ts";
 import { c, fit, spread } from "./draw.ts";
 import { SCROLL_HINT } from "./scroll.ts";
 
-/** What can be done with a pass now, as keys of the overview */
-export function passKeys(p: AutoPass | undefined): { stop: boolean; resume: boolean; takeOver: boolean } {
+/**
+ * What can be done with a pass now, as keys of the overview. `onBoard`: its current run is still
+ * on the board, which blocks taking the pass over until that run is discarded.
+ */
+export function passKeys(p: AutoPass | undefined, onBoard: boolean): { stop: boolean; resume: boolean; takeOver: boolean; runFirst: boolean } {
   const open = p !== undefined && !p.closed;
+  const settled = open && p.status !== "running";
   return {
     stop: open && p.status === "running",
     resume: open && (p.status === "halted" || p.status === "stopped" || p.status === "interrupted"),
-    takeOver: open && p.status !== "running",
+    takeOver: settled && !onBoard,
+    runFirst: settled && onBoard,
   };
 }
 
@@ -45,7 +50,13 @@ const STATUS_COLOR: Record<AutoPass["status"], (s: string) => string> = {
 };
 
 /** The overview: every pass worth showing, the selected one marked; keys for the selected one */
-export function renderAutopilot(passes: readonly AutoPass[], view: { selected: number; scroll: number }, width: number, height: number): string[] {
+export function renderAutopilot(
+  passes: readonly AutoPass[],
+  view: { selected: number; scroll: number },
+  width: number,
+  height: number,
+  onBoard: (runId: string) => boolean,
+): string[] {
   const out: string[] = [];
   view.selected = Math.max(0, Math.min(view.selected, passes.length - 1));
   const sel = passes[view.selected];
@@ -77,11 +88,12 @@ export function renderAutopilot(passes: readonly AutoPass[], view: { selected: n
   for (const line of lines.slice(view.scroll, view.scroll + body)) out.push(fit(` ${line}`, width));
   while (out.length < height - 1) out.push("");
 
-  const can = passKeys(sel);
+  const current = sel?.current && !sel.closed && onBoard(sel.current) ? sel.current : undefined;
+  const can = passKeys(sel, current !== undefined);
   const keys = [
     passes.length > 1 ? "←→ pass" : "",
     lines.length > body ? `↑↓ ${SCROLL_HINT} scroll` : "",
-    sel?.current && !sel.closed ? "⏎ run" : "",
+    current ? (can.runFirst ? "⏎ run (d there discards it, then m/d here)" : "⏎ run") : "",
     can.stop ? "x stop" : "",
     can.resume ? "r resume" : "",
     can.takeOver ? "m merge  d discard" : "",
