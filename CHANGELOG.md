@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.14.0] - 2026-12-14
 
 - Added: the list has a title: "AGENT-FAB" in block letters, three lines high, with the run counts beside it and the repo and the search below. It shows on terminals of at least 72 × 24; smaller ones keep the two-line header
 
