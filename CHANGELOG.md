@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-14
 
 - Changed: `m` (and `board_merge`) merges a run into its base branch also when another branch is checked out in the repo, with the same merge commit and without touching the checkout; before, it refused. A base checked out in another worktree is still refused
 - Added: the ticket autopilot in the daemon: a pass runs one feature's ready tickets one after another on a collection branch `auto/<feature>-<date>`, merges each that succeeded there, halts at the first failure, and ends after a number of tickets or hours (socket requests `auto_preview`, `auto_start`, `auto_stop`, `auto_resume`, `auto_merge`, `auto_discard`, `auto_list`). (see `docs/autopilot.md`)
