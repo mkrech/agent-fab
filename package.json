@@ -53,6 +53,7 @@
     "demo": "node bin/agent-fab.ts --demo",
     "check": "node bin/agent-fab.ts check",
     "test": "node --test test/*.test.ts",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/*.ts\" --test-coverage-include=\"extension/**\" --test-coverage-include=\"opencode-plugin/**\" test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome lint",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
