@@ -8,7 +8,7 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
 
 ```
      START  NO  TICKET                              STATUS                       ELAPSED RUN
- ▾ aoc2015  13 open · 12 done                ⟳ autopilot 1e2423 · 0 of 11 merged · until 04:22
+ ▾ aoc2015  13 open · 12 done                ⟳ autopilot 1e2423 · 0 of 11 merged · 7h 31m left
    ⟳  20:51  01  Not Quite Lisp                      ⟳ implement                   3m 04s #8d73ff
    ›         02  I Was Told There Would Be No Math   next
    ·         03  Perfectly Spherical Houses          planned
@@ -22,7 +22,8 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
 ```
 
 - **The columns:** START is when the ticket's run started (from 90 columns), NO and TICKET the ticket, STATUS what it is doing or why it stopped, ELAPSED and RUN how long its run took and its id (from 80 columns).
-- **Below the lines** one line tells what the selected line holds beyond its columns: a ticket's full title, the tickets it comes after, its criteria and path; a run's stage, branch, agent and tokens, or its question or error; a pass's branch, start and chosen tickets. The line below it tells what happened last: a run starting a stage, asking or ending, a pass starting or ending. A message stands there for a while, so the keys stay in sight.
+- **A feature's head line** shows its open pass: how many tickets it merged, their mean time (`⌀ 6m 12s`) and how long it may still start tickets (`7h 31m left`; `time up` while its last ticket finishes).
+- **Below the lines** one line tells what the selected line holds beyond its columns: a ticket's full title, the tickets it comes after, its criteria and path; a run's stage, branch, agent and tokens, or its question or error; a pass's branch, start, the time it ends (`until 04:22`) and chosen tickets. The line below it tells what happened last: a run starting a stage, asking or ending, a pass starting or ending. A message stands there for a while, so the keys stay in sight.
 - **A feature's head line** counts its open and done tickets and shows its open [autopilot](autopilot.md) pass. Features with nothing open come last and are folded (`▸`). `space` on it folds or unfolds the feature.
 - **A ticket's line** has a mark, its number and title, and what it is doing or why it stopped.
   - With a run: `⟳` running (with its stage), `?` waiting for you, `●` ready to merge, `✗` failed, `■` cancelled, `⚠` interrupted.

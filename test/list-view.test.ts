@@ -205,6 +205,7 @@ describe("ticket times", () => {
     const tickets = [ticket("aoc", "01", "Not Quite Lisp"), ticket("aoc", "02", "No Math"), ticket("aoc", "03", "Houses")];
     const p = pass({
       maxTickets: 3,
+      deadline: at(23, 30),
       tickets: [
         { id: "aoc/01", number: "01", title: "Not Quite Lisp", path: "", result: "merged", startedAt: at(21, 24), endedAt: at(21, 30) },
         { id: "aoc/02", number: "02", title: "No Math", path: "", result: "merged", startedAt: at(21, 30), endedAt: at(21, 40) },
@@ -212,7 +213,8 @@ describe("ticket times", () => {
     });
     const rows = buildRows(input({ tickets, passes: [p] }));
     const lines = plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now, keys: "" }, 120, 14));
-    assert.match(lines, /⟳ autopilot p1 · 2 of 3 merged · ⌀ 8m 00s · until/);
+    assert.match(lines, /⟳ autopilot p1 · 2 of 3 merged · ⌀ 8m 00s · 1h 30m left/);
+    assert.match(plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now: at(23, 31), keys: "" }, 120, 14)), /⌀ 8m 00s · time up/, "past its time, while its last ticket finishes");
     assert.match(lines, /◆ {2}21:24 {2}01 {2}Not Quite Lisp +merged in pass p1 +6m 00s/);
     assert.match(lines, /◆ {2}21:30 {2}02 {2}No Math +merged in pass p1 +10m 00s/);
     const old = buildRows(input({ tickets, passes: [pass({ tickets: [{ id: "aoc/01", number: "01", title: "Not Quite Lisp", path: "", result: "merged" }] })] }));
@@ -239,7 +241,7 @@ describe("the detail line and the ticker", () => {
     });
     const rows = buildRows(input({ tickets: [t15], runs: [asking], passes: [pass({ only: ["aoc/15"], startedAt: 2_000 })] }));
     const text = (row: ListRow | undefined) => stripTerminalSequences(rowDetail(row));
-    assert.match(text(rows.find((r) => r.kind === "feature")), /^pass p1 · auto\/aoc-x ← main · started \d\d:\d\d · only 15$/);
+    assert.match(text(rows.find((r) => r.kind === "feature")), /^pass p1 · auto\/aoc-x ← main · started \d\d:\d\d · until \d\d:\d\d · only 15$/);
     assert.equal(text(rows.find((r) => r.id === "aoc/15")), "15 Science for Hungry People · after 14 · criteria 1/3 · ready-for-agent · .scratch/aoc/issues/15-x.md");
     assert.match(text(rows.find((r) => r.kind === "run")), /^#r7 · implement-ticket · \? Accept plan\? · run-r7 ← main · 07: Stocking$/);
     assert.match(stripTerminalSequences(lastEvent([asking], [pass({ startedAt: 2_000 })], 10_000)), /^\d\d:\d\d {2}#r7 07: Stocking asks: Accept plan\?$/);
