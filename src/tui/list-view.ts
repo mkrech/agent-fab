@@ -11,7 +11,7 @@ import type { RunState } from "../engine/types.ts";
 import { clock, heldByPass, passKeys } from "./autopilot-view.ts";
 import { type HeaderModel, matchesFilter, renderHeader, ticketMatchesFilter } from "./board-view.ts";
 import { elapsed, spinner, statusLine } from "./cards.ts";
-import { c, fit, formatDuration, formatRunCost, formatTokens, spread } from "./draw.ts";
+import { c, fit, formatDuration, formatRunCost, formatTokens, SELECTED_BG, STRIPE_BG, spread, withBg } from "./draw.ts";
 
 export type ListRow =
   /** A feature's head line: its counts and its open autopilot pass */
@@ -417,6 +417,23 @@ export interface ListModel extends HeaderModel {
   keys: string;
   /** The line above the keys: a message for a while, else the last event (see lastEvent) */
   ticker?: string;
+  /** false: no background on every other line and on the selected one (for light terminal themes) */
+  zebra?: boolean;
+}
+
+/**
+ * Which lines get the zebra stripe: every other ticket or run line, counted afresh below each
+ * feature's head line, its done line and the runs line, so a stripe never moves while scrolling
+ */
+export function zebraStripes(rows: readonly ListRow[]): boolean[] {
+  let n = 0;
+  return rows.map((row) => {
+    if (row.kind === "feature" || row.kind === "done" || row.kind === "runs") {
+      n = 0;
+      return false;
+    }
+    return n++ % 2 === 1;
+  });
 }
 
 // ---------------------------------------------------------------- Detail and ticker
@@ -513,7 +530,12 @@ export function renderList(model: ListModel, width: number, height: number): str
   const body = Math.max(1, height - out.length - 4);
   const [start, end] = rowWindow(model.rows.length, Math.max(0, model.selected), body);
   if (start > 0) out.push(fit(c.darkGray(`   ↑ ${start} more`), width));
-  for (let i = start; i < end; i++) out.push(rowLine(model.rows[i]!, width, i === model.selected, model.now));
+  const zebra = model.zebra !== false;
+  const stripes = zebra ? zebraStripes(model.rows) : [];
+  for (let i = start; i < end; i++) {
+    const line = rowLine(model.rows[i]!, width, i === model.selected, model.now);
+    out.push(zebra && i === model.selected ? withBg(line, SELECTED_BG) : stripes[i] ? withBg(line, STRIPE_BG) : line);
+  }
   if (end < model.rows.length) out.push(fit(c.darkGray(`   ↓ ${model.rows.length - end} more`), width));
   if (model.rows.length === 0) out.push(fit(c.darkGray(model.filter ? "   nothing matches the search" : "   no tickets (.scratch/*/issues/*.md) and no runs: n new ticket, N new run"), width));
   while (out.length < height - 4) out.push(" ".repeat(width));

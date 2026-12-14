@@ -26,6 +26,19 @@ export const c = {
 
 export { visibleWidth };
 
+/** Background colors for lines: every other line of the list (zebra), and the selected one */
+export const STRIPE_BG = "48;5;235";
+export const SELECTED_BG = "48;5;237";
+
+/**
+ * A line on a background color: set again after each reset inside the line, which would end it.
+ * The line should already be as wide as the screen (fit), so the color reaches the edge.
+ */
+export function withBg(line: string, bg: string): string {
+  const on = `${ESC}${bg}m`;
+  return `${on}${line.replaceAll(`${ESC}0m`, `${ESC}0m${on}`)}${ESC}0m`;
+}
+
 /** Truncate or pad to exactly `width` columns */
 export function fit(text: string, width: number): string {
   if (width <= 0) return "";

@@ -1,10 +1,12 @@
 // The repo's own agent-fab settings: .board/config.json, committed with the repo.
 //
-//   { "agent": "opencode" }
+//   { "agent": "opencode", "zebra": false }
 //
 // agent: the agent of nodes without an agent attribute, when neither --agent nor AGENT_FAB_AGENT
 // names one (default pi). Read when the board or its daemon starts; a running daemon keeps the
 // agent it started with.
+// zebra: false turns off the board list's background on every other line and on the selected one,
+// which suits dark terminal themes but not light ones (default true). Read when the board opens.
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +15,7 @@ export const CONFIG_FILE = join(".board", "config.json");
 
 export interface BoardConfig {
   agent?: string;
+  zebra?: boolean;
 }
 
 /** The repo's .board/config.json; {} without one. Throws, naming the file, when it is not valid */
@@ -26,9 +29,10 @@ export function readBoardConfig(repo: string): BoardConfig {
     throw new Error(`${file} is not valid JSON: ${(err as Error).message}`);
   }
   if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error(`${file} must hold a JSON object, e.g. {"agent": "opencode"}`);
-  const { agent } = data as Record<string, unknown>;
+  const { agent, zebra } = data as Record<string, unknown>;
   if (agent !== undefined && (typeof agent !== "string" || agent.trim() === "")) throw new Error(`${file}: agent must be the name of an agent, e.g. "opencode"`);
-  return agent === undefined ? {} : { agent: agent.trim() };
+  if (zebra !== undefined && typeof zebra !== "boolean") throw new Error(`${file}: zebra must be true or false`);
+  return { ...(agent === undefined ? {} : { agent: agent.trim() }), ...(zebra === undefined ? {} : { zebra }) };
 }
 
 /** Write .board/config.json (the directory .board/ must exist) */

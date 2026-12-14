@@ -25,6 +25,7 @@ describe(".board/config.json", () => {
     assert.deepEqual(readBoardConfig(repoWith("none")), {});
     assert.deepEqual(readBoardConfig(repoWith("oc", '{ "agent": " opencode " }')), { agent: "opencode" });
     assert.deepEqual(readBoardConfig(repoWith("other", '{ "something": 1 }')), {});
+    assert.deepEqual(readBoardConfig(repoWith("light", '{ "agent": "pi", "zebra": false }')), { agent: "pi", zebra: false });
     const written = repoWith("written");
     writeBoardConfig(written, { agent: "opencode" });
     assert.deepEqual(readBoardConfig(written), { agent: "opencode" });
@@ -35,6 +36,7 @@ describe(".board/config.json", () => {
     assert.throws(() => readBoardConfig(repoWith("array", '["opencode"]')), /must hold a JSON object/);
     assert.throws(() => readBoardConfig(repoWith("number", '{ "agent": 3 }')), /agent must be the name of an agent/);
     assert.throws(() => readBoardConfig(repoWith("empty", '{ "agent": "" }')), /agent must be the name of an agent/);
+    assert.throws(() => readBoardConfig(repoWith("zebra", '{ "zebra": "no" }')), /zebra must be true or false/);
   });
 
   it("comes after --agent and AGENT_FAB_AGENT, before pi", () => {
