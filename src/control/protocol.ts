@@ -13,6 +13,7 @@
 // Sockets live in one directory for all boards (default ~/.agent-fab/boards, AGENT_FAB_SOCKET_DIR),
 // one per repo, so a client finds every running board by listing it. Directory 0700, socket 0600.
 
+import type { AutoPass } from "../board/auto.ts";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -353,6 +354,8 @@ export interface BoardEvent {
   changed: RunState[];
   models: ModelCheckState;
   steerable: string[];
+  /** The autopilot's passes worth showing (since 0.10.0; only from a daemon) */
+  auto?: AutoPass[];
 }
 
 /**

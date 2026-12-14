@@ -3,6 +3,8 @@
 // the log of the run the watch view shows ("log" events), and sends every action as a "call".
 // Workflows are files: it lists them itself.
 
+import type { AutoPass } from "../board/auto.ts";
+import type { Autopilot } from "../board/board.ts";
 import { join } from "node:path";
 import type { Board, BoardRun } from "../board/board.ts";
 import { BOARD_DIR, type ModelCheckState, type WorkflowInfo, listWorkflowsOf, mergeTargetOf } from "../board/manager.ts";
@@ -24,6 +26,14 @@ export class RemoteBoard implements Board {
   private order: string[] = [];
   private modelState: ModelCheckState = { state: "unchecked" };
   private steerable = new Set<string>();
+  private passes: AutoPass[] = [];
+  /** The daemon's autopilot, through the socket (a daemon before 0.10.0 sends no passes) */
+  readonly autopilot: Autopilot = {
+    passes: () => this.passes,
+    preview: (feature) => this.client.autoPreview(feature),
+    start: (feature) => this.client.autoStart(feature),
+    act: (action, pass) => this.client.autoAction(action, pass),
+  };
   private readonly logs = new Map<string, { base: number; entries: LogEntry[]; watchers: number }>();
   private readonly listeners = new Set<() => void>();
 
@@ -73,6 +83,7 @@ export class RemoteBoard implements Board {
     this.order = e.ids;
     this.modelState = e.models;
     this.steerable = new Set(e.steerable);
+    this.passes = e.auto ?? [];
     this.notify();
   }
 

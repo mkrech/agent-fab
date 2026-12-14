@@ -68,6 +68,7 @@ The runs live in a daemon per repo, which `agent-fab` starts on demand. The boar
 | `D` | diff of a run |
 | `m` / `p` | merge / deliver as PR or MR |
 | `u` | update a finished run with its base branch |
+| `A` | [autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md): work through a feature's tickets unattended |
 | `d` / `x` / `r` | discard / cancel / resume a run |
 | `q` / `Q` | close the board, the runs keep going / stop the daemon and its runs |
 

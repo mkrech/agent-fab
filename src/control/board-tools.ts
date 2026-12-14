@@ -4,7 +4,7 @@
 // plugin (opencode-plugin/).
 
 import { existsSync } from "node:fs";
-import type { AutoPass, AutoStartOptions } from "../board/auto.ts";
+import { type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "../board/auto.ts";
 import { type Static, type TSchema, Type } from "typebox";
 import { basename, join } from "node:path";
 import { repoRoot } from "../exec/git.ts";
@@ -664,27 +664,6 @@ export async function runLog(params: { run: string; stages?: number; board?: str
  */
 // ---------------------------------------------------------------- autopilot
 
-/** A pass in board_status: what it did, why it stopped, and one line per ticket */
-export function formatPass(p: AutoPass): string[] {
-  const n = (result: string) => p.tickets.filter((t) => t.result === result).length;
-  const skipped = n("skipped");
-  const state = p.closed === "merged" ? `merged into ${p.from}` : (p.closed ?? p.status);
-  const lines = [`  pass ${p.id} ${p.feature}: ${state}, ${n("merged")} merged on ${p.branch}${skipped ? `, ${skipped} skipped` : ""}`];
-  if (p.reason && !p.closed) lines.push(`    ${p.reason}`);
-  if (p.status === "running") lines.push(`    ends after ${p.maxTickets} ticket(s) or at ${new Date(p.deadline).toLocaleTimeString()}`);
-  for (const t of p.tickets) {
-    const what = t.result === "running" ? `running as #${t.run}` : t.reason ? `${t.result}: ${t.reason}` : t.result;
-    lines.push(`    ${t.number} ${t.title}: ${what}`);
-  }
-  return lines;
-}
-
-/** The passes board_status shows: the open ones, and the last closed one if none is open */
-export function shownPasses(passes: readonly AutoPass[]): AutoPass[] {
-  const open = passes.filter((p) => !p.closed);
-  return open.length > 0 ? open : passes.slice(0, 1);
-}
-
 /**
  * The pass a tool acts on: the one named, or the only open one that `fits` (e.g. the running one)
  * on the boards; refuses when it is not clear which.
@@ -729,13 +708,8 @@ export async function startPass(
     return `Nothing for the autopilot in ${plan.feature} on ${board.label}: no ready ticket.${skipped.length ? `\n${skipped.join("\n")}` : ""}`;
   }
   if (!confirm) throw new Error(`Starting the autopilot ${NO_CONFIRM}`);
-  const message = [
-    `${board.label}: autopilot over ${plan.feature}, one ticket after another (if each succeeds):`,
-    ...plan.order.map((t) => `  ${t.number} ${t.title}`),
-    ...(skipped.length ? ["Not run:", ...skipped] : []),
-    `Each run that succeeds (checks, review) is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
-    `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
-  ];
+  const [head, ...rest] = describePlan(plan);
+  const message = [`${board.label}: ${head!.charAt(0).toLowerCase()}${head!.slice(1)}`, ...rest];
   if (!(await confirm("Start autopilot?", message.join("\n")))) return `The user declined to start the autopilot over ${plan.feature}.`;
   const pass = await withClient(board, (c) => c.autoStart(plan.feature, limits));
   const first = pass.current ? `; ticket ${pass.tickets.at(-1)?.number} runs as #${pass.current}` : "";

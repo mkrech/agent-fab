@@ -164,7 +164,7 @@ describe("AutoPilot", () => {
     const { manager, pilot } = pilotFor(repo, agent);
     let pass = await settled(pilot, await pilot.start("feat"));
     assert.equal(pass.status, "halted");
-    assert.match(pass.reason!, /^Run \w+ \(02: B\) failed: discard it \(d\), then resume the pass to run the ticket again$/);
+    assert.match(pass.reason!, /^Run \w+ \(02: B\) failed: discard the run \(d on its card, or board_discard\), then resume the pass to run the ticket again$/);
     assert.deepEqual(results(pass), ["01 merged", /* the failed run stays the current one */ `02 failed: run ${pass.current} failed`]);
     assert.equal(manager.get(pass.current!)?.state.status, "failed", "the run stays on the board");
 
@@ -246,7 +246,7 @@ describe("AutoPilot", () => {
 
     let pass = await settled(pilot, await pilot.start("feat"));
     assert.equal(pass.status, "halted");
-    await assert.rejects(pilot.merge(pass.id), new RegExp(`Run ${pass.current} \\(02: B\\) of pass ${pass.id} is still on the board \\(failed\\): discard it \\(d\\) first`));
+    await assert.rejects(pilot.merge(pass.id), new RegExp(`Run ${pass.current} \\(02: B\\) of pass ${pass.id} is still on the board \\(failed\\): discard the run first \\(d on its card, or board_discard\\)`));
     await manager.discard(pass.current!);
     // a look at the branch in a worktree of its own: git could not delete it after the merge
     const look = join(root, `look${n}`);
