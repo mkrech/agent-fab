@@ -29,7 +29,7 @@
 import { BOARD_TOOLS, type Confirm } from "../src/control/board-tools.ts";
 import { startedByFab } from "../src/env.ts";
 
-/** The permission action of the board tools that change something (answer, start, create, merge, discard, cancel) */
+/** The permission action of the board tools that change something (all but board_status, board_diff and board_log) */
 export const PERMISSION_ACTION = "agent-fab";
 
 /** The parts of opencode's plugin context this plugin uses (see @opencode/plugin, Plugin.Context) */
