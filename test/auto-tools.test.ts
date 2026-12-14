@@ -244,6 +244,7 @@ describe("the autopilot on the board", () => {
       await until(() => /Start autopilot/.test(screen(app)), "the plan again");
       app.handleInput("y");
       await until(() => daemon.auto.list().some((p) => p.feature === "ui"), "the pass");
+      const passesBefore = daemon.auto.list().length - 1;
       const pass = await settled(daemon.auto.list().find((p) => p.feature === "ui")!.id);
       await until(() => /finished, 1 merged/.test(screen(app)), "the overview");
       assert.match(screen(app), new RegExp(`✓ Autopilot pass ${pass.id} over ui started on ${pass.branch}`), "in the bottom line for a while");
@@ -254,6 +255,10 @@ describe("the autopilot on the board", () => {
       assert.match(overview, new RegExp(`to look first: git log main\\.\\.${pass.branch}`));
       assert.match(overview, /m merge {2}p PR {2}d discard {2}esc back/, "no new pass until this one is taken over");
       assert.doesNotMatch(overview, /x stop|r resume/);
+      app.handleInput("s");
+      await until(() => screen(app).includes(`Pass ${pass.id} (ui) is finished, not taken over yet`), "s says why no new pass starts");
+      assert.equal(daemon.auto.list().length, passesBefore + 1, "and starts none");
+      (app as unknown as { message?: unknown }).message = undefined;
 
       app.handleInput("\x1b");
       assert.match(screen(app).split("\n")[1]!, /✓ autopilot ui · 1 merged · take it over {2}A$/, "the header names the open pass");
