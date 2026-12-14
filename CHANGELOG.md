@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.10.2] - 2026-12-14
 
 - Changed: tickets an autopilot pass merged, not taken over yet, move out of the open ones in the backlog: below a line `── autopilot <pass> ──` above the done tickets, on flat cards with `◆ merged`, counted apart in the header (`Backlog 23 ◆2 ✓0`)
 
