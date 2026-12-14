@@ -26,7 +26,7 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
 - **A feature's head line** counts its open and done tickets and shows its open [autopilot](autopilot.md) pass. Features with nothing open come last and are folded (`▸`). `space` on it folds or unfolds the feature.
 - **A ticket's line** has a mark, its number and title, and what it is doing or why it stopped.
   - With a run: `⟳` running (with its stage), `?` waiting for you, `●` ready to merge, `✗` failed, `■` cancelled, `⚠` interrupted.
-  - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet, `›` and `·` what a running pass takes next.
+  - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet (with when its run started and how long it took), `›` and `·` what a running pass takes next.
   - The open pass's merged tickets come first, in the order it merged them, then the others by number.
 - **Done tickets** are one line per feature, `✓ n done`. `t` (or `⏎` on that line) lists them below it.
 - **Runs without a ticket** (`N`) are in a block of their own at the end.
