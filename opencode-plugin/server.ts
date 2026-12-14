@@ -8,11 +8,15 @@
 //   board_cancel         tool: cancel an active run, keeping its worktree, after the user allows it
 //   board_diff           tool: a run's changes against its base branch
 //   board_log            tool: a run's stages, last agent response and command output
+//   board_update         tool: bring a finished run up to date with its base, after the user allows it
+//   board_resume         tool: resume an interrupted or cancelled run, after the user allows it
+//   board_steer          tool: send a running agent a message (now or as follow-up), after the user allows it
+//   board_deliver        tool: deliver a finished run as a pull/merge request, after the user allows it
 // Boards are found through their control sockets (src/control/), so any agent-fab started anywhere on
 // this machine is reachable. When opencode runs in a repo set up for agent-fab (it has .board/) whose
 // daemon is not running, the tools start it first (AGENT_FAB_AUTOSTART=0 turns that off).
 //
-// Answering, starting, creating, merging, discarding and cancelling ask through opencode's permissions (action "agent-fab"). opencode allows any
+// Answering, starting, creating, merging, discarding, cancelling, updating, resuming, steering and delivering ask through opencode's permissions (action "agent-fab"). opencode allows any
 // action by default, so the plugin turns that allow into ask; with the plugin option
 // { "confirm": false } it keeps opencode's decision (then a permission rule for "agent-fab" decides).
 //

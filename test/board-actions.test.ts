@@ -1,6 +1,7 @@
 // board_merge, board_discard and board_cancel of the pi extension (and with them the opencode plugin,
 // which offers the same BOARD_TOOLS): they act through the repo's daemon after the user confirms,
-// and refuse what the board's keys refuse. board_diff, board_log and board_status only read.
+// and refuse what the board's keys refuse; so do board_update, board_resume, board_steer and
+// board_deliver. board_diff, board_log and board_status only read.
 // A real daemon on a git repo, fake pi.
 
 import assert from "node:assert/strict";
@@ -11,7 +12,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
 import { RunManager } from "../src/board/manager.ts";
-import { formatRun } from "../src/control/board-tools.ts";
+import { duration, formatRun } from "../src/control/board-tools.ts";
 import { type RunSummary, socketPath } from "../src/control/protocol.ts";
 import { startControlServer } from "../src/control/server.ts";
 import { type Daemon, startDaemon } from "../src/daemon.ts";
@@ -45,6 +46,16 @@ const DELIVER_WORKFLOW = `digraph Deliver {
   pr [script="echo '{\\"outcome\\":\\"succeeded\\",\\"context_updates\\":{\\"pr_url\\":\\"${PR_URL}\\"}}'", output_schema="routing"]
   start -> pr
   pr -> exit [condition="outcome=succeeded"]
+}`;
+
+/** Update: merge in the base, nothing to resolve in these tests */
+const UPDATE_WORKFLOW = `digraph Update {
+  graph [goal="Up to date with {{ inputs.base }}"]
+  start [shape=Mdiamond]
+  exit [shape=Msquare]
+  merge_base [script="git merge --no-edit \\"$AGENT_FAB_BASE_BRANCH\\""]
+  start -> merge_base
+  merge_base -> exit [condition="outcome=succeeded"]
 }`;
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-board-actions-")));
@@ -131,6 +142,7 @@ before(async () => {
   writeFileSync(join(repo, "README.md"), "# app\n");
   writeFileSync(workflow, MINI_WORKFLOW);
   writeFileSync(join(repo, ".board", "workflows", "lib", "deliver-pr.dot"), DELIVER_WORKFLOW);
+  writeFileSync(join(repo, ".board", "workflows", "lib", "update.dot"), UPDATE_WORKFLOW);
   git("add", "-A");
   git("commit", "-q", "-m", "init");
   manager = new RunManager({ repo, executors });
@@ -172,12 +184,20 @@ describe("board_merge", () => {
     // beta started before alpha landed: not merged, and nothing asked
     const notAsked: string[] = [];
     const stale = await call("board_merge", { run: beta.id }, confirming(true, notAsked));
-    assert.match(stale, /is not merged: main has \d+ new commit\(s\) since it started\. .*update it on the board with u/);
+    assert.match(stale, /is not merged: main has \d+ new commit\(s\) since it started\. .*update it first \(board_update, or u on the board/);
     assert.deepEqual(notAsked, []);
     assert.ok(existsSync(beta.worktree));
     // board_status shows it from now on
-    assert.match(await call("board_status", {}), new RegExp(`#${beta.id} .*\\n(.*\\n)*?     ⚠ main moved \\(\\+\\d+\\): update it on the board with u before merging`));
-    await call("board_discard", { run: beta.id });
+    assert.match(await call("board_status", {}), new RegExp(`#${beta.id} .*\\n(.*\\n)*?     ⚠ main moved \\(\\+\\d+\\): update it \\(board_update, u on the board\\) before merging`));
+
+    // board_update brings it up to date after the user confirms; then it merges
+    const updateAsked: string[] = [];
+    assert.match(await call("board_update", { run: beta.id }, confirming(false, updateAsked)), /declined to update/);
+    assert.match(updateAsked[0]!, new RegExp(`^Update run\\?\\napp: #${beta.id} beta\\nmain has \\d+ new commit\\(s\\) since this run started\\.\\nMerge main into ${beta.branch}, then run checks and review again\\. The run goes back to Verify`));
+    assert.match(await call("board_update", { run: beta.id }), new RegExp(`Updating #${beta.id} \\(beta\\) with main on app`));
+    await waitFor(() => status(beta.id) === "succeeded" && manager.get(beta.id)!.state.history.some((h) => h.nodeId === "update/merge_base" && h.status === "succeeded"));
+    assert.match(await call("board_merge", { run: beta.id }), /Merged .* into main/);
+    assert.equal(readFileSync(join(repo, "beta.txt"), "utf8"), "beta\n");
   });
 
   it("refuses what m refuses, unknown runs, and without a UI", { timeout: 30_000 }, async () => {
@@ -304,6 +324,81 @@ describe("board_diff, board_log and board_status", () => {
   });
 });
 
+describe("board_update, board_resume, board_steer, board_deliver", () => {
+  it("refuse what u, r and p refuse", { timeout: 30_000 }, async () => {
+    const run = await startRun("held refuse");
+    await assert.rejects(call("board_update", { run: run.id }), /cannot be updated: The run is still active/);
+    await assert.rejects(call("board_resume", { run: run.id }), /cannot be resumed: Only interrupted or cancelled runs can be resumed/);
+    await assert.rejects(call("board_deliver", { run: run.id }), /cannot be delivered: The run is still active/);
+    held.get("held refuse")!();
+    await waitFor(() => status(run.id) === "succeeded");
+    await assert.rejects(call("board_steer", { run: run.id, text: "faster" }), /is not running \(succeeded\): only a running agent can be steered/);
+    await assert.rejects(call("board_resume", { run: run.id }, { hasUI: false, cwd: root, ui: { confirm: async () => true } }), /cannot be resumed/);
+    await call("board_discard", { run: run.id });
+  });
+
+  it("resumes a cancelled run after the user confirms", { timeout: 30_000 }, async () => {
+    const run = await startRun("held resume");
+    await call("board_cancel", { run: run.id });
+    await waitFor(() => status(run.id) === "cancelled");
+    held.delete("held resume");
+
+    const asked: string[] = [];
+    assert.match(await call("board_resume", { run: run.id }, confirming(false, asked)), /declined to resume/);
+    assert.match(asked[0]!, new RegExp(`^Resume run\\?\\napp: #${run.id} held resume \\(cancelled\\)\\nContinue it at implement, in its worktree ${run.worktree}\\. Its agent works again`));
+    assert.equal(status(run.id), "cancelled");
+
+    assert.match(await call("board_resume", { run: run.id }), new RegExp(`Resumed #${run.id} \\(held resume\\) at implement on app`));
+    await waitFor(() => held.has("held resume"));
+    held.get("held resume")!();
+    await waitFor(() => status(run.id) === "succeeded");
+    await call("board_discard", { run: run.id });
+  });
+
+  it("sends a running agent the user's message, now or as a follow-up", { timeout: 30_000 }, async () => {
+    const run = await startRun("held steer");
+    await assert.rejects(call("board_steer", { run: run.id, text: "  " }), /needs the text to send/);
+    await assert.rejects(call("board_steer", { run: run.id, text: "x", mode: "later" }), /mode is "steer" or "followUp", not "later"/);
+
+    const asked: string[] = [];
+    assert.match(await call("board_steer", { run: run.id, text: "Use tabs" }, confirming(false, asked)), /declined to send/);
+    assert.equal(asked[0], `Steer run?\napp: #${run.id} held steer (running at implement)\nSend it to the agent now; it may change what it is doing:\nUse tabs`);
+    assert.match(await call("board_steer", { run: run.id, text: "Use tabs" }), new RegExp(`Steered #${run.id} \\(held steer\\) on app`));
+    assert.match(await call("board_steer", { run: run.id, text: "Then add a test", mode: "followUp" }), /Queued a follow-up for #/);
+    const said = manager.get(run.id)!.log.filter((e) => e.kind === "user").map((e) => e.text);
+    assert.deepEqual(said, ["steer › Use tabs", "follow-up › Then add a test"]);
+
+    held.get("held steer")!();
+    await waitFor(() => status(run.id) === "succeeded");
+    await call("board_discard", { run: run.id });
+  });
+
+  it("does not ask while the run runs a command instead of an agent", { timeout: 30_000 }, async () => {
+    const slow = join(repo, ".board", "workflows", "slow.dot");
+    writeFileSync(slow, `digraph Slow {\n  start [shape=Mdiamond]\n  exit [shape=Msquare]\n  wait [script="sleep 2"]\n  start -> wait -> exit\n}`);
+    const s = await manager.createRun(slow, "slow", {});
+    await waitFor(() => manager.get(s.id)?.state.currentNode === "wait");
+    const asked: string[] = [];
+    await assert.rejects(call("board_steer", { run: s.id, text: "hurry" }, confirming(true, asked)), /has no agent working right now/);
+    assert.deepEqual(asked, []);
+    await waitFor(() => status(s.id) !== "running");
+    await call("board_discard", { run: s.id });
+  });
+
+  it("delivers a finished run as a pull request after the user confirms", { timeout: 30_000 }, async () => {
+    const run = await startRun("zeta");
+    const asked: string[] = [];
+    assert.match(await call("board_deliver", { run: run.id }, confirming(false, asked)), /declined to deliver/);
+    assert.match(asked[0]!, new RegExp(`^Open pull request\\?\\napp: #${run.id} zeta.*\\nPush ${run.branch} to origin and open a pull/merge request against main\\. agent-fab then waits for CI`));
+
+    assert.match(await call("board_deliver", { run: run.id }), new RegExp(`Delivering #${run.id} \\(zeta\\) on app`));
+    await waitFor(() => status(run.id) === "succeeded" && manager.get(run.id)?.state.context.pr_url === PR_URL);
+    assert.match(await call("board_status", { run: run.id }), new RegExp(`PR: ${PR_URL}`));
+    await assert.rejects(call("board_deliver", { run: run.id }), /cannot be delivered: The run was already delivered/);
+    await call("board_discard", { run: run.id, as: "delivered" });
+  });
+});
+
 describe("formatRun", () => {
   const run = (over: Partial<RunSummary>): RunSummary => ({
     id: "a1b2c3",
@@ -320,6 +415,10 @@ describe("formatRun", () => {
     ...over,
   });
   const text = (over: Partial<RunSummary>) => formatRun(run(over), false).join("\n");
+
+  it("formats durations", () => {
+    assert.deepEqual([duration(400), duration(59_400), duration(200_000), duration(3_900_000)], ["0s", "59s", "3m 20s", "1h 5m"]);
+  });
 
   it("shows the base check only where the board's card does: finished runs merged locally", () => {
     assert.match(text({}), /up to date with main/);
@@ -342,6 +441,7 @@ describe("board actions on a board without a daemon", () => {
       await waitFor(() => m.get(s.id)?.state.status === "succeeded");
       await assert.rejects(call("board_discard", { run: s.id, board: "nodaemon/app" }), /runs without a daemon \(agent-fab --no-daemon\): do this on the board itself/);
       await assert.rejects(call("board_diff", { run: s.id, board: "nodaemon/app" }), /runs without a daemon/);
+      await assert.rejects(call("board_resume", { run: s.id, board: "nodaemon/app" }), /runs without a daemon/);
       // its log needs no daemon; the demo has no worktrees to look for
       const log = await call("board_log", { run: s.id, board: "nodaemon/app" });
       assert.match(log, /Stages \(3\):/);

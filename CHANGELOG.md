@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: the board tools `board_update`, `board_resume`, `board_steer` and `board_deliver` in pi and opencode: bring a finished run up to date with its base branch, resume an interrupted or cancelled run, send a running agent a message (now or as a follow-up), and deliver a finished run as a pull/merge request, as `u`, `r`, the watch view and `p` on the board. Each refuses what the board refuses and asks you first; `board_merge` and `board_cancel` now point to `board_update` and `board_resume`
+
 ## [0.8.4] - 2026-12-14
 
 - Fixed: pi 1.10 no longer warns on every command that agent-fab declares host-provided packages as dependencies. `@earendil-works/pi-tui` and `typebox` are now peer dependencies with the range `"*"`: in pi the extension uses pi's own copies, and `npm install -g agent-fab` and opencode still install them for the CLI and the opencode plugin (npm 7 and later install peer dependencies; with `--legacy-peer-deps` or yarn 1 install them yourself)
