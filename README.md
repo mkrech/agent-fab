@@ -2,7 +2,7 @@
 
 **Your tickets go in. Reviewed, mergeable code comes out. You go to bed.**
 
-agent-fab is a Kanban board in the terminal that runs your tickets through workflows powered by a coding agent: [pi](https://pi.dev) or [opencode](https://opencode.ai). Every run gets its own git worktree and its own agent sessions. agent-fab was called pi-fab up to version 0.6. You watch the cards move from Backlog to Merge, step in where a human decision is needed, and merge the result or open it as a PR. Everything else happens without you, also after you close the board: the runs belong to a daemon per repo.
+agent-fab is a board in the terminal that runs your tickets through workflows powered by a coding agent: [pi](https://pi.dev) or [opencode](https://opencode.ai). Every run gets its own git worktree and its own agent sessions. agent-fab was called pi-fab up to version 0.6. You see each ticket of a feature on a line with its run, step in where a human decision is needed, and merge the result or open it as a PR. Everything else happens without you, also after you close the board: the runs belong to a daemon per repo.
 
 [![agent-fab demo in Herdr: the board above with a plan gate open, a pi session below that is told about the gate](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.gif)](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.mp4)
 
@@ -55,14 +55,16 @@ The runs live in a daemon per repo, which `agent-fab` starts on demand. The boar
 
 1. **Write tickets.** `n` on the board, `/to-tickets` from [Matt Pocock's skills](https://github.com/mattpocock/skills), or ask pi. They are Markdown files in `.scratch/<feature>/issues/` and show up in the backlog.
 2. **Start a run.** `s` on a ready ticket runs `implement-ticket` in its own worktree: implement, checks with fix loop, review against the acceptance criteria. `N` starts any other workflow without a ticket. Close the board whenever you like; the run goes on.
-3. **Step in where needed.** Gates and questions wait in Pending (`a` answers), `w` watches a run live and steers it, `D` shows its diff.
-4. **Merge or deliver.** `m` merges a finished run into your branch, `p` opens it as a GitHub PR or GitLab MR and waits for CI. `implement-ticket` resolves the ticket on the run's branch, so it moves below `── done ──` once the run is merged.
+3. **Step in where needed.** A run waiting for an answer is marked `?` (`tab` goes to the next line that waits for you, `a` answers), `w` watches a run live and steers it, `D` shows its diff.
+4. **Merge or deliver.** `m` merges a finished run into your branch, `p` opens it as a GitHub PR or GitLab MR and waits for CI. `implement-ticket` resolves the ticket on the run's branch, so it joins the feature's done tickets once the run is merged.
 
 | Key | Effect |
 |---|---|
-| `←→` `↑↓` | select column and card |
+| `↑↓` | select a line: a ticket with its run, or a feature with its autopilot pass |
+| `tab` | the next line that waits for you |
+| `v` | the kanban board instead of the list (for now) |
 | `n` / `N` | new ticket / new run without a ticket |
-| `s` | start a ticket; on a run: watch and steer |
+| `s` | start a ticket; on a feature: the autopilot over it; on a run: watch and steer |
 | `⏎` | details of a run or ticket |
 | `a` | answer a gate or question |
 | `D` | diff of a run |

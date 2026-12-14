@@ -61,7 +61,7 @@ export function openPass(passes: readonly AutoPass[]): AutoPass | undefined {
 export const PASS_CARD_HEIGHT = 6;
 
 /** "07:05": short enough for a narrow card, whatever the locale */
-function clock(ms: number): string {
+export function clock(ms: number): string {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
@@ -157,10 +157,12 @@ export function renderAutopilot(
   const keys = [
     passes.length > 1 ? "←→ pass" : "",
     lines.length > body ? `↑↓ ${SCROLL_HINT} scroll` : "",
-    current ? (can.runFirst ? "⏎ run (d there discards it, then m/p/d here)" : "⏎ run") : "",
+    current ? "⏎ run" : "",
     can.stop ? "x stop" : "",
     can.resume ? "r resume" : "",
     can.takeOver ? (sel && merged(sel) === 0 ? "d discard" : "m merge  p PR  d discard") : "",
+    // its run is still there: d discards both (the dialog says so); m and p wait for the run
+    can.runFirst ? `d discard pass and #${current}` : "",
     // one open pass at a time: a new one only once this one is taken over or discarded, or if it
     // merged nothing and its run is off the board (the new one discards it then)
     passes.some((p) => !p.closed && (!emptyPass(p) || (p.current !== undefined && onBoard(p.current)))) ? "" : "s new pass",
