@@ -475,17 +475,22 @@ export async function updateRun(params: { run: string; board?: string }, confirm
   if (blocker) throw new Error(`Run #${r.id} cannot be updated: ${blocker}`);
   if (!confirm) throw new Error(`Updating a run ${NO_CONFIRM}`);
   // asked from git now: the run list only has the board's last check
-  const stale = await boardCall<{ behind: number; conflicts: string[] } | null>(board, "needsUpdate", r.id).catch(() => null);
-  const behind = stale
-    ? `${base} has ${stale.behind} new commit(s) since this run started${stale.conflicts.length > 0 ? `; they conflict with it in ${stale.conflicts.join(", ")}, an agent resolves that` : ""}.`
-    : `${base} has no new commits for this run: the update only runs its checks and review again.`;
+  const stale = await boardCall<{ behind: number; conflicts: string[] } | null>(board, "needsUpdate", r.id).catch((err: Error) => err);
   const ok = await confirm(
     "Update run?",
-    `${board.label}: #${r.id} ${r.title}\n${behind}\nMerge ${base} into ${r.branch ?? "the run's branch"}, then run checks and review again. The run goes back to Verify; merge it afterwards.`,
+    `${board.label}: #${r.id} ${r.title}\n${baseNote(base, stale)}\nMerge ${base} into ${r.branch ?? "the run's branch"}, then run checks and review again. The run goes back to Verify; merge it afterwards.`,
   );
   if (!ok) return `The user declined to update #${r.id}.`;
   await boardCall(board, "update", r.id);
   return `Updating #${r.id} (${r.title}) with ${base} on ${board.label}: it runs checks and review again. board_status shows where it stands; merge it with board_merge once it is done.`;
+}
+
+/** What the update brings in, for its question: needsUpdate's answer, or why it could not be asked */
+export function baseNote(base: string, stale: { behind: number; conflicts: string[] } | null | Error): string {
+  if (stale instanceof Error) return `Whether ${base} moved could not be checked (${stale.message}).`;
+  if (!stale) return `${base} has no new commits for this run: the update only runs its checks and review again.`;
+  const conflicts = stale.conflicts.length > 0 ? `; they conflict with it in ${stale.conflicts.join(", ")}, an agent resolves that` : "";
+  return `${base} has ${stale.behind} new commit(s) since this run started${conflicts}.`;
 }
 
 /**

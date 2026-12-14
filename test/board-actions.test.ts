@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
 import { RunManager } from "../src/board/manager.ts";
-import { duration, formatRun } from "../src/control/board-tools.ts";
+import { baseNote, duration, formatRun } from "../src/control/board-tools.ts";
 import { type RunSummary, socketPath } from "../src/control/protocol.ts";
 import { startControlServer } from "../src/control/server.ts";
 import { type Daemon, startDaemon } from "../src/daemon.ts";
@@ -415,6 +415,12 @@ describe("formatRun", () => {
     ...over,
   });
   const text = (over: Partial<RunSummary>) => formatRun(run(over), false).join("\n");
+
+  it("says what an update brings in, and when it could not be checked", () => {
+    assert.equal(baseNote("main", { behind: 2, conflicts: ["a.ts"] }), "main has 2 new commit(s) since this run started; they conflict with it in a.ts, an agent resolves that.");
+    assert.equal(baseNote("main", null), "main has no new commits for this run: the update only runs its checks and review again.");
+    assert.equal(baseNote("main", new Error("git failed")), "Whether main moved could not be checked (git failed).");
+  });
 
   it("formats durations", () => {
     assert.deepEqual([duration(400), duration(59_400), duration(200_000), duration(3_900_000)], ["0s", "59s", "3m 20s", "1h 5m"]);
