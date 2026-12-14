@@ -1,6 +1,10 @@
 # Changelog
 
-What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update`.
+What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
+
+## [Unreleased]
+
+- Docs: the pi extension updates with `pi update --extensions`; `pi update` alone skips extensions in current pi versions
 
 ## [0.8.2] - 2026-12-14
 
