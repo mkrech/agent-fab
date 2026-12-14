@@ -18,6 +18,7 @@ import { BoardClient } from "../src/control/client.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
 import { Backlog, type Ticket } from "../src/board/backlog.ts";
 import { heldByPass, orderBacklog } from "../src/tui/autopilot-view.ts";
+import { renderBoard } from "../src/tui/board-view.ts";
 import { BoardApp } from "../src/tui/app.ts";
 import { stripTerminalSequences, type Terminal, type TUI } from "@earendil-works/pi-tui";
 import { socketPath } from "../src/control/protocol.ts";
@@ -262,6 +263,11 @@ describe("the autopilot on the board", () => {
 
       app.handleInput("\x1b");
       assert.match(screen(app).split("\n")[1]!, /✓ autopilot ui · 1 merged · take it over {2}A$/, "the header names the open pass");
+      assert.match(
+        screen(app),
+        new RegExp(`● Backlog 3 ◆1 ✓2 [^\\n]*\\n┌─+┐ [^\\n]*\\n│◆ autopilot ui · ${pass.id} +│[^\\n]*\\n│✓ finished · 1 merged +│[^\\n]*\\n│no ready ticket left +│[^\\n]*\\n│ +\\[A\\] take over│[^\\n]*\\n└─+┘[^\\n]*\\n┌▶?─+┐`),
+        "the open pass on top of the backlog, above the open tickets",
+      );
       // ui 01 is still ready-for-agent in main, but done on the collection branch: not started again
       await backlog.refresh();
       assert.equal(backlog.get("ui/01")!.state, "ready");
@@ -303,6 +309,16 @@ describe("the autopilot on the board", () => {
     assert.deepEqual(orderBacklog(tickets, new Map()).map((x) => x.id), tickets.map((x) => x.id), "no pass: as it was");
   });
 
+  it("leaves the pass card out of a board too short for it and a ticket card", () => {
+    const pass = { id: "p1", feature: "calc", status: "finished", reason: "no ready ticket left", tickets: [] } as unknown as AutoPass;
+    const ticket = { id: "calc/01", feature: "calc", number: "01", title: "Add", status: "ready-for-agent", state: "ready", criteria: { total: 0, done: 0 }, warnings: [] } as unknown as Ticket;
+    const model = { runs: [], tickets: [ticket], selectedColumn: 0, filter: "", filterActive: false, repoLabel: "r", now: 0, demo: false, pass };
+    const plain = (height: number) => renderBoard(model, 120, height).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+    assert.match(plain(19), /│◆ autopilot calc · p1 +│[\s\S]*│calc · 01 /, "card, then the ticket");
+    assert.doesNotMatch(plain(18), /◆ autopilot/);
+    assert.match(plain(18), /│calc · 01 /);
+  });
+
   it("x stops a running pass, r resumes it; a board without a daemon has no autopilot", async () => {
     const running = { id: "p1", feature: "calc", branch: "auto/calc-x", from: "main", workflowPath: "", maxTickets: 10, deadline: Date.now() + 3600_000, startedAt: 0, status: "running", current: "abc", tickets: [{ id: "calc/01", number: "01", title: "Add", path: "", result: "running", run: "abc" }] } as AutoPass;
     let passes: AutoPass[] = [running];
@@ -329,6 +345,7 @@ describe("the autopilot on the board", () => {
       },
     });
     assert.match(screen(app).split("\n")[1]!, /⟳ autopilot calc · 0 merged · #abc {2}A$/);
+    assert.match(screen(app), /│◆ autopilot calc · p1 +│[^\n]*\n│⟳ running · 0 merged · #abc +│[^\n]*\n│at most 10 · until \d\d:\d\d +│[^\n]*\n│ +\[A\] watch│/);
     app.handleInput("A");
     assert.match(screen(app), /01 Add: running as #abc/);
     assert.match(screen(app), /⏎ run {2}x stop {2}esc back/, "no new pass while one runs, no take-over");
@@ -359,6 +376,9 @@ describe("the autopilot on the board", () => {
     app.handleInput("n");
     await until(() => acted.length === 2, "resume");
     assert.deepEqual(acted, ["stop p1", "resume p1"]);
+    app.handleInput("\x1b");
+    assert.match(screen(app), /│⏸ stopped · 0 merged +│[^\n]*\n│stopped by the user +│[^\n]*\n│ +\[A\] resume or take over│/);
+    app.handleInput("A");
     app.handleInput("p");
     assert.match(dialog(app), /Push auto\/calc-x \(0 ticket\(s\)\) and open a pull\/merge request into main, listing its tickets\?/);
     app.handleInput("y");

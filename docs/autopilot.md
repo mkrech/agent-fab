@@ -20,7 +20,7 @@ One pass is open at a time per repo: a new one starts only once the last one is 
 
 ## In the morning
 
-The board's header shows the open pass (`⟳` running, `⏸` halted or stopped, `✓` finished, ready to take over); `A` opens its overview: how many tickets were merged on which branch, why it ended, and one line per ticket (merged, skipped with why, failed, running). `board_status` and `agent-fab status` show the same. On the board, the keys below are in the overview: `r`, `x`, `m`, `d`.
+The board shows the open pass on a card on top of the backlog, above the open tickets: its state (`⟳` running, `⏸` halted or stopped, `✓` finished, ready to take over), how many tickets it merged and why it ended, and `[A] watch`, `[A] take over` or `[A] resume or take over`. The header names it too, also when the backlog is scrolled away; `A` opens its overview: how many tickets were merged on which branch, why it ended, and one line per ticket (merged, skipped with why, failed, running). `board_status` and `agent-fab status` show the same. On the board, the keys below are in the overview: `r`, `x`, `m`, `d`.
 
 - **Halted at a failed run:** look at it (`⏎` in the overview, or `board_log`, `board_diff`), discard it (`d` on the run or `board_discard`), then resume the pass (`r` in the overview or `board_auto_resume`): the ticket runs again. Without discarding, the pass halts at the same run again.
 - **Stopped or interrupted** (`x` in the overview, `board_auto_stop`, or the daemon stopped): `r` or `board_auto_resume` continues the run where it was.

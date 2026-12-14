@@ -5,6 +5,8 @@ import { BOARD_COLUMNS, type BoardColumn, COLUMNS, type Column, columnFor, sortR
 import type { RunState } from "../engine/types.ts";
 import type { ModelCheckState } from "../board/manager.ts";
 import { COLUMN_COLOR, cardHints, diffText, elapsed, nodeBadge, statusLine } from "./cards.ts";
+import type { AutoPass } from "../board/auto.ts";
+import { PASS_CARD_HEIGHT, renderPassCard } from "./autopilot-view.ts";
 import { box, c, fit, formatTotalCost, spread, wrapText } from "./draw.ts";
 
 export const CARD_HEIGHT = 8;
@@ -39,6 +41,8 @@ export interface BoardModel {
   hasAutopilot?: boolean;
   /** Tickets merged in an open autopilot pass, and the pass (see heldByPass): below a line of their own */
   held?: ReadonlyMap<string, string>;
+  /** The open autopilot pass (see openPass): a card on top of the backlog, kept there while it scrolls */
+  pass?: AutoPass;
 }
 
 /** The model check in the header: quiet when ok, a note while checking, red on a failure */
@@ -237,6 +241,9 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
       c.gray(String(items.length - doneCount - heldCount)) + (heldCount > 0 ? c.cyan(` ◆${heldCount}`) : "") + (doneCount > 0 ? c.darkGray(` ✓${doneCount}`) : "");
     const header = `${color("●")} ${isSelectedCol ? c.bold(c.white(col.title)) : c.white(col.title)} ${count}`;
     const lines = [fit(` ${header}`, colWidth)];
+    // the open pass comes first: a new one waits until it is taken over; on a board too short for
+    // it and a ticket card below it, the header names it alone
+    if (col.id === "backlog" && model.pass && bodyHeight - 1 - PASS_CARD_HEIGHT >= CARD_HEIGHT) lines.push(...renderPassCard(model.pass, colWidth));
     const selIndex = items.findIndex((r) => r.id === model.selectedId);
     // in the backlog a line stands above the first done ticket ("── done ──") and above the first
     // ticket of each autopilot pass ("── autopilot <pass> ──"); it counts with that card
@@ -250,7 +257,9 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
       return prev && isHeld(prev) && held.get(prev.id) === pass ? undefined : `autopilot ${pass}`;
     };
     const heights = items.map((item, i) => cardHeight(item as RunState | Ticket, col.id, isHeld(item)) + (lineAbove(i) ? 1 : 0));
-    const [offset, end] = cardWindow(heights, selIndex, bodyHeight - 1);
+    // with cards below the window, its last line says "↓ n more": keep that line free of cards
+    let [offset, end] = cardWindow(heights, selIndex, bodyHeight - lines.length);
+    if (end < items.length) [offset, end] = cardWindow(heights, selIndex, bodyHeight - lines.length - 1);
     if (offset > 0) lines[0] = spread(lines[0]!, c.darkGray(`↑${offset} `), colWidth);
     const visible = items.slice(offset, end);
     for (const [i, item] of visible.entries()) {

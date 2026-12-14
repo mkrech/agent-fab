@@ -1,9 +1,10 @@
-// The autopilot on the board: a note in the header while a pass is open, and the overview (A)
-// with its passes, one line per ticket, and the keys to stop, resume, merge or discard one.
+// The autopilot on the board: a note in the header and a card on top of the backlog while a pass
+// is open, and the overview (A) with its passes, one line per ticket, and the keys to stop, resume,
+// merge or discard one.
 
 import { type AutoPass, formatPass } from "../board/auto.ts";
 import { type Ticket, isDone } from "../board/backlog.ts";
-import { c, fit, spread } from "./draw.ts";
+import { box, c, fit, spread } from "./draw.ts";
 import { SCROLL_HINT } from "./scroll.ts";
 
 /**
@@ -51,9 +52,44 @@ function merged(p: AutoPass): number {
 }
 
 /** The header note: the open pass and what it waits for; "" when none is open */
+/** The open pass the board shows: the running one, else the first one not taken over */
+export function openPass(passes: readonly AutoPass[]): AutoPass | undefined {
+  const open = passes.filter((p) => !p.closed);
+  return open.find((x) => x.status === "running") ?? open[0];
+}
+
+export const PASS_CARD_HEIGHT = 6;
+
+/** "07:05": short enough for a narrow card, whatever the locale */
+function clock(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * The card on top of the backlog while a pass is open: what it did, why it ended, and A to watch
+ * it or take it over (only one pass is open at a time, and a new one waits for it).
+ */
+export function renderPassCard(p: AutoPass, width: number): string[] {
+  const inner = width - 2;
+  const n = merged(p);
+  const state =
+    p.status === "running"
+      ? c.cyan(`⟳ running · ${n} merged`) + (p.current ? c.gray(` · #${p.current}`) : "")
+      : p.status === "finished"
+        ? c.green(`✓ finished · ${n} merged`)
+        : c.orange(`⏸ ${p.status} · ${n} merged`);
+  const why =
+    p.reason ?? (p.status === "running" ? `at most ${p.maxTickets} · until ${clock(p.deadline)}` : "");
+  const does = p.status === "running" ? "watch" : p.status === "finished" ? "take over" : "resume or take over";
+  const key = inner < 26 ? c.gray(`A ${does}`) : `${c.gray("[")}${c.white("A")}${c.gray("]")}${c.gray(` ${does}`)}`;
+  const lines = [fit(c.cyan(`◆ autopilot ${p.feature}`) + c.darkGray(` · ${p.id}`), inner), fit(state, inner), c.gray(fit(why, inner)), spread("", key, inner)];
+  return box(lines, width, { border: c.cyan }, PASS_CARD_HEIGHT);
+}
+
 export function autopilotBadge(passes: readonly AutoPass[]): string {
   const open = passes.filter((p) => !p.closed);
-  const p = open.find((x) => x.status === "running") ?? open[0];
+  const p = openPass(passes);
   if (!p) return "";
   const more = open.length > 1 ? c.gray(` +${open.length - 1}`) : "";
   const head = `autopilot ${p.feature} · ${merged(p)} merged`;
