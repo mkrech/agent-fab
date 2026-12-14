@@ -3,7 +3,7 @@
 // in a block of their own at the end. Keys act on what the selected line shows, and the footer says
 // on what (listKeys). The kanban board (board-view.ts) stays behind v for now.
 
-import { type AutoPass, choiceBlocker, emptyPass, passPlan } from "../board/auto.ts";
+import { type AutoPass, type AutoTicket, choiceBlocker, emptyPass, meanTicketTime, passPlan, ticketTime } from "../board/auto.ts";
 import { deliveredTicket, isDone, runForTicket, type Ticket } from "../board/backlog.ts";
 import { sortRuns } from "../board/columns.ts";
 import { deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
@@ -11,7 +11,7 @@ import type { RunState } from "../engine/types.ts";
 import { clock, heldByPass, passKeys } from "./autopilot-view.ts";
 import { type HeaderModel, matchesFilter, renderHeader, ticketMatchesFilter } from "./board-view.ts";
 import { elapsed, spinner, statusLine } from "./cards.ts";
-import { c, fit, formatRunCost, formatTokens, spread } from "./draw.ts";
+import { c, fit, formatDuration, formatRunCost, formatTokens, spread } from "./draw.ts";
 
 export type ListRow =
   /** A feature's head line: its counts and its open autopilot pass */
@@ -31,6 +31,8 @@ export type ListRow =
       checked?: boolean;
       /** Some ticket of its feature is checked: the checkable ones show a box */
       boxes?: boolean;
+      /** Merged in the feature's open pass: when its run started and how long it took */
+      inPass?: AutoTicket;
     }
   /** A feature's done tickets as one line; with `shown` they follow it */
   | { kind: "done"; id: string; feature: string; count: number; shown: boolean }
@@ -129,6 +131,7 @@ export function buildRows(input: ListInput): ListRow[] {
         ...(checkable ? { checkable } : {}),
         ...(checkable && input.checked?.has(ticket.id) ? { checked: true } : {}),
         ...(checkable && checked > 0 ? { boxes: true } : {}),
+        ...(!run && held.has(ticket.id) && entry(pass, ticket.id) ? { inPass: entry(pass, ticket.id)! } : {}),
       });
     }
     const finished = visible.filter((e) => isDone(e.ticket) && !e.run).map((e) => e.ticket);
@@ -175,6 +178,11 @@ export function nextWanting(rows: readonly ListRow[], from: number): number {
   return from;
 }
 
+/** A ticket's entry in a pass, once merged there */
+function entry(pass: AutoPass | undefined, id: string): AutoTicket | undefined {
+  return pass?.tickets.find((t) => t.id === id && t.result === "merged");
+}
+
 // ---------------------------------------------------------------- Lines
 
 function merged(p: AutoPass): number {
@@ -184,13 +192,16 @@ function merged(p: AutoPass): number {
 /** A pass on its feature's head line */
 export function passSummary(p: AutoPass): string {
   const n = merged(p);
+  // the mean time of its merged tickets, once it knows one
+  const ms = meanTicketTime(p);
+  const mean = ms !== undefined ? ` · ⌀ ${formatDuration(ms)}` : "";
   switch (p.status) {
     case "running":
-      return c.cyan(`⟳ autopilot ${p.id} · ${n} of ${p.maxTickets} merged · until ${clock(p.deadline)}`);
+      return c.cyan(`⟳ autopilot ${p.id} · ${n} of ${p.maxTickets} merged${mean} · until ${clock(p.deadline)}`);
     case "finished":
-      return c.green(`✓ autopilot ${p.id} · finished · ${n} merged`) + c.gray(n > 0 ? " · take it over" : " · start anew");
+      return c.green(`✓ autopilot ${p.id} · finished · ${n} merged${mean}`) + c.gray(n > 0 ? " · take it over" : " · start anew");
     default:
-      return c.orange(`⏸ autopilot ${p.id} · ${p.reason ?? p.status} · ${n} merged`);
+      return c.orange(`⏸ autopilot ${p.id} · ${p.reason ?? p.status} · ${n} merged${mean}`);
   }
 }
 
@@ -287,9 +298,13 @@ function itemLine(row: Extract<ListRow, { kind: "ticket" | "run" }>, width: numb
   const dim = row.kind === "ticket" && !run && (isDone(row.ticket) || row.held !== undefined || row.ticket.state === "blocked");
   const titleColor = selected ? (s: string) => c.bold(c.white(s)) : dim ? c.gray : c.white;
   const state = run ? (row.kind === "ticket" && row.delivered ? c.green(`✓ delivered · ${row.ticket.status}`) : runState(run, now)) : ticketState(row as Extract<ListRow, { kind: "ticket" }>);
-  const start = col.start ? c.gray(fit(run ? startedAt(run.createdAt, now) : "", col.start)) : "";
+  // a ticket merged in the pass: its run left the list, the pass kept when it ran
+  const took = row.kind === "ticket" && row.inPass ? row.inPass : undefined;
+  const began = run ? run.createdAt : took?.startedAt;
+  const start = col.start ? c.gray(fit(began !== undefined ? startedAt(began, now) : "", col.start)) : "";
   const left = `${selected ? c.bold(c.white("▶")) : " "} ${mark(row)}  ${start}${c.gray(fit(number, 4))}`;
-  const time = run ? elapsed(run, now) : "";
+  const tookMs = took ? ticketTime(took) : undefined;
+  const time = run ? elapsed(run, now) : tookMs !== undefined ? formatDuration(tookMs) : "";
   const right = col.tail === 0 ? "" : ` ${c.gray(time.padStart(7))} ${c.darkGray(fit(run ? `#${run.id}` : "", 8))}`;
   return fit(`${left}${titleColor(fit(title, col.title))}  ${fit(state, col.state)}${right}`, width);
 }

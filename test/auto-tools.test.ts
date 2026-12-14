@@ -152,7 +152,7 @@ describe("autopilot tools", () => {
     assert.equal(pass.status, "finished");
 
     const status = await call("board_status", {});
-    assert.match(status, new RegExp(`  Autopilot\\n  pass ${pass.id} calc: finished, 2 merged on ${pass.branch}, 1 skipped\\n    no ready ticket left\\n    01 Add: merged\\n    02 Sub: merged\\n    03 Docs: skipped: Status ready-for-human, not ready-for-agent`));
+    assert.match(status, new RegExp(`  Autopilot\\n  pass ${pass.id} calc: finished, 2 merged on ${pass.branch}, 1 skipped\\n    no ready ticket left\\n    01 Add: merged in \\d+s\\n    02 Sub: merged in \\d+s\\n    03 Docs: skipped: Status ready-for-human, not ready-for-agent`));
     await assert.rejects(call("board_auto_stop", {}), /No running autopilot pass on the running boards/);
     await assert.rejects(call("board_auto_resume", { pass: pass.id }), /is finished: start a new one/);
 

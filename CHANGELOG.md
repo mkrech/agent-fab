@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: an autopilot pass keeps when each ticket's run started and ended, so the list shows START and ELAPSED for the tickets it merged (`◆`) after their runs left the board, the feature's head line the mean time of its merged tickets (`⌀ 6m 12s`), and `board_status` and `agent-fab status` how long each ticket took. Passes from before this release have no times
+
 ## [0.12.1] - 2026-12-14
 
 - Changed: the list is a table: a head line names the columns (START, NO, TICKET, STATUS, ELAPSED, RUN), and START says when a ticket's run started. Below the lines, one line tells what the selected line holds beyond its columns (a ticket's full title, what it waits for, its criteria and path; a run's stage, branch, agent, tokens, its question or error; a pass's branch and chosen tickets), and one more tells what happened last (a run starting a stage, asking or ending; a pass starting or ending). Messages stand there for a while, so the keys stay in sight. The autopilot badge in the header is gone from the list: the pass is on its feature's head line

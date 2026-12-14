@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan, plannedTickets } from "../src/board/auto.ts";
+import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan, formatPass, meanTicketTime, plannedTickets, ticketTime } from "../src/board/auto.ts";
 import { Backlog, type Ticket, loadTickets } from "../src/board/backlog.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { BoardClient } from "../src/control/client.ts";
@@ -136,6 +136,11 @@ describe("AutoPilot", () => {
       "04 merged",
     ]);
     assert.equal(pass.tickets[3]!.commit, git(repo, "rev-parse", pass.branch));
+    // each merged ticket keeps when its run started and ended, also after its run left the board
+    for (const t of pass.tickets.filter((t) => t.result === "merged")) {
+      assert.ok(t.startedAt !== undefined && t.endedAt !== undefined && t.endedAt >= t.startedAt, `${t.number} has its times`);
+    }
+    assert.match(formatPass(pass).join("\n"), /01 A: merged in \d+s/);
     // 04 started from the branch with 01 in it, and both came back as merges
     assert.equal(git(repo, "log", "--merges", "--format=%s", pass.branch).split("\n").length, 2);
     assert.equal(git(repo, "show", `${pass.branch}:done-01.txt`), "01");
@@ -494,6 +499,18 @@ describe("chooseNextTicket", () => {
     assert.deepEqual(chosenTickets(tickets, "f", ["4", "f/02", "02"]), ["f/02", "f/04"], "by number or id, each once, in order");
     assert.throws(() => chosenTickets([t("05", { status: "resolved" })], "f", ["05"]), /is resolved already/);
     assert.throws(() => chosenTickets([t("06", { uncommitted: true })], "f", ["06"]), /not committed/);
+  });
+
+  it("tells how long a ticket took and the mean of the merged ones, for those it knows the times of", () => {
+    const tickets = [
+      { id: "f/01", number: "01", title: "A", path: "", result: "merged", startedAt: 0, endedAt: 60_000 },
+      { id: "f/02", number: "02", title: "B", path: "", result: "merged", startedAt: 60_000, endedAt: 240_000 },
+      { id: "f/03", number: "03", title: "C", path: "", result: "merged" },
+      { id: "f/04", number: "04", title: "D", path: "", result: "running", startedAt: 240_000 },
+    ] as AutoPass["tickets"];
+    assert.deepEqual(tickets.map(ticketTime), [60_000, 180_000, undefined, undefined]);
+    assert.equal(meanTicketTime({ tickets } as AutoPass), 120_000, "03 from an older pass has no times, 04 runs");
+    assert.equal(meanTicketTime({ tickets: [tickets[2]!] } as AutoPass), undefined);
   });
 
   it("names the tickets a running pass will still take, as far as its limit goes, so they are not started by hand", () => {

@@ -198,6 +198,30 @@ describe("renderList", () => {
   });
 });
 
+describe("ticket times", () => {
+  it("show when a ticket merged in the pass started and how long it took, and the pass's mean on its head line", () => {
+    const now = Date.parse("2026-12-14T22:00:00");
+    const at = (hh: number, mm: number) => Date.parse(`2026-12-14T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00`);
+    const tickets = [ticket("aoc", "01", "Not Quite Lisp"), ticket("aoc", "02", "No Math"), ticket("aoc", "03", "Houses")];
+    const p = pass({
+      maxTickets: 3,
+      tickets: [
+        { id: "aoc/01", number: "01", title: "Not Quite Lisp", path: "", result: "merged", startedAt: at(21, 24), endedAt: at(21, 30) },
+        { id: "aoc/02", number: "02", title: "No Math", path: "", result: "merged", startedAt: at(21, 30), endedAt: at(21, 40) },
+      ],
+    });
+    const rows = buildRows(input({ tickets, passes: [p] }));
+    const lines = plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now, keys: "" }, 120, 14));
+    assert.match(lines, /⟳ autopilot p1 · 2 of 3 merged · ⌀ 8m 00s · until/);
+    assert.match(lines, /◆ {2}21:24 {2}01 {2}Not Quite Lisp +merged in pass p1 +6m 00s/);
+    assert.match(lines, /◆ {2}21:30 {2}02 {2}No Math +merged in pass p1 +10m 00s/);
+    const old = buildRows(input({ tickets, passes: [pass({ tickets: [{ id: "aoc/01", number: "01", title: "Not Quite Lisp", path: "", result: "merged" }] })] }));
+    const before = plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows: old, selected: 0, now, keys: "" }, 120, 14));
+    assert.match(before, /◆ {9}01 {2}Not Quite Lisp +merged in pass p1\n/, "an older pass: no times");
+    assert.doesNotMatch(before, /⌀/);
+  });
+});
+
 describe("the detail line and the ticker", () => {
   it("say what the selected line holds beyond its columns, and what happened last", () => {
     const t15 = ticket("aoc", "15", "Science for Hungry People", { blockedBy: ["14"], criteria: { done: 1, total: 3 } });
