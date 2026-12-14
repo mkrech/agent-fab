@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.8.4] - 2026-12-14
 
 - Fixed: pi 1.10 no longer warns on every command that agent-fab declares host-provided packages as dependencies. `@earendil-works/pi-tui` and `typebox` are now peer dependencies with the range `"*"`: in pi the extension uses pi's own copies, and `npm install -g agent-fab` and opencode still install them for the CLI and the opencode plugin (npm 7 and later install peer dependencies; with `--legacy-peer-deps` or yarn 1 install them yourself)
 
