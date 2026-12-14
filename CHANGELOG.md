@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Fixed: a ticket the autopilot merged into its collection branch is still ready-for-agent in the checkout until the pass is taken over, so the board offered to start it again, and a new pass or `board_start_ticket` would have built it twice. Its card now shows `◆ autopilot <pass> · merged` without `[s]tart`, and starting it is refused with the pass named, as is a ticket waiting in a delivered pass's open request
+
 ## [0.10.0] - 2026-12-14
 
 - Changed: `m` (and `board_merge`) merges a run into its base branch also when another branch is checked out in the repo, with the same merge commit and without touching the checkout; before, it refused. A base checked out in another worktree is still refused

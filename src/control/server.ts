@@ -114,10 +114,10 @@ export async function createTicketOnBoard(
   };
 }
 
-export async function startTicket(manager: RunManager, backlog: Backlog, query: string): Promise<{ run: RunSummary; ticket: Ticket }> {
+export async function startTicket(manager: RunManager, backlog: Backlog, query: string, auto?: AutoPilot): Promise<{ run: RunSummary; ticket: Ticket }> {
   await backlog.refresh();
   const ticket = findTicket(backlog.all(), query);
-  const blocker = ticketStartBlocker(ticket, manager.list());
+  const blocker = ticketStartBlocker(ticket, manager.list(), await auto?.held());
   if (blocker) throw new Error(blocker);
   const workflow = manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW && !w.load.diagnostics.some((d) => d.level === "error"));
   if (!workflow) throw new Error(`Workflow ${TICKET_WORKFLOW} not found or invalid`);
@@ -288,10 +288,11 @@ export async function startControlServer(manager: RunManager, options: ControlSe
           if (!backlog) return send(socket, { id, result: [] });
           const which = (msg.params as { ticket?: string } | undefined)?.ticket;
           void backlog.refresh().then(
-            () => {
+            async () => {
               const runs = manager.list();
+              const held = await options.auto?.held();
               const tickets = which ? [findTicket(backlog.all(), which)] : backlog.open();
-              send(socket, { id, result: tickets.map((t) => summarizeTicket(t, runs, ticketStartBlocker(t, runs), which !== undefined)) });
+              send(socket, { id, result: tickets.map((t) => summarizeTicket(t, runs, ticketStartBlocker(t, runs, held), which !== undefined)) });
             },
           ).catch((err: Error) => send(socket, { id, error: { message: err.message } }));
           return;
@@ -301,7 +302,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
           if (!backlog) throw new Error("This board has no backlog");
           const params = (msg.params ?? {}) as StartTicketParams;
           if (typeof params.ticket !== "string") throw new Error("start_ticket needs params.ticket");
-          void startTicket(manager, backlog, params.ticket).then(
+          void startTicket(manager, backlog, params.ticket, options.auto).then(
             ({ run, ticket }) => send(socket, { id, result: { run, ticket: summarizeTicket(ticket, manager.list(), undefined) } }),
             (err: Error) => send(socket, { id, error: { message: err.message } }),
           );

@@ -13,8 +13,8 @@ import { loadWorkflowFile } from "../workflow/load.ts";
 import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
-import { autopilotBadge, passKeys, renderAutopilot } from "./autopilot-view.ts";
-import { type AutoAction, type AutoPass, describePlan } from "../board/auto.ts";
+import { autopilotBadge, heldLabels, passKeys, renderAutopilot } from "./autopilot-view.ts";
+import { type AutoAction, type AutoPass, describePlan, heldTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
 import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
 import { ConfirmDialog, type Dialog, InputDialog, NewRunDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
@@ -209,7 +209,7 @@ export class BoardApp implements Component, Focusable {
   /** s on a ticket: the new-run dialog with implement-ticket, the ticket's title and path filled in */
   private startTicket(ticket: Ticket | undefined): void {
     if (!ticket) return;
-    const refusal = ticketStartBlocker(ticket, this.manager.list());
+    const refusal = ticketStartBlocker(ticket, this.manager.list(), heldTickets(this.passes()));
     if (refusal) {
       this.notify(refusal, "error");
       return;
@@ -729,7 +729,8 @@ export class BoardApp implements Component, Focusable {
   private autopilotFeature(): string | undefined {
     const selected = this.selectedTicket();
     if (selected) return selected.feature;
-    const ready = [...new Set(this.backlog.all().filter((t) => t.state === "ready" && !t.uncommitted).map((t) => t.feature))];
+    const held = heldTickets(this.passes());
+    const ready = [...new Set(this.backlog.all().filter((t) => t.state === "ready" && !t.uncommitted && !held.has(t.id)).map((t) => t.feature))];
     if (ready.length === 1) return ready[0];
     this.notify(
       ready.length === 0 ? "No ready ticket in the backlog for the autopilot" : `Ready tickets in ${ready.join(", ")}: select a ticket of the feature in the backlog, then A`,
@@ -973,6 +974,7 @@ export class BoardApp implements Component, Focusable {
           ...(this.onStop ? { daemon: true } : {}),
           models: this.manager.models,
           autopilot: autopilotBadge(this.passes()),
+          held: heldLabels(this.passes()),
           ...(this.manager.autopilot ? { hasAutopilot: true } : {}),
           ...(this.selectedId ? { selectedId: this.selectedId } : {}),
         };
@@ -1024,7 +1026,7 @@ export class BoardApp implements Component, Focusable {
           this.view = { kind: "board" };
           return this.render(width);
         }
-        lines = renderTicket(ticket, this.backlog.all(), this.view, width, height, runForTicket(ticket, this.manager.list()));
+        lines = renderTicket(ticket, this.backlog.all(), this.view, width, height, runForTicket(ticket, this.manager.list()), heldLabels(this.passes()).get(ticket.id));
         break;
       }
       case "autopilot":

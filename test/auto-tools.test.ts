@@ -154,6 +154,14 @@ describe("autopilot tools", () => {
     await assert.rejects(call("board_auto_stop", {}), /No running autopilot pass on the running boards/);
     await assert.rejects(call("board_auto_resume", { pass: pass.id }), /is finished: start a new one/);
 
+    // not taken over yet: main still has 01 and 02 open, but nothing may build them again
+    const held = `merged in autopilot pass ${pass.id} on ${pass.branch}, not taken over yet`;
+    assert.match(readFileSync(join(repo, ".scratch/calc/issues/01-add.md"), "utf8"), /Status:\*\* ready-for-agent/);
+    await assert.rejects(call("board_start_ticket", { ticket: "calc/01" }), new RegExp(`Ticket 01 is ${held.replace(/[()/]/g, "\\$&")}`));
+    const again = await call("board_auto_start", { feature: "calc" });
+    assert.match(again, /^Nothing for the autopilot in calc on app: no ready ticket\./);
+    assert.ok(again.includes(`01 Add: ${held}`) && again.includes(`02 Sub: ${held}`), again);
+
     const mergeAsked: string[] = [];
     assert.match(await call("board_auto_merge", {}, confirming(false, mergeAsked)), /^The user declined: pass \w+ is unchanged\.$/);
     assert.equal(mergeAsked[0], `Merge autopilot branch?\napp: Merge ${pass.branch} into main with --no-ff, then delete ${pass.branch}. Its tickets:\n  01 Add\n  02 Sub`);
@@ -245,6 +253,15 @@ describe("the autopilot on the board", () => {
 
       app.handleInput("\x1b");
       assert.match(screen(app).split("\n")[1]!, /✓ autopilot ui · 1 merged · take it over {2}A$/, "the header names the open pass");
+      // ui 01 is still ready-for-agent in main, but done on the collection branch: not started again
+      await backlog.refresh();
+      assert.equal(backlog.get("ui/01")!.state, "ready");
+      assert.match(screen(app), new RegExp(`│Dark +│\\n│ +│\\n│◆ autopilot ${pass.id} · merged +│\\n│ +│\\n│ +\\[⏎\\] show│`), "its card offers no [s]tart");
+      (app as unknown as { selectedColumn: number }).selectedColumn = 0;
+      (app as unknown as { selectedId?: string }).selectedId = "ui/01";
+      app.handleInput("s");
+      assert.match(screen(app), new RegExp(`✗ Ticket 01 is merged in autopilot pass ${pass.id} on ${pass.branch}, not taken over yet`));
+      (app as unknown as { message?: unknown }).message = undefined;
       app.handleInput("A");
       app.handleInput("m");
       assert.match(dialog(app), new RegExp(`Merge ${pass.branch} \\(1 ticket\\(s\\)\\) into main \\(--no-ff\\) and delete it\\?`));
