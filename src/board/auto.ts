@@ -10,11 +10,11 @@
 // It ends after maxTickets merged tickets or once its time is up (a running ticket may finish).
 // One pass runs at a time; its state is saved in .board/auto/<id>.json.
 
-import { formatDuration } from "../duration.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { formatDuration } from "../duration.ts";
 import type { RunState } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import { runShell } from "../exec/local.ts";

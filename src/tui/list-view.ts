@@ -31,7 +31,7 @@ export type ListRow =
       checked?: boolean;
       /** Some ticket of its feature is checked: the checkable ones show a box */
       boxes?: boolean;
-      /** Merged in the feature's open pass: when its run started and how long it took */
+      /** Merged by a pass the board knows (open, or the last one): when its run started and how long it took */
       inPass?: AutoTicket;
     }
   /** A feature's done tickets as one line; with `shown` they follow it */
@@ -83,6 +83,9 @@ export function buildRows(input: ListInput): ListRow[] {
   const runs = input.runs.filter((r) => !r.merged);
   const open = input.passes.filter((p) => !p.closed);
   const held = heldByPass(input.passes);
+  // the tickets the passes merged, newest pass first: their times, after the runs left the list
+  const mergedIn = new Map<string, AutoTicket>();
+  for (const p of input.passes) for (const t of p.tickets) if (t.result === "merged" && !mergedIn.has(t.id)) mergedIn.set(t.id, t);
   const features = new Map<string, Ticket[]>();
   for (const t of input.tickets) features.set(t.feature, [...(features.get(t.feature) ?? []), t]);
   const onTicket = new Set<string>();
@@ -131,13 +134,15 @@ export function buildRows(input: ListInput): ListRow[] {
         ...(checkable ? { checkable } : {}),
         ...(checkable && input.checked?.has(ticket.id) ? { checked: true } : {}),
         ...(checkable && checked > 0 ? { boxes: true } : {}),
-        ...(!run && held.has(ticket.id) && entry(pass, ticket.id) ? { inPass: entry(pass, ticket.id)! } : {}),
+        ...(!run && mergedIn.has(ticket.id) ? { inPass: mergedIn.get(ticket.id)! } : {}),
       });
     }
     const finished = visible.filter((e) => isDone(e.ticket) && !e.run).map((e) => e.ticket);
     if (finished.length > 0) {
       rows.push({ kind: "done", id: `done:${feature}`, feature, count: finished.length, shown: input.allDone });
-      if (input.allDone) for (const ticket of finished.sort(byNumber)) rows.push({ kind: "ticket", id: ticket.id, feature, ticket });
+      if (input.allDone) {
+        for (const ticket of finished.sort(byNumber)) rows.push({ kind: "ticket", id: ticket.id, feature, ticket, ...(mergedIn.has(ticket.id) ? { inPass: mergedIn.get(ticket.id)! } : {}) });
+      }
     }
   }
 
@@ -176,11 +181,6 @@ export function nextWanting(rows: readonly ListRow[], from: number): number {
     if (wantsYou(rows[i]!)) return i;
   }
   return from;
-}
-
-/** A ticket's entry in a pass, once merged there */
-function entry(pass: AutoPass | undefined, id: string): AutoTicket | undefined {
-  return pass?.tickets.find((t) => t.id === id && t.result === "merged");
 }
 
 // ---------------------------------------------------------------- Lines

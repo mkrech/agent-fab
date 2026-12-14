@@ -219,6 +219,12 @@ describe("ticket times", () => {
     const before = plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows: old, selected: 0, now, keys: "" }, 120, 14));
     assert.match(before, /◆ {9}01 {2}Not Quite Lisp +merged in pass p1\n/, "an older pass: no times");
     assert.doesNotMatch(before, /⌀/);
+
+    // taken over: the tickets are done in the checkout, and the pass the board still knows keeps their times
+    const resolved = tickets.map((t) => (t.number === "03" ? t : { ...t, status: "resolved" }));
+    const after = buildRows(input({ tickets: resolved, allDone: true, passes: [{ ...p, status: "finished", closed: "merged" }] }));
+    const taken = plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows: after, selected: 0, now, keys: "" }, 120, 14));
+    assert.match(taken, /✓ {2}21:24 {2}01 {2}Not Quite Lisp +resolved +6m 00s/);
   });
 });
 

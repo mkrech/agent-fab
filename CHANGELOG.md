@@ -4,7 +4,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 
 ## [Unreleased]
 
-- Added: an autopilot pass keeps when each ticket's run started and ended, so the list shows START and ELAPSED for the tickets it merged (`◆`) after their runs left the board, the feature's head line the mean time of its merged tickets (`⌀ 6m 12s`), and `board_status` and `agent-fab status` how long each ticket took. Passes from before this release have no times
+- Added: an autopilot pass keeps when each ticket's run started and ended, so the list shows START and ELAPSED for the tickets it merged (`◆`, and `✓` once taken over, while the board shows that pass) after their runs left the board, the feature's head line the mean time of its merged tickets (`⌀ 6m 12s`), and `board_status` and `agent-fab status` how long each ticket took. Passes from before this release have no times
 
 ## [0.12.1] - 2026-12-14
 
