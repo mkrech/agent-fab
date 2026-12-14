@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update`.
 
+## [Unreleased]
+
+- Fixed: the package no longer ships build output of removed sources (`dist/bin/pi-fab.js` from before the rename): `npm run build` empties `dist/` first
+
 ## [0.8.1] - 2026-12-13
 
 - Added: **imports** as in Fabro: `implement [import="implement-plan.dot"]` copies another workflow in when the workflow loads (nodes `implement.verify` …), with no boundary at run time. The placeholder passes the last step's outcome on to its edges; `model`, `reasoning_effort` and a few more on it are defaults for the imported nodes (see `docs/workflows.md`, Imports). So one file can again be a workflow of its own and a building block of others, without the run-time rules removed in 0.8.0
