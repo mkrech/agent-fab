@@ -4,6 +4,7 @@
 // (a Promise) when the runs live in another process.
 
 import type { LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
+import type { AutoPass, AutoPreview } from "./auto.ts";
 import type { ModelCheckState, WorkflowInfo } from "./manager.ts";
 
 export type MaybePromise<T> = T | Promise<T>;
@@ -14,8 +15,19 @@ export interface BoardRun {
   log: LogEntry[];
 }
 
+/** The ticket autopilot of a daemon's board (see auto.ts) */
+export interface Autopilot {
+  /** The passes worth showing (open ones, else the last), as the daemon last sent them */
+  passes(): AutoPass[];
+  preview(feature: string): Promise<AutoPreview>;
+  start(feature: string): Promise<AutoPass>;
+  act(action: "stop" | "resume" | "merge" | "discard", pass: string): Promise<AutoPass>;
+}
+
 export interface Board {
   readonly repo: string;
+  /** Only a daemon's board has one: the autopilot lives in the daemon */
+  readonly autopilot?: Autopilot;
   /** State of the model check, for the board's header */
   readonly models: ModelCheckState;
   list(): RunState[];

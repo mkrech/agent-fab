@@ -33,6 +33,10 @@ export interface BoardModel {
   daemon?: boolean;
   /** Result of the model check when the board started (see RunManager.checkAllModels) */
   models?: ModelCheckState;
+  /** The open autopilot pass for the header (see autopilot-view.ts), "" when none */
+  autopilot?: string;
+  /** The board has an autopilot (a daemon's board): A in the keys */
+  hasAutopilot?: boolean;
 }
 
 /** The model check in the header: quiet when ok, a note while checking, red on a failure */
@@ -195,7 +199,7 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
     : model.filter
       ? c.gray(` / ${model.filter}  `) + c.darkGray("(Esc clears)")
       : c.darkGray(" / search");
-  out.push(fit(filterLine, width));
+  out.push(model.autopilot ? spread(filterLine, model.autopilot, width) : fit(filterLine, width));
 
   const [startCol, endCol] = visibleColumnRange(width, model.selectedColumn);
   const shown = BOARD_COLUMNS.slice(startCol, endCol);
@@ -242,7 +246,7 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
 
   const scrollHint = shown.length < BOARD_COLUMNS.length ? c.darkGray(` [${startCol + 1}-${endCol}/${BOARD_COLUMNS.length}]`) : "";
   const inBacklog = BOARD_COLUMNS[model.selectedColumn]?.id === "backlog";
-  const quit = model.daemon ? "q detach  Q stop" : "q quit";
+  const quit = `${model.hasAutopilot ? "A autopilot  " : ""}${model.daemon ? "q detach  Q stop" : "q quit"}`;
   const keys = inBacklog
     ? ` ←→ column  ↑↓ ticket  ⏎ show ticket  s start run  n new ticket  N new run  t ${model.allDone ? "recent" : "all"} done  / search  ${quit}`
     : ` ←→ column  ↑↓ card  ⏎ details  n new ticket  N new run  w watch  s steer  a answer  m merge  u update  p PR  r resume  f finish  b budget  d discard  x abort  c check models  / search  ${quit}`;

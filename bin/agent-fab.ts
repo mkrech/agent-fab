@@ -10,7 +10,7 @@ import type { Board } from "../src/board/board.ts";
 import { LockError } from "../src/board/lock.ts";
 import { BOARD_DIR, RunManager } from "../src/board/manager.ts";
 import { PROJECT_STACKS, type ProjectStack, type Prompter, setupRepo } from "../src/board/setup.ts";
-import { formatPass, shownPasses } from "../src/control/board-tools.ts";
+import { formatPass, shownPasses } from "../src/board/auto.ts";
 import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";

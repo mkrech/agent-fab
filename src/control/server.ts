@@ -1,7 +1,7 @@
 // Control server: serves a RunManager on a Unix socket (see protocol.ts). Runs inside the agent-fab
 // process next to the TUI; both act on the same manager, so the board shows every change at once.
 
-import type { AutoPass, AutoPilot, AutoPreview, AutoStartOptions } from "../board/auto.ts";
+import { type AutoPass, type AutoPilot, type AutoPreview, type AutoStartOptions, shownPasses } from "../board/auto.ts";
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
@@ -206,10 +206,11 @@ export async function startControlServer(manager: RunManager, options: ControlSe
   let lastBoardMeta = "";
   const logWatches = new Map<Socket, Map<string, { next: number; lastLength: number }>>();
   const steerable = () => manager.list().filter((s) => s.status === "running" && manager.canSteer(s.id)).map((s) => s.id);
+  const autoPart = () => (options.auto ? { auto: shownPasses(options.auto.list()) } : {});
   const fullBoard = (): BoardEvent => {
     const states = manager.list();
     for (const s of states) lastBoard.set(s.id, JSON.stringify(s));
-    return { event: "board", ids: states.map((s) => s.id), changed: states, models: manager.models, steerable: steerable() };
+    return { event: "board", ids: states.map((s) => s.id), changed: states, models: manager.models, steerable: steerable(), ...autoPart() };
   };
   const pushBoard = () => {
     if (boardSubscribers.size === 0) return;
@@ -223,7 +224,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
       changed.push(json);
     }
     for (const id of [...lastBoard.keys()]) if (!ids.includes(id)) lastBoard.delete(id);
-    const meta = JSON.stringify({ ids, models: manager.models, steerable: steerable() });
+    const meta = JSON.stringify({ ids, models: manager.models, steerable: steerable(), ...autoPart() });
     if (changed.length === 0 && meta === lastBoardMeta) return;
     lastBoardMeta = meta;
     // the states are JSON already: splice them in instead of stringifying them again
@@ -263,10 +264,12 @@ export async function startControlServer(manager: RunManager, options: ControlSe
     lastPushed = event;
     for (const s of subscribers) if (!s.destroyed) s.write(`${event}\n`);
   };
-  const unsubscribe = manager.subscribe(() => {
+  const schedulePush = () => {
     if (pushTimer) return;
     pushTimer = setTimeout(push, Math.max(0, PUSH_INTERVAL_MS - (Date.now() - lastPushAt)));
-  });
+  };
+  const unsubscribe = manager.subscribe(schedulePush);
+  const unsubscribeAuto = options.auto?.subscribe(schedulePush);
 
   const handle = (socket: Socket, msg: { id?: unknown; method?: unknown; params?: unknown }) => {
     const id = typeof msg.id === "number" ? msg.id : 0;
@@ -461,6 +464,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
       if (closed) return;
       closed = true;
       unsubscribe();
+      unsubscribeAuto?.();
       if (pushTimer) clearTimeout(pushTimer);
       process.off("exit", removeOnExit);
       for (const s of connections) s.destroy();

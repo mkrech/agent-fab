@@ -13,6 +13,8 @@ import { loadWorkflowFile } from "../workflow/load.ts";
 import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
+import { autopilotBadge, passKeys, renderAutopilot } from "./autopilot-view.ts";
+import { type AutoPass, describePlan } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
 import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
 import { ConfirmDialog, type Dialog, InputDialog, NewRunDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
@@ -25,7 +27,8 @@ type View =
   | { kind: "detail"; runId: string; stageIndex: number; scroll: number; follow: boolean }
   | { kind: "watch"; runId: string; scrollBack: number; mode: "steer" | "followUp" }
   | { kind: "diff"; runId: string; lines: string[]; scroll: number }
-  | { kind: "ticket"; ticketId: string; scroll: number };
+  | { kind: "ticket"; ticketId: string; scroll: number }
+  | { kind: "autopilot"; selected: number; scroll: number };
 
 export interface AppOptions {
   manager: Board;
@@ -618,6 +621,9 @@ export class BoardApp implements Component, Focusable {
       case "ticket":
         this.handleTicketInput(data, this.view);
         break;
+      case "autopilot":
+        this.handleAutopilotInput(data, this.view);
+        break;
     }
     this.tui.requestRender();
   }
@@ -695,11 +701,125 @@ export class BoardApp implements Component, Focusable {
       this.syncSelection();
     }
     else if (data === "c") void this.recheckModels();
+    else if (data === "A") this.openAutopilot();
     else if (data === "/") this.filterActive = true;
     else if (matchesKey(data, "escape")) this.filter = "";
     else if (data === "q") this.confirmQuit();
     else if (data === "Q" && this.onStop) this.confirmStop(this.onStop);
     else this.handleCommonRunKeys(data, this.selectedRunId());
+  }
+
+  // ---------------------------------------------------------------- Autopilot
+
+  private passes(): AutoPass[] {
+    return this.manager.autopilot?.passes() ?? [];
+  }
+
+  /** A: the overview while a pass is open (or was), else start one */
+  private openAutopilot(): void {
+    if (!this.manager.autopilot) {
+      this.notify("The autopilot runs in the repo's daemon; this board has none (demo or --no-daemon)", "error");
+      return;
+    }
+    if (this.passes().some((p) => !p.closed)) this.view = { kind: "autopilot", selected: 0, scroll: 0 };
+    else this.startAutopilot();
+  }
+
+  /** The feature a new pass goes over: the selected ticket's, else the only one with ready tickets */
+  private autopilotFeature(): string | undefined {
+    const selected = this.selectedTicket();
+    if (selected) return selected.feature;
+    const ready = [...new Set(this.backlog.all().filter((t) => t.state === "ready" && !t.uncommitted).map((t) => t.feature))];
+    if (ready.length === 1) return ready[0];
+    this.notify(
+      ready.length === 0 ? "No ready ticket in the backlog for the autopilot" : `Ready tickets in ${ready.join(", ")}: select a ticket of the feature in the backlog, then A`,
+      "error",
+    );
+    return undefined;
+  }
+
+  /** Show the plan of a pass over the feature, start it on yes */
+  private startAutopilot(): void {
+    const autopilot = this.manager.autopilot;
+    const feature = autopilot && this.autopilotFeature();
+    if (!autopilot || !feature) return;
+    void this.attempt(async () => {
+      const plan = await autopilot.preview(feature);
+      if (plan.order.length === 0) {
+        const why = plan.skipped.map((s) => `${s.number} ${s.reason}`).join("; ");
+        this.notify(`Nothing for the autopilot in ${feature}: no ready ticket${why ? ` (${why})` : ""}`, "error");
+        return;
+      }
+      this.dialog = new ConfirmDialog(
+        "Start autopilot",
+        describePlan(plan).join("\n"),
+        () => {
+          this.dialog = undefined;
+          void this.attempt(async () => {
+            const pass = await autopilot.start(feature);
+            this.view = { kind: "autopilot", selected: 0, scroll: 0 };
+            this.notify(`Autopilot pass ${pass.id} over ${feature} started on ${pass.branch}`);
+          });
+        },
+        () => {
+          this.dialog = undefined;
+        },
+      );
+      this.tui.requestRender();
+    });
+  }
+
+  private handleAutopilotInput(data: string, view: Extract<View, { kind: "autopilot" }>): void {
+    if (matchesKey(data, "escape") || data === "q" || data === "A") {
+      this.view = { kind: "board" };
+      return;
+    }
+    const passes = this.passes();
+    const pass = passes[view.selected];
+    const can = passKeys(pass);
+    const page = Math.max(1, this.terminal.rows - 4);
+    const step = scrollKey(data);
+    if (matchesKey(data, "left") || data === "h") view.selected = Math.max(0, view.selected - 1);
+    else if (matchesKey(data, "right") || data === "l") view.selected = Math.min(passes.length - 1, view.selected + 1);
+    else if (matchesKey(data, "up") || data === "k") view.scroll = Math.max(0, view.scroll - 1);
+    else if (matchesKey(data, "down") || data === "j") view.scroll += 1;
+    else if (step) view.scroll = Math.max(0, view.scroll + scrollLines(step, page));
+    else if (matchesKey(data, "enter") && pass?.current && !pass.closed) this.openDetail(pass.current);
+    else if (data === "s" && !passes.some((p) => !p.closed && p.status === "running")) this.startAutopilot();
+    else if (!pass) return;
+    else if (data === "x" && can.stop) this.confirmPass(pass, "stop");
+    else if (data === "r" && can.resume) this.confirmPass(pass, "resume");
+    else if (data === "m" && can.takeOver) this.confirmPass(pass, "merge");
+    else if (data === "d" && can.takeOver) this.confirmPass(pass, "discard");
+  }
+
+  private confirmPass(pass: AutoPass, action: "stop" | "resume" | "merge" | "discard"): void {
+    const autopilot = this.manager.autopilot;
+    if (!autopilot) return;
+    const merged = pass.tickets.filter((t) => t.result === "merged").length;
+    const what: Record<typeof action, [string, string, string]> = {
+      stop: ["Stop autopilot", `Stop pass ${pass.id} over ${pass.feature}? Its active run is cancelled and stays on the board; r resumes the pass later.`, "stopped"],
+      resume: ["Resume autopilot", `Resume pass ${pass.id} over ${pass.feature}${pass.reason ? ` (${pass.reason})` : ""}?`, "resumed"],
+      merge: [
+        "Merge autopilot branch",
+        `Merge ${pass.branch} (${merged} ticket(s)) into ${pass.from} (--no-ff) and delete it?`,
+        `merged into ${pass.from}`,
+      ],
+      discard: ["Discard autopilot branch", `Delete ${pass.branch} with its ${merged} merged ticket(s), without merging? The tickets stay open.`, "discarded"],
+    };
+    const [title, message, done] = what[action];
+    this.dialog = new ConfirmDialog(
+      title,
+      message,
+      () => {
+        this.dialog = undefined;
+        void this.attempt(() => autopilot.act(action, pass.id), `Pass ${pass.id} ${done}`);
+      },
+      () => {
+        this.dialog = undefined;
+      },
+      action === "discard",
+    );
   }
 
   private handleTicketInput(data: string, view: Extract<View, { kind: "ticket" }>): void {
@@ -838,6 +958,8 @@ export class BoardApp implements Component, Focusable {
           demo: this.demo,
           ...(this.onStop ? { daemon: true } : {}),
           models: this.manager.models,
+          autopilot: autopilotBadge(this.passes()),
+          ...(this.manager.autopilot ? { hasAutopilot: true } : {}),
           ...(this.selectedId ? { selectedId: this.selectedId } : {}),
         };
         lines = renderBoard(model, width, height);
@@ -891,6 +1013,9 @@ export class BoardApp implements Component, Focusable {
         lines = renderTicket(ticket, this.backlog.all(), this.view, width, height, runForTicket(ticket, this.manager.list()));
         break;
       }
+      case "autopilot":
+        lines = renderAutopilot(this.passes(), this.view, width, height);
+        break;
     }
 
     if (this.message && this.message.until > now) {

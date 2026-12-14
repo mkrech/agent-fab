@@ -2,11 +2,11 @@
 
 The autopilot works through the ready tickets of one feature (a folder under `.scratch/`, see [Backlog](backlog.md)) while you are away, for example overnight, and leaves the result on a branch of its own. Nothing reaches your branch until you take it over.
 
-So far it is started and taken over from pi or opencode (tools below); the board shows the runs of a pass like any other runs. A key on the board follows.
+Start and take it over with `A` on the board, or from pi or opencode (tools below). The board shows the runs of a pass like any other runs, and the open pass in its header.
 
 ## A pass
 
-1. **Start:** `board_auto_start` with the feature, e.g. "work through the calc tickets overnight". The tool shows the tickets in the order they would run and the ones it would not run, and asks you first.
+1. **Start:** `A` on the board, over the feature of the selected ticket (or the only feature with ready tickets), or `board_auto_start` with the feature, e.g. "work through the calc tickets overnight". Both show the tickets in the order they would run and the ones they would not run, and ask you first.
 2. **Collection branch:** agent-fab creates `auto/<feature>-<date>` (`-2`, `-3` for further passes that day) from the branch checked out in the repo. Your checkout and that branch stay as they are.
 3. **One ticket after another:** the next ready ticket runs `implement-ticket` with the collection branch as its base, as a run on the board. Tickets never run in parallel: each one starts from the branch with the tickets before it merged, so it builds on them.
 4. **Merge:** a run that succeeds (checks green, review approved, ticket resolved) is merged into the collection branch (`--no-ff`), and the next ticket starts.
@@ -20,14 +20,14 @@ One pass runs at a time per repo. Its state is in `.board/auto/<id>.json` (kept 
 
 ## In the morning
 
-`board_status` (and `agent-fab status`) shows the pass: how many tickets were merged on which branch, why it ended, and one line per ticket (merged, skipped with why, failed, running).
+The board's header shows the open pass (`⟳` running, `⏸` halted or stopped, `✓` finished, ready to take over); `A` opens its overview: how many tickets were merged on which branch, why it ended, and one line per ticket (merged, skipped with why, failed, running). `board_status` and `agent-fab status` show the same. On the board, the keys below are in the overview: `r`, `x`, `m`, `d`.
 
-- **Halted at a failed run:** look at it (`board_log`, `board_diff`, or the board), discard it (`d` or `board_discard`), then `board_auto_resume`: the ticket runs again. Without discarding, the pass halts at the same run again.
-- **Stopped or interrupted** (`board_auto_stop`, or the daemon stopped): `board_auto_resume` continues the run where it was.
-- **Take it over:** `board_auto_merge` merges the collection branch into the branch it was made from (`--no-ff`; in your checkout if that branch is checked out there, which must then be clean) and deletes it. The pass's last run must be off the board first. To look first: `git log main..auto/<feature>-<date>`, or check the branch out (and another branch again before taking it over: a checked-out collection branch is refused).
-- **Drop it:** `board_auto_discard` deletes the collection branch; its tickets stay open.
+- **Halted at a failed run:** look at it (`⏎` in the overview, or `board_log`, `board_diff`), discard it (`d` on the run or `board_discard`), then resume the pass (`r` in the overview or `board_auto_resume`): the ticket runs again. Without discarding, the pass halts at the same run again.
+- **Stopped or interrupted** (`x` in the overview, `board_auto_stop`, or the daemon stopped): `r` or `board_auto_resume` continues the run where it was.
+- **Take it over:** `m` in the overview or `board_auto_merge` merges the collection branch into the branch it was made from (`--no-ff`; in your checkout if that branch is checked out there, which must then be clean) and deletes it. The pass's last run must be off the board first. To look first: `git log main..auto/<feature>-<date>`, or check the branch out (and another branch again before taking it over: a checked-out collection branch is refused).
+- **Drop it:** `d` in the overview or `board_auto_discard` deletes the collection branch; its tickets stay open.
 
-## Tools
+## Tools in pi and opencode
 
 | | |
 |---|---|

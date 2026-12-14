@@ -153,6 +153,39 @@ export function planPass(
   }
 }
 
+/** The passes worth showing: the open ones, and the last closed one if none is open (passes newest first) */
+export function shownPasses(passes: readonly AutoPass[]): AutoPass[] {
+  const open = passes.filter((p) => !p.closed);
+  return open.length > 0 ? open : passes.slice(0, 1);
+}
+
+/** A pass as lines for board_status, agent-fab status and the board: head line, reason, one line per ticket */
+export function formatPass(p: AutoPass): string[] {
+  const n = (result: string) => p.tickets.filter((t) => t.result === result).length;
+  const skipped = n("skipped");
+  const state = p.closed === "merged" ? `merged into ${p.from}` : (p.closed ?? p.status);
+  const lines = [`  pass ${p.id} ${p.feature}: ${state}, ${n("merged")} merged on ${p.branch}${skipped ? `, ${skipped} skipped` : ""}`];
+  if (p.reason && !p.closed) lines.push(`    ${p.reason}`);
+  if (p.status === "running") lines.push(`    ends after ${p.maxTickets} ticket(s) or at ${new Date(p.deadline).toLocaleTimeString()}`);
+  for (const t of p.tickets) {
+    const what = t.result === "running" ? `running as #${t.run}` : t.reason ? `${t.result}: ${t.reason}` : t.result;
+    lines.push(`    ${t.number} ${t.title}: ${what}`);
+  }
+  return lines;
+}
+
+/** The plan of a pass in words, for the confirmation before it starts */
+export function describePlan(plan: AutoPreview): string[] {
+  const skipped = plan.skipped.map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
+  return [
+    `Autopilot over ${plan.feature}, one ticket after another (if each succeeds):`,
+    ...plan.order.map((t) => `  ${t.number} ${t.title}`),
+    ...(skipped.length ? ["Not run:", ...skipped] : []),
+    `Each run that succeeds (checks, review) is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
+    `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
+  ];
+}
+
 /** A branch name part from a feature folder name */
 const refPart = (name: string) => name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").replace(/\.\.+/g, ".") || "feature";
 
