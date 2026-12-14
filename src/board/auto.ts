@@ -382,7 +382,7 @@ export class AutoPilot {
    * worktree of the branch). The local branch is deleted then; the request is merged on the forge.
    */
   async deliver(id: string): Promise<AutoPass> {
-    if (this.delivering.has(id)) throw new Error(`Pass ${id} is being delivered`);
+    this.notDelivering(id);
     this.delivering.add(id);
     try {
       return await this.deliverPass(id);
@@ -392,7 +392,7 @@ export class AutoPilot {
   }
 
   private async deliverPass(id: string): Promise<AutoPass> {
-    const pass = await this.closable(id);
+    const pass = await this.closable(id, true, true);
     const merged = pass.tickets.filter((t) => t.result === "merged");
     if (merged.length === 0) throw new Error(`Pass ${id} merged no ticket into ${pass.branch}: nothing to deliver; discard it instead`);
     const repo = this.manager.repo;
@@ -423,12 +423,13 @@ export class AutoPilot {
         const fail = text.split("\n").find((l) => l.startsWith("FAIL: "))?.slice(6);
         throw new Error(`Could not deliver pass ${id}: ${fail ?? (result.timedOut ? "timed out" : text.trim().split("\n").slice(-3).join(" ") || `exit ${result.exitCode}`)}`);
       }
-      await gitOps.git(repo, ["worktree", "remove", "--force", worktree]);
-      await gitOps.git(repo, ["branch", "-D", pass.branch]);
+      // the request is open: record that first, a failed clean-up must not hide it
       pass.closed = "delivered";
       pass.prUrl = url;
       this.changed(pass);
       this.log(`pass ${pass.id}: delivered ${pass.branch} as ${url}`);
+      await gitOps.git(repo, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
+      await gitOps.git(repo, ["branch", "-D", pass.branch]).catch((err: Error) => this.log(`pass ${pass.id}: could not delete ${pass.branch}: ${err.message}`));
       return pass;
     } finally {
       await gitOps.git(repo, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
@@ -457,6 +458,11 @@ export class AutoPilot {
     return out;
   }
 
+  /** Refuse to touch a pass while its delivery pushes the branch and opens the request */
+  private notDelivering(id: string): void {
+    if (this.delivering.has(id)) throw new Error(`Pass ${id} is being delivered as a pull/merge request; wait until that is done`);
+  }
+
   /** pr-create.sh next to the repo's own delivery workflow, otherwise the bundled one */
   private prCreateScript(): string {
     const own = join(dirname(this.manager.deliveryPath()), "..", "scripts", "forge", "pr-create.sh");
@@ -474,8 +480,9 @@ export class AutoPilot {
   }
 
   /** A pass whose branch can be taken over or dropped: not running, not closed, its run off the board */
-  private async closable(id: string, needBranch = true): Promise<AutoPass> {
+  private async closable(id: string, needBranch = true, delivering = false): Promise<AutoPass> {
     const pass = this.require(id);
+    if (!delivering) this.notDelivering(id);
     if (pass.closed) throw new Error(`Pass ${id} was ${pass.closed} already`);
     if (pass.status === "running") throw new Error(`Pass ${id} is running: stop it first`);
     const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
@@ -506,6 +513,7 @@ export class AutoPilot {
     const pass = this.require(id);
     if (pass.status === "running") throw new Error(`Pass ${id} is running already`);
     if (pass.closed) throw new Error(`Pass ${id} was ${pass.closed}: start a new one`);
+    this.notDelivering(id);
     if (pass.status === "finished") throw new Error(`Pass ${id} is finished: start a new one`);
     const active = this.active;
     if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);

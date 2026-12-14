@@ -337,6 +337,8 @@ case "$1 $2" in
   "pr list") echo "[]" ;;
   "pr create")
     while [ $# -gt 0 ]; do [ "$1" = "--body-file" ] && cp "$2" "${log}.body"; shift; done
+    # FAKE_GO: wait for that file, to look at the pass while it is being delivered
+    if [ -n "$FAKE_GO" ]; then while [ ! -f "$FAKE_GO" ]; do sleep 0.05; done; fi
     echo "https://github.com/o/app/pull/9" ;;
 esac
 `,
@@ -367,8 +369,25 @@ esac
     assert.equal(git("branch", "--list", pass.branch).trim(), pass.branch);
     assert.equal(git("worktree", "list").split("\n").length, 1, "the short-lived worktree is gone");
 
+    // while it is being delivered, nothing else may touch the pass
+    const go = join(root, "go");
+    process.env.FAKE_GO = go;
     const asked: string[] = [];
-    assert.equal(await call("board_auto_deliver", { pass: pass.id }, confirming(true, asked)), `Delivered ${pass.branch} (1 ticket(s)) on app as https://github.com/o/app/pull/9; merge it there.`);
+    const delivering = call("board_auto_deliver", { pass: pass.id }, confirming(true, asked));
+    const start = Date.now();
+    while (!readFileSync(log, "utf8").includes("gh pr create")) {
+      if (Date.now() - start > 20_000) throw new Error("no pr create");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    try {
+      for (const action of [daemon.auto.merge, daemon.auto.discard, daemon.auto.deliver, daemon.auto.resume]) {
+        await assert.rejects(action.call(daemon.auto, pass.id), new RegExp(`Pass ${pass.id} is being delivered as a pull/merge request; wait until that is done`), action.name);
+      }
+    } finally {
+      writeFileSync(go, "");
+      delete process.env.FAKE_GO;
+    }
+    assert.equal(await delivering, `Delivered ${pass.branch} (1 ticket(s)) on app as https://github.com/o/app/pull/9; merge it there.`);
     assert.equal(asked[0], `Deliver autopilot branch as PR?\napp: Push ${pass.branch} to origin and open a pull/merge request into main, then delete the local branch. Its tickets:\n  01 Get`);
     assert.match(readFileSync(log, "utf8"), new RegExp(`gh pr create --base main --head ${pass.branch} --title Autopilot: api \\(1 ticket\\(s\\)\\) --body-file`));
     const body = readFileSync(`${log}.body`, "utf8");

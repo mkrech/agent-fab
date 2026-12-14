@@ -146,7 +146,8 @@ export class BoardClient {
 
   /** Stop, resume, merge, deliver or discard a pass */
   autoAction(action: AutoAction, pass: string): Promise<AutoPass> {
-    return this.autoRequest(`auto_${action}`, { pass }, 5 * 60_000);
+    // deliver: the push and the request may take the 5 minutes the daemon gives them
+    return this.autoRequest(`auto_${action}`, { pass }, action === "deliver" ? 6 * 60_000 : 5 * 60_000);
   }
 
   /** An auto_ request; a daemon from before the autopilot says it does not know it */
