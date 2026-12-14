@@ -126,6 +126,23 @@ describe("buildRows", () => {
     assert.deepEqual(ids(buildRows(input({ tickets: old, folds: new Map([["old", false]]) }))), ["feature:old", "done:old"]);
   });
 
+  it("shows a box on the tickets a pass could run once one of their feature is checked", () => {
+    const tickets = [
+      ticket("aoc", "01", "A"),
+      ticket("aoc", "02", "B", { status: "needs-triage", state: "waiting" }),
+      ticket("aoc", "03", "C", { uncommitted: true }),
+      ticket("aoc", "04", "D"),
+      ticket("calc", "01", "Add"),
+    ];
+    const rows = buildRows(input({ tickets, checked: new Set(["aoc/04"]) }));
+    const marks = renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now: 0, keys: "" }, 100, 14).map((l) =>
+      stripTerminalSequences(l),
+    );
+    const line = (text: string) => marks.find((l) => l.includes(text))?.slice(0, 12).trim();
+    assert.match(marks.join("\n"), /aoc {2}4 open · 0 done · 1 checked/);
+    assert.deepEqual([line("A"), line("B"), line("C"), line("D"), line("Add")], ["☐ 01  A", "◌ 02  B", "○ 03  C", "☑ 04  D", "○ 01  Add"]);
+  });
+
   it("keeps a done ticket whose run waits for a decision among the open ones", () => {
     const delivered = run("d1", "succeeded", { inputs: { ticket: ".scratch/aoc/issues/00-x.md" } });
     const rows = buildRows(input({ tickets: aoc, runs: [delivered] }));
@@ -155,7 +172,7 @@ describe("renderList", () => {
     assert.match(head, /r resume pass {2}d discard pass and #r13 {2}⏎ pass log {2}space fold {2}tab next for you/);
     assert.doesNotMatch(head, /s new pass/, "its run is still there");
     assert.match(screen(1), / r resume #r13 {2}⏎ run {2}d discard #r13 {2}i ticket {2}tab/);
-    assert.match(screen(2), / ⏎ ticket {2}s start {2}tab/);
+    assert.match(screen(2), / ⏎ ticket {2}s start {2}space check {2}tab/);
   });
 
   it("scrolls so the selected line shows, with how many more above and below", () => {
@@ -199,8 +216,8 @@ describe("the list in the app", () => {
       },
       autopilot: {
         passes: () => passes,
-        preview: async (feature: string) => {
-          calls.push(`preview ${feature}`);
+        preview: async (feature: string, options?: { tickets?: string[] }) => {
+          calls.push(`preview ${feature}${options?.tickets ? ` ${options.tickets.join(",")}` : ""}`);
           return { feature, from: "main", maxTickets: 10, hours: 8, order: [{ id: "calc/01", number: "01", title: "Add" }], skipped: [] };
         },
         start: async () => assert.fail("not asked"),
@@ -247,6 +264,41 @@ describe("the list in the app", () => {
     app.handleInput("s");
     for (let i = 0; i < 50 && !calls.includes("preview calc"); i++) await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(calls, ["preview calc"]);
+  });
+
+  it("checks tickets with space and starts the autopilot over just those, in one feature", async () => {
+    const { app, screen, calls } = setup();
+    const state = app as unknown as { message?: { text: string } };
+    const message = () => {
+      const text = state.message?.text ?? "";
+      state.message = undefined;
+      return text;
+    };
+    app.handleInput("j");
+    app.handleInput(" ");
+    assert.match(message(), /Ticket 13 has run r13 \(cancelled\) of its own: a pass would skip it/);
+    app.handleInput("j");
+    assert.match(screen(), /s start {2}space check/);
+    app.handleInput(" ");
+    assert.match(screen(), /▾ aoc {2}2 open · 0 done · 1 checked/);
+    assert.match(screen(), /▶ {2}☑ 14 {2}Reindeer/);
+    assert.match(screen(), /space uncheck {2}s autopilot over 1 checked {2}esc clear checks/);
+    assert.doesNotMatch(screen(), /s start/, "s goes to the checked tickets now");
+
+    app.handleInput("j");
+    app.handleInput("j");
+    assert.match(screen(), /▶ {2}○ 01 {2}Add/, "no box: nothing checked in calc");
+    app.handleInput(" ");
+    app.handleInput("s");
+    assert.match(message(), /Checked tickets in aoc, calc: a pass goes over one feature/);
+    app.handleInput(" ");
+    assert.match(screen(), /▶ {2}○ 01 {2}Add/, "unchecked: no box, nothing checked in calc");
+    app.handleInput("s");
+    for (let i = 0; i < 50 && calls.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(calls, ["preview aoc aoc/14"]);
+    app.handleInput("\x1b");
+    app.handleInput("\x1b");
+    assert.doesNotMatch(screen(), /☑/);
   });
 
   it("d on a stopped pass whose run is still there discards both, after naming both", async () => {

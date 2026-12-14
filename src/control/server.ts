@@ -43,6 +43,7 @@ interface AutoParams {
   feature?: unknown;
   maxTickets?: unknown;
   hours?: unknown;
+  tickets?: unknown;
   pass?: unknown;
 }
 
@@ -330,6 +331,10 @@ export async function startControlServer(manager: RunManager, options: ControlSe
                 if (value === undefined) continue;
                 if (typeof value !== "number") throw new Error(`${method}: ${key} must be a number`);
                 limits[key] = value;
+              }
+              if (params.tickets !== undefined) {
+                if (!Array.isArray(params.tickets) || !params.tickets.every((t) => typeof t === "string")) throw new Error(`${method}: tickets must be a list of ticket ids or numbers`);
+                limits.tickets = params.tickets;
               }
               return method === "auto_start" ? auto.start(params.feature.trim(), limits) : auto.preview(params.feature.trim(), limits);
             }

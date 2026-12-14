@@ -4,7 +4,7 @@
 // (a Promise) when the runs live in another process.
 
 import type { LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
-import type { AutoAction, AutoPass, AutoPreview } from "./auto.ts";
+import type { AutoAction, AutoPass, AutoPreview, AutoStartOptions } from "./auto.ts";
 import type { ModelCheckState, WorkflowInfo } from "./manager.ts";
 
 export type MaybePromise<T> = T | Promise<T>;
@@ -19,8 +19,9 @@ export interface BoardRun {
 export interface Autopilot {
   /** The passes worth showing (open ones, else the last), as the daemon last sent them */
   passes(): AutoPass[];
-  preview(feature: string): Promise<AutoPreview>;
-  start(feature: string): Promise<AutoPass>;
+  /** `options.tickets`: only these tickets of the feature (see AutoStartOptions) */
+  preview(feature: string, options?: AutoStartOptions): Promise<AutoPreview>;
+  start(feature: string, options?: AutoStartOptions): Promise<AutoPass>;
   act(action: AutoAction, pass: string): Promise<AutoPass>;
 }
 

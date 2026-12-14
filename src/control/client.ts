@@ -134,9 +134,17 @@ export class BoardClient {
     return this.request<AutoPass[]>("auto_list").catch(() => []);
   }
 
-  /** What a pass over the feature would run, without starting it */
-  autoPreview(feature: string, limits: AutoStartOptions = {}): Promise<AutoPreview> {
-    return this.autoRequest("auto_preview", { feature, ...limits }, 15_000);
+  /**
+   * What a pass over the feature would run, without starting it. With chosen tickets, it throws
+   * if the daemon does not know them: it would run every ready ticket (a daemon before 0.12).
+   * Every start is previewed first, so this keeps such a daemon from starting that pass.
+   */
+  async autoPreview(feature: string, limits: AutoStartOptions = {}): Promise<AutoPreview> {
+    const plan = await this.autoRequest<AutoPreview>("auto_preview", { feature, ...limits }, 15_000);
+    if (limits.tickets && !plan.only) {
+      throw new Error("The daemon of this repo is too old to run only chosen tickets: restart it (agent-fab stop, then agent-fab) and try again");
+    }
+    return plan;
   }
 
   /** Start a pass over the feature's ready tickets */

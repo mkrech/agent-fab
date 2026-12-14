@@ -30,8 +30,8 @@ export class RemoteBoard implements Board {
   /** The daemon's autopilot, through the socket (a daemon before 0.10.0 sends no passes) */
   readonly autopilot: Autopilot = {
     passes: () => this.passes,
-    preview: (feature) => this.client.autoPreview(feature),
-    start: (feature) => this.client.autoStart(feature),
+    preview: (feature, options) => this.client.autoPreview(feature, options),
+    start: (feature, options) => this.client.autoStart(feature, options),
     act: (action, pass) => this.client.autoAction(action, pass),
   };
   private readonly logs = new Map<string, { base: number; entries: LogEntry[]; watchers: number }>();

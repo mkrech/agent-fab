@@ -65,6 +65,7 @@ The runs live in a daemon per repo, which `agent-fab` starts on demand. The boar
 | `v` | the kanban board instead of the list (for now) |
 | `n` / `N` | new ticket / new run without a ticket |
 | `s` | start a ticket; on a feature: the autopilot over it; on a run: watch and steer |
+| `space` | check a ticket; `s` then runs the autopilot over the checked ones |
 | `⏎` | details of a run or ticket |
 | `a` | answer a gate or question |
 | `D` | diff of a run |

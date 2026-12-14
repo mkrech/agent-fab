@@ -3,7 +3,7 @@
 // in a block of their own at the end. Keys act on what the selected line shows, and the footer says
 // on what (listKeys). The kanban board (board-view.ts) stays behind v for now.
 
-import { type AutoPass, emptyPass, planPass } from "../board/auto.ts";
+import { type AutoPass, choiceBlocker, emptyPass, planPass } from "../board/auto.ts";
 import { deliveredTicket, isDone, runForTicket, type Ticket } from "../board/backlog.ts";
 import { sortRuns } from "../board/columns.ts";
 import { deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
@@ -15,9 +15,23 @@ import { c, fit, formatTokens, spread } from "./draw.ts";
 
 export type ListRow =
   /** A feature's head line: its counts and its open autopilot pass */
-  | { kind: "feature"; id: string; feature: string; open: number; done: number; folded: boolean; pass?: AutoPass; waiting: number }
+  | { kind: "feature"; id: string; feature: string; open: number; done: number; folded: boolean; pass?: AutoPass; waiting: number; checked: number }
   /** A ticket, its newest run, and where an open pass has it: merged (held), next or planned */
-  | { kind: "ticket"; id: string; feature: string; ticket: Ticket; run?: RunState; held?: string; plan?: "next" | "planned"; delivered?: boolean }
+  | {
+      kind: "ticket";
+      id: string;
+      feature: string;
+      ticket: Ticket;
+      run?: RunState;
+      held?: string;
+      plan?: "next" | "planned";
+      delivered?: boolean;
+      /** A pass could run it, so it can be checked (space); see choiceBlocker */
+      checkable?: boolean;
+      checked?: boolean;
+      /** Some ticket of its feature is checked: the checkable ones show a box */
+      boxes?: boolean;
+    }
   /** A feature's done tickets as one line; with `shown` they follow it */
   | { kind: "done"; id: string; feature: string; count: number; shown: boolean }
   /** The head of the runs without a ticket line (not selectable) */
@@ -34,6 +48,8 @@ export interface ListInput {
   filter: string;
   /** Features folded or unfolded by hand (space); otherwise a feature with nothing open is folded */
   folds: ReadonlyMap<string, boolean>;
+  /** Tickets checked for an autopilot pass (space) */
+  checked?: ReadonlySet<string>;
 }
 
 const RUNS_ID = "runs:";
@@ -85,7 +101,8 @@ export function buildRows(input: ListInput): ListRow[] {
     const done = tickets.filter(isDone).length;
     // also while folded, it says how many of its runs wait for an answer
     const waiting = entries.filter((e) => e.run?.status === "waiting").length;
-    rows.push({ kind: "feature", id: featureId(feature), feature, open: tickets.length - done, done, folded, waiting, ...(pass ? { pass } : {}) });
+    const checked = tickets.filter((t) => input.checked?.has(t.id)).length;
+    rows.push({ kind: "feature", id: featureId(feature), feature, open: tickets.length - done, done, folded, waiting, checked, ...(pass ? { pass } : {}) });
     if (folded) continue;
 
     // a running pass: the tickets it would take next, as far as its limit goes
@@ -95,7 +112,8 @@ export function buildRows(input: ListInput): ListRow[] {
       const left = pass.maxTickets - merged - (pass.current ? 1 : 0);
       // planned as if each merges, as the plan before the start: the running one too
       const inPass = pass.tickets.filter((t) => t.result === "merged" || t.result === "running").map((t) => t.id);
-      if (left > 0) for (const [i, t] of planPass(input.tickets, feature, runs, left, held, inPass).order.entries()) plan.set(t.id, i === 0 ? "next" : "planned");
+      const only = pass.only ? new Set(pass.only) : undefined;
+      if (left > 0) for (const [i, t] of planPass(input.tickets, feature, runs, left, held, inPass, only).order.entries()) plan.set(t.id, i === 0 ? "next" : "planned");
     }
     const mergedOrder = (pass?.tickets ?? []).filter((t) => t.result === "merged").map((t) => t.id);
     const rank = (t: Ticket) => (held.has(t.id) ? mergedOrder.indexOf(t.id) : mergedOrder.length);
@@ -104,6 +122,7 @@ export function buildRows(input: ListInput): ListRow[] {
     for (const { ticket, run } of current) {
       const delivered = run !== undefined && deliveredTicket(run, input.tickets) !== undefined;
       const at = plan.get(ticket.id);
+      const checkable = !run && !held.has(ticket.id) && choiceBlocker(ticket) === undefined;
       rows.push({
         kind: "ticket",
         id: ticket.id,
@@ -113,6 +132,9 @@ export function buildRows(input: ListInput): ListRow[] {
         ...(held.has(ticket.id) && !isDone(ticket) ? { held: held.get(ticket.id)! } : {}),
         ...(at ? { plan: at } : {}),
         ...(delivered ? { delivered } : {}),
+        ...(checkable ? { checkable } : {}),
+        ...(checkable && input.checked?.has(ticket.id) ? { checked: true } : {}),
+        ...(checkable && checked > 0 ? { boxes: true } : {}),
       });
     }
     const finished = visible.filter((e) => isDone(e.ticket) && !e.run).map((e) => e.ticket);
@@ -199,9 +221,11 @@ function mark(row: Extract<ListRow, { kind: "ticket" | "run" }>): string {
     }
   }
   if (row.kind === "run") return " ";
+  if (row.checked) return c.cyan("☑");
   const t = row.ticket;
   if (row.held) return c.cyan("◆");
   if (row.plan) return c.cyan(row.plan === "next" ? "›" : "·");
+  if (row.boxes) return c.gray("☐");
   if (t.state === "ready") return c.green("○");
   if (t.state === "blocked") return c.gray("⊘");
   return c.orange("◌");
@@ -257,7 +281,7 @@ function rowLine(row: ListRow, width: number, selected: boolean, now: number): s
   const sel = selected ? c.bold(c.white("▶")) : " ";
   switch (row.kind) {
     case "feature": {
-      const waiting = row.waiting > 0 ? c.orange(` · ${row.waiting} waiting`) : "";
+      const waiting = (row.waiting > 0 ? c.orange(` · ${row.waiting} waiting`) : "") + (row.checked > 0 ? c.cyan(` · ${row.checked} checked`) : "");
       const head = `${sel}${c.gray(row.folded ? "▸" : "▾")} ${c.bold(c.white(row.feature))}  ${c.gray(`${row.open} open · ${row.done} done`)}${waiting}`;
       return row.pass ? spread(head, `${passSummary(row.pass)} `, width) : fit(head, width);
     }
@@ -311,6 +335,8 @@ export function passLineKeys(pass: AutoPass, runOnBoard: boolean): string[] {
 
 export interface ListKeysContext {
   hasAutopilot: boolean;
+  /** Tickets checked for a pass, in every feature */
+  checked?: number;
   daemon: boolean;
   /** The run of a pass is still on the list */
   onBoard: (runId: string) => boolean;
@@ -319,19 +345,26 @@ export interface ListKeysContext {
 /** The footer: the keys for the selected line first, then the ones that work everywhere */
 export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string {
   const own: string[] = [];
+  const checked = ctx.checked ?? 0;
+  // checked tickets: s starts the autopilot over them, from any line
+  const overChecked = ctx.hasAutopilot && checked > 0 ? [`s autopilot over ${checked} checked`, "esc clear checks"] : [];
+  // then s is not steer: w is
+  const forRun = (run: RunState, delivered?: boolean) => runKeys(run, delivered).filter((k) => !overChecked.length || k !== "s steer");
   if (row?.kind === "feature") {
-    if (row.pass) own.push(...passLineKeys(row.pass, row.pass.current !== undefined && ctx.onBoard(row.pass.current)));
-    else if (ctx.hasAutopilot && row.open > 0) own.push(`s autopilot over ${row.feature}`);
-    own.push(`space ${row.folded ? "unfold" : "fold"}`);
+    if (row.pass) own.push(...passLineKeys(row.pass, row.pass.current !== undefined && ctx.onBoard(row.pass.current)).filter((k) => !overChecked.length || !k.startsWith("s ")));
+    else if (ctx.hasAutopilot && row.open > 0 && checked === 0) own.push(`s autopilot over ${row.feature}`);
+    own.push(`space ${row.folded ? "unfold" : "fold"}`, ...overChecked);
   } else if (row?.kind === "ticket") {
-    if (row.run) own.push(...runKeys(row.run, row.delivered), "i ticket");
+    if (row.run) own.push(...forRun(row.run, row.delivered), "i ticket", ...overChecked);
     else {
       own.push("⏎ ticket");
       const t = row.ticket;
-      if (t.state === "ready" && !row.held && !t.uncommitted && !isDone(t)) own.push("s start");
+      if (!overChecked.length && t.state === "ready" && !row.held && !t.uncommitted && !isDone(t)) own.push("s start");
+      if (row.checkable && ctx.hasAutopilot) own.push(`space ${row.checked ? "uncheck" : "check"}`);
+      own.push(...overChecked);
     }
-  } else if (row?.kind === "done") own.push(row.shown ? "t hide done" : "t show done");
-  else if (row?.kind === "run") own.push(...runKeys(row.run));
+  } else if (row?.kind === "done") own.push(row.shown ? "t hide done" : "t show done", ...overChecked);
+  else if (row?.kind === "run") own.push(...forRun(row.run), ...overChecked);
   const all = ["tab next for you", "n new ticket", "N new run", "/ search", "v board", ctx.daemon ? "q detach  Q stop" : "q quit"];
   return ` ${[...own, ...all].join("  ")}`;
 }
