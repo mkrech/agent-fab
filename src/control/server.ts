@@ -1,7 +1,7 @@
 // Control server: serves a RunManager on a Unix socket (see protocol.ts). Runs inside the agent-fab
 // process next to the TUI; both act on the same manager, so the board shows every change at once.
 
-import type { AutoPass, AutoPilot, AutoStartOptions } from "../board/auto.ts";
+import type { AutoPass, AutoPilot, AutoPreview, AutoStartOptions } from "../board/auto.ts";
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
@@ -38,7 +38,7 @@ export interface ControlServer {
   close(): Promise<void>;
 }
 
-/** Parameters of auto_start (feature, limits) and auto_stop / auto_resume (pass) */
+/** Parameters of auto_preview / auto_start (feature, limits) and auto_stop, auto_resume, auto_merge, auto_discard (pass) */
 interface AutoParams {
   feature?: unknown;
   maxTickets?: unknown;
@@ -306,26 +306,31 @@ export async function startControlServer(manager: RunManager, options: ControlSe
         }
         case "auto_list":
           return send(socket, { id, result: options.auto?.list() ?? [] });
+        case "auto_preview":
         case "auto_start":
         case "auto_stop":
-        case "auto_resume": {
+        case "auto_resume":
+        case "auto_merge":
+        case "auto_discard": {
           const auto = options.auto;
           if (!auto) throw new Error("This board has no autopilot (only the daemon has one)");
           const params = (msg.params ?? {}) as AutoParams;
-          const run = (): Promise<AutoPass> => {
-            if (msg.method === "auto_start") {
-              if (typeof params.feature !== "string" || !params.feature.trim()) throw new Error("auto_start needs params.feature");
+          const method = msg.method;
+          const run = (): Promise<AutoPass | AutoPreview> => {
+            if (method === "auto_start" || method === "auto_preview") {
+              if (typeof params.feature !== "string" || !params.feature.trim()) throw new Error(`${method} needs params.feature`);
               const limits: AutoStartOptions = {};
               for (const key of ["maxTickets", "hours"] as const) {
                 const value = params[key];
                 if (value === undefined) continue;
-                if (typeof value !== "number") throw new Error(`auto_start: ${key} must be a number`);
+                if (typeof value !== "number") throw new Error(`${method}: ${key} must be a number`);
                 limits[key] = value;
               }
-              return auto.start(params.feature.trim(), limits);
+              return method === "auto_start" ? auto.start(params.feature.trim(), limits) : auto.preview(params.feature.trim(), limits);
             }
-            if (typeof params.pass !== "string") throw new Error(`${String(msg.method)} needs params.pass`);
-            return msg.method === "auto_stop" ? auto.stop(params.pass) : auto.resume(params.pass);
+            if (typeof params.pass !== "string") throw new Error(`${method} needs params.pass`);
+            const actions = { auto_stop: auto.stop, auto_resume: auto.resume, auto_merge: auto.merge, auto_discard: auto.discard } as const;
+            return actions[method].call(auto, params.pass);
           };
           void Promise.resolve()
             .then(run)

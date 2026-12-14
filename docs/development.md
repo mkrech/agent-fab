@@ -35,7 +35,7 @@ node scripts/e2e.ts         # quick workflow with real pi in a throwaway repo
 | `src/tui/` | board, detail, watch, diff, ticket view, dialogs, Markdown, scroll keys |
 | `src/control/` | control socket: protocol, server (in the board process), client |
 | `bin/agent-fab.js` | the `agent-fab` command: runs `dist/` when installed from npm (Node strips no types under `node_modules`), the sources in a checkout |
-| `extension/` | pi extension: `board_status`, `board_answer`, `board_start_ticket`, `board_create_ticket`, `board_merge`, `board_discard`, `board_cancel`, `board_diff`, `board_log`, `board_update`, `board_resume`, `board_steer`, `board_deliver`, `/board`, footer and notifications |
+| `extension/` | pi extension: `board_status`, `board_answer`, `board_start_ticket`, `board_create_ticket`, `board_merge`, `board_discard`, `board_cancel`, `board_diff`, `board_log`, `board_update`, `board_resume`, `board_steer`, `board_deliver`, `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_discard`, `/board`, footer and notifications |
 | `scripts/new-repo.sh` | older script version of `agent-fab init --yes` for a checkout (`scripts/new-repo.sh ~/calc --python`) |
 | `examples/workflows/` | example workflows, `prompts/`, `scripts/` and the building blocks `lib/deliver-pr.dot` (delivery) and `lib/update.dot` (update with the base) |
 | `docs/` | the documentation (linked from the README), `decisions.md` (deviations from Fabro), `ideas.md` (ideas without order), `architecture.svg`, `implement-plan.svg` |

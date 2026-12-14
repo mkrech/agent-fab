@@ -4,6 +4,7 @@
 // plugin (opencode-plugin/).
 
 import { existsSync } from "node:fs";
+import type { AutoPass, AutoStartOptions } from "../board/auto.ts";
 import { type Static, type TSchema, Type } from "typebox";
 import { basename, join } from "node:path";
 import { repoRoot } from "../exec/git.ts";
@@ -187,9 +188,15 @@ export async function overview(boardQuery?: string, run?: string, compact = fals
   const parts = await Promise.all(
     boards.map(async (b) => {
       try {
-        const [runs, tickets] = await withClient(b, async (c) => [await c.list(), await backlogOf(c)] as const);
+        const [runs, tickets, passes] = await withClient(b, async (c) => [await c.list(), await backlogOf(c), await c.autoList()] as const);
         if (run && !runs.some((r) => r.id === run)) return undefined;
-        return compact ? formatBoardCompact(b.info, b.label, runs, tickets) : formatBoard(b.info, b.label, runs, run, tickets);
+        const text = compact ? formatBoardCompact(b.info, b.label, runs, tickets) : formatBoard(b.info, b.label, runs, run, tickets);
+        const shown = run ? [] : shownPasses(passes);
+        if (shown.length === 0) return text;
+        const autopilot = compact
+          ? shown.map((p) => `  autopilot ${p.feature}: ${p.closed ?? p.status}, ${p.tickets.filter((t) => t.result === "merged").length} merged on ${p.branch}`)
+          : ["  Autopilot", ...shown.flatMap(formatPass)];
+        return [text, ...autopilot].join("\n");
       } catch (err) {
         return `agent-fab ${b.label}: ${(err as Error).message}`;
       }
@@ -655,6 +662,117 @@ export async function runLog(params: { run: string; stages?: number; board?: str
  * is, the opencode plugin with description and guidelines as one text. parameters is TypeBox,
  * which is JSON Schema. run gets where the agent runs and how to ask the person.
  */
+// ---------------------------------------------------------------- autopilot
+
+/** A pass in board_status: what it did, why it stopped, and one line per ticket */
+export function formatPass(p: AutoPass): string[] {
+  const n = (result: string) => p.tickets.filter((t) => t.result === result).length;
+  const skipped = n("skipped");
+  const state = p.closed === "merged" ? `merged into ${p.from}` : (p.closed ?? p.status);
+  const lines = [`  pass ${p.id} ${p.feature}: ${state}, ${n("merged")} merged on ${p.branch}${skipped ? `, ${skipped} skipped` : ""}`];
+  if (p.reason && !p.closed) lines.push(`    ${p.reason}`);
+  if (p.status === "running") lines.push(`    ends after ${p.maxTickets} ticket(s) or at ${new Date(p.deadline).toLocaleTimeString()}`);
+  for (const t of p.tickets) {
+    const what = t.result === "running" ? `running as #${t.run}` : t.reason ? `${t.result}: ${t.reason}` : t.result;
+    lines.push(`    ${t.number} ${t.title}: ${what}`);
+  }
+  return lines;
+}
+
+/** The passes board_status shows: the open ones, and the last closed one if none is open */
+export function shownPasses(passes: readonly AutoPass[]): AutoPass[] {
+  const open = passes.filter((p) => !p.closed);
+  return open.length > 0 ? open : passes.slice(0, 1);
+}
+
+/**
+ * The pass a tool acts on: the one named, or the only open one that `fits` (e.g. the running one)
+ * on the boards; refuses when it is not clear which.
+ */
+async function findPass(
+  passId: string | undefined,
+  boardQuery: string | undefined,
+  fits: (p: AutoPass) => boolean,
+  what: string,
+): Promise<{ board: FoundBoard & { label: string }; pass: AutoPass }> {
+  const { boards, error } = await boardsWithLabels(boardQuery);
+  if (error) throw new Error(error);
+  const id = passId?.replace(/^#/, "");
+  const hits = (
+    await Promise.all(
+      boards.map(async (b) => {
+        const passes = await withClient(b, (c) => c.autoList()).catch(() => [] as AutoPass[]);
+        return passes.filter((p) => (id ? p.id === id : !p.closed && fits(p))).map((pass) => ({ board: b, pass }));
+      }),
+    )
+  ).flat();
+  if (hits.length === 1) return hits[0]!;
+  if (id) throw new Error(hits.length === 0 ? `No autopilot pass ${id} on the running boards` : `Pass ${id} exists on several boards; pass board`);
+  if (hits.length === 0) throw new Error(`No ${what} autopilot pass on the running boards`);
+  throw new Error(`Several ${what} passes: ${hits.map((h) => `${h.pass.id} (${h.pass.feature}, ${h.board.label})`).join(", ")}. Ask the user which one and pass it as pass.`);
+}
+
+/** Start an autopilot pass over a feature's ready tickets, after the person saw the plan and confirmed */
+export async function startPass(
+  params: { feature: string; maxTickets?: number; hours?: number; board?: string },
+  here: Here | undefined,
+  confirm: Confirm | undefined,
+): Promise<string> {
+  const board = await boardForNewTicket(params.board, here);
+  const limits: AutoStartOptions = {
+    ...(params.maxTickets !== undefined ? { maxTickets: params.maxTickets } : {}),
+    ...(params.hours !== undefined ? { hours: params.hours } : {}),
+  };
+  const plan = await withClient(board, (c) => c.autoPreview(params.feature, limits));
+  const skipped = plan.skipped.map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
+  if (plan.order.length === 0) {
+    return `Nothing for the autopilot in ${plan.feature} on ${board.label}: no ready ticket.${skipped.length ? `\n${skipped.join("\n")}` : ""}`;
+  }
+  if (!confirm) throw new Error(`Starting the autopilot ${NO_CONFIRM}`);
+  const message = [
+    `${board.label}: autopilot over ${plan.feature}, one ticket after another (if each succeeds):`,
+    ...plan.order.map((t) => `  ${t.number} ${t.title}`),
+    ...(skipped.length ? ["Not run:", ...skipped] : []),
+    `Each run that succeeds (checks, review) is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
+    `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
+  ];
+  if (!(await confirm("Start autopilot?", message.join("\n")))) return `The user declined to start the autopilot over ${plan.feature}.`;
+  const pass = await withClient(board, (c) => c.autoStart(plan.feature, limits));
+  const first = pass.current ? `; ticket ${pass.tickets.at(-1)?.number} runs as #${pass.current}` : "";
+  const ended = pass.status !== "running" ? `. It ended right away: ${pass.reason}` : "";
+  return `Started autopilot pass ${pass.id} over ${pass.feature} on ${board.label}${startedNote(board.started)}: branch ${pass.branch}${first}${ended}.`;
+}
+
+/** Stop, resume, merge or discard a pass, after the person confirms */
+export async function passAction(
+  action: "stop" | "resume" | "merge" | "discard",
+  params: { pass?: string; board?: string },
+  confirm: Confirm | undefined,
+): Promise<string> {
+  const fits: Record<typeof action, [(p: AutoPass) => boolean, string]> = {
+    stop: [(p) => p.status === "running", "running"],
+    resume: [(p) => p.status === "halted" || p.status === "stopped" || p.status === "interrupted", "halted, stopped or interrupted"],
+    merge: [(p) => p.status !== "running", "finished or halted"],
+    discard: [(p) => p.status !== "running", "finished or halted"],
+  };
+  const { board, pass } = await findPass(params.pass, params.board, ...fits[action]);
+  if (!confirm) throw new Error(`Acting on an autopilot pass ${NO_CONFIRM}`);
+  const merged = pass.tickets.filter((t) => t.result === "merged");
+  const tickets = merged.map((t) => `  ${t.number} ${t.title}`);
+  const texts: Record<typeof action, [string, string]> = {
+    stop: ["Stop autopilot?", `Stop pass ${pass.id} (${pass.feature}); its active run is cancelled and stays on the board. It can be resumed.`],
+    resume: ["Resume autopilot?", `Resume pass ${pass.id} (${pass.feature}) on ${pass.branch}: it continues with the next ready ticket${pass.current ? ` after run #${pass.current}` : ""}.`],
+    merge: ["Merge autopilot branch?", [`Merge ${pass.branch} into ${pass.from} with --no-ff, then delete ${pass.branch}. Its tickets:`, ...tickets].join("\n")],
+    discard: ["Discard autopilot branch?", [`Delete ${pass.branch}; nothing is merged, and these tickets stay open:`, ...(tickets.length ? tickets : ["  (none merged)"])].join("\n")],
+  };
+  const [title, text] = texts[action];
+  if (!(await confirm(title, `${board.label}: ${text}`))) return `The user declined: pass ${pass.id} is unchanged.`;
+  const after = await withClient(board, (c) => c.autoAction(action, pass.id));
+  if (action === "merge") return `Merged ${pass.branch} (${merged.length} ticket(s)) into ${pass.from} on ${board.label} and deleted the branch.`;
+  if (action === "discard") return `Deleted ${pass.branch} on ${board.label}; nothing was merged.`;
+  return `Pass ${after.id} (${after.feature}) is ${after.status}${after.reason ? `: ${after.reason}` : ""}.`;
+}
+
 export interface BoardTool<P extends TSchema = TSchema> {
   name: string;
   label: string;
@@ -914,5 +1032,52 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       board: boardParam("needed when the run id exists on several boards"),
     }),
     run: (params, _here, confirm) => deliverRun(params, confirm),
+  }),
+  tool({
+    name: "board_auto_start",
+    label: "Board autopilot start",
+    description:
+      "Start the agent-fab autopilot over one feature (a folder under .scratch, e.g. calc): it runs the feature's ready " +
+      "tickets one after another with implement-ticket, merges each that succeeds into a new collection branch " +
+      "auto/<feature>-<date> (the checked-out branch and the checkout stay as they are), halts at the first failure and " +
+      "ends after maxTickets tickets or hours. Shows the user the planned order first and asks.",
+    snippet: "Run a feature's agent-fab tickets one after another on a collection branch (asks the user first)",
+    guidelines: [
+      "Use board_auto_start only when the user asks to work through a feature's tickets unattended (e.g. overnight); never start it on your own.",
+      "Pass maxTickets and hours only when the user names a limit.",
+    ],
+    parameters: Type.Object({
+      feature: Type.String({ description: "Feature folder under .scratch, e.g. calc" }),
+      maxTickets: Type.Optional(Type.Integer({ minimum: 1, description: "Stop after this many merged tickets (default 10)" })),
+      hours: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "Start no ticket after this many hours (default 8)" })),
+      board: boardParam("needed when several boards are running"),
+    }),
+    run: (params, here, confirm) => startPass(params, here, confirm),
+  }),
+  ...(["stop", "resume", "merge", "discard"] as const).map((action) => {
+    const about = {
+      stop: ["Stop the running autopilot pass: its active run is cancelled and stays on the board; the pass can be resumed.", "Stop the agent-fab autopilot"],
+      resume: [
+        "Resume an autopilot pass that halted, was stopped or interrupted: an interrupted or cancelled run continues; after a failed run was discarded, its ticket runs afresh.",
+        "Resume an agent-fab autopilot pass",
+      ],
+      merge: [
+        "Take over a finished or halted autopilot pass: merge its collection branch into the branch it was made from (--no-ff) and delete it. Its last run must be off the board.",
+        "Merge an agent-fab autopilot pass's branch",
+      ],
+      discard: ["Drop an autopilot pass's work: delete its collection branch without merging; its tickets stay open.", "Discard an agent-fab autopilot pass's branch"],
+    }[action];
+    return tool({
+      name: `board_auto_${action}`,
+      label: `Board autopilot ${action}`,
+      description: `${about[0]} Asks the user first. See the passes with board_status.`,
+      snippet: `${about[1]} (asks the user first)`,
+      guidelines: [`Use board_auto_${action} only when the user asks for it; never decide on an autopilot pass on your own.`],
+      parameters: Type.Object({
+        pass: Type.Optional(Type.String({ description: "Pass id as board_status shows it; default: the only pass this applies to" })),
+        board: boardParam("needed when the pass id exists on several boards"),
+      }),
+      run: (params, _here, confirm) => passAction(action, params, confirm),
+    });
   }),
 ];
