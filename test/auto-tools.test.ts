@@ -366,7 +366,7 @@ describe("the autopilot on the board", () => {
     assert.match(screen(app), /✗ Run abc of the pass is still on the board \(cancelled\): ⏎ opens it, d there discards it; then m, p or d here/);
     (app as unknown as { message?: unknown }).message = undefined;
     runOnBoard = undefined;
-    assert.match(screen(app), /r resume {2}m merge {2}p PR {2}d discard {2}esc back/);
+    assert.match(screen(app), /r resume {2}d discard {2}s new pass {2}esc back/, "merged nothing: no take-over, a new pass discards it");
     assert.doesNotMatch(screen(app), /⏎ run/, "its run is gone");
     app.handleInput("r");
     assert.match(dialog(app), /Resume pass p1 over calc \(stopped by the user\)\?/);
@@ -377,7 +377,7 @@ describe("the autopilot on the board", () => {
     await until(() => acted.length === 2, "resume");
     assert.deepEqual(acted, ["stop p1", "resume p1"]);
     app.handleInput("\x1b");
-    assert.match(screen(app), /│⏸ stopped · 0 merged +│[^\n]*\n│stopped by the user +│[^\n]*\n│ +\[A\] resume or take over│/);
+    assert.match(screen(app), /│⏸ stopped · 0 merged +│[^\n]*\n│stopped by the user +│[^\n]*\n│ +\[A\] resume or start anew│/);
     app.handleInput("A");
     app.handleInput("p");
     assert.match(dialog(app), /Push auto\/calc-x \(0 ticket\(s\)\) and open a pull\/merge request into main, listing its tickets\?/);

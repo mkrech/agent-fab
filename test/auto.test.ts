@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { type AutoPass, AutoPilot, chooseNextTicket } from "../src/board/auto.ts";
+import { type AutoPass, AutoPilot, chooseNextTicket, describePlan } from "../src/board/auto.ts";
 import { type Ticket, loadTickets } from "../src/board/backlog.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { BoardClient } from "../src/control/client.ts";
@@ -240,6 +240,45 @@ describe("AutoPilot", () => {
     const resumed = await settled(pilot, await pilot.resume(pass.id));
     assert.equal(resumed.status, "finished");
     assert.deepEqual(results(resumed), ["01 merged"]);
+  });
+
+  it("lets a new pass discard an open one that merged nothing, once its run is off the board", async () => {
+    const repo = makeRepo({
+      ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
+      ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent"),
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { manager, pilot } = pilotFor(repo, { failing: new Set(), onPrompt: () => gate });
+    // stopped while its first ticket runs, to start again with another limit
+    const empty = await pilot.start("feat", { maxTickets: 1 });
+    const run = manager.get(empty.current!)!.state;
+    await pilot.stop(empty.id);
+    release();
+    for (const start = Date.now(); run.status === "running"; await new Promise((r) => setTimeout(r, 20))) {
+      if (Date.now() - start > 10_000) throw new Error("run still running");
+    }
+    await assert.rejects(
+      pilot.start("feat"),
+      new RegExp(
+        `Pass ${empty.id} \\(feat\\) merged no ticket, but its run ${run.id} \\(01: A\\) is still on the board \\(cancelled\\): resume the pass \\(r, board_auto_resume\\) or discard the run`,
+      ),
+      "the cancelled run may hold work: it is not dropped on the side",
+    );
+
+    await manager.discard(run.id);
+    const plan = await pilot.preview("feat", { maxTickets: 2 });
+    assert.deepEqual(plan.replaces, { id: empty.id, branch: empty.branch });
+    assert.ok(describePlan(plan).includes(`Pass ${empty.id} merged no ticket: it is discarded first (its branch ${empty.branch} is deleted).`));
+    assert.equal(pilot.get(empty.id)!.closed, undefined, "the preview changes nothing");
+
+    const pass = await settled(pilot, await pilot.start("feat", { maxTickets: 2 }));
+    assert.equal(pilot.get(empty.id)!.closed, "discarded");
+    assert.equal(pass.branch, empty.branch, "the discarded pass's branch name is free again");
+    assert.equal(pass.status, "finished");
+    assert.deepEqual(results(pass), ["01 merged", "02 merged"]);
+    // one that merged a ticket still stands in the way
+    await assert.rejects(pilot.preview("feat"), new RegExp(`Pass ${pass.id} \\(feat\\) is finished, not taken over yet`));
   });
 
   it("previews the plan, and takes a pass over only once it stopped and its run is off the board", async () => {
