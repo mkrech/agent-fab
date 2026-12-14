@@ -9,7 +9,7 @@ import { sortRuns } from "../board/columns.ts";
 import { deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
 import { clock, heldByPass, passKeys } from "./autopilot-view.ts";
-import { type HeaderModel, matchesFilter, renderHeader, ticketMatchesFilter } from "./board-view.ts";
+import { type HeaderModel, headerParts, matchesFilter, renderHeader, ticketMatchesFilter } from "./board-view.ts";
 import { elapsed, spinner, statusLine } from "./cards.ts";
 import { c, fit, formatDuration, formatRunCost, formatTokens, SELECTED_BG, STRIPE_BG, spread, withBg } from "./draw.ts";
 
@@ -523,8 +523,28 @@ export function rowWindow(total: number, selected: number, space: number): [numb
   return [start, window(start)];
 }
 
+/** "AGENT-FAB" five pixels high, in half blocks: the list's title where there is room for it */
+export const BANNER = [
+  "▄▀▄ █▀▀ █▀▀ █▄ █ ▀█▀    █▀▀ ▄▀▄ █▀▄",
+  "█▀█ █ █ █▀  █ ▀█  █  ▀▀ █▀  █▀█ █▀▄",
+  "▀ ▀ ▀▀▀ ▀▀▀ ▀  ▀  ▀     ▀   ▀ ▀ ▀▀ ",
+];
+/** The banner shows from this size on; smaller terminals keep the two-line header */
+export const BANNER_MIN_WIDTH = 72;
+export const BANNER_MIN_HEIGHT = 24;
+
+/**
+ * The list's header: the banner with the run counts beside it, then the repo and the search, on
+ * a terminal of at least BANNER_MIN_WIDTH × BANNER_MIN_HEIGHT; else the board's two lines
+ */
+export function listHeader(model: HeaderModel, width: number, height: number): string[] {
+  if (width < BANNER_MIN_WIDTH || height < BANNER_MIN_HEIGHT) return renderHeader(model, width);
+  const { repo, stats, filterLine } = headerParts(model);
+  return [spread(` ${c.cyan(BANNER[0]!)}`, stats, width), fit(` ${c.cyan(BANNER[1]!)}`, width), fit(` ${c.cyan(BANNER[2]!)}`, width), fit(` ${repo}  ${filterLine}`, width)];
+}
+
 export function renderList(model: ListModel, width: number, height: number): string[] {
-  const out = renderHeader(model, width);
+  const out = listHeader(model, width, height);
   out.push(columnHead(width));
   // below the lines: a rule, the selected line's detail, the ticker, the keys
   const body = Math.max(1, height - out.length - 4);
