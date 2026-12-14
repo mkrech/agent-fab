@@ -37,6 +37,8 @@ export interface BoardModel {
   autopilot?: string;
   /** The board has an autopilot (a daemon's board): A in the keys */
   hasAutopilot?: boolean;
+  /** Tickets merged in an open autopilot pass: the label for their card (see heldLabels) */
+  held?: ReadonlyMap<string, string>;
 }
 
 /** The model check in the header: quiet when ok, a note while checking, red on a failure */
@@ -104,7 +106,11 @@ export function deliveredLine(ticket: Ticket): string {
 }
 
 /** What a ticket card says about the ticket's state, one line; with a run: the run */
-export function ticketStatusLine(t: Ticket, run?: RunState): string {
+/**
+ * The ticket's state on its card: done, its run, merged in an autopilot pass not taken over yet
+ * (`held`, see heldLabels), blocked, ready or waiting.
+ */
+export function ticketStatusLine(t: Ticket, run?: RunState, held?: string): string {
   if (isDone(t)) {
     const mark = t.status === "wontfix" ? c.gray(`✗ ${t.status}`) : c.green(`✓ ${t.status}`);
     return run ? mark + c.gray(` · run #${run.id}`) : mark;
@@ -113,6 +119,7 @@ export function ticketStatusLine(t: Ticket, run?: RunState): string {
     const done = run.status === "succeeded" ? "ready to merge" : run.status;
     return c.lightBlue(`▶ run #${run.id} · ${done}`);
   }
+  if (held) return c.cyan(`◆ ${held}`);
   if (t.state === "blocked") return c.gray(`⛔ blocked by ${t.openBlockers.join(", ")}`);
   if (t.state === "ready") return c.green(`● ${t.status}`);
   return c.orange(`◌ ${t.status || "no status"}`);
@@ -143,7 +150,7 @@ function renderDoneTicketCard(t: Ticket, width: number, selected: boolean, run: 
   return frame(lines, "backlog", width, selected, DONE_CARD_HEIGHT);
 }
 
-function renderTicketCard(t: Ticket, width: number, selected: boolean, run: RunState | undefined): string[] {
+function renderTicketCard(t: Ticket, width: number, selected: boolean, run: RunState | undefined, held: string | undefined): string[] {
   const inner = width - 2;
   const done = isDone(t);
   if (done) return renderDoneTicketCard(t, width, selected, run);
@@ -156,9 +163,9 @@ function renderTicketCard(t: Ticket, width: number, selected: boolean, run: RunS
     spread(c.cyan(t.feature) + c.darkGray(` · ${t.number}`), criteria, inner),
     titleColor(fit(title[0] ?? "", inner)),
     title.length > 1 ? titleColor(fit(title.length > 2 ? `${title[1]!.slice(0, -1)}…` : title[1]!, inner)) : "",
-    ticketStatusLine(t, run),
+    ticketStatusLine(t, run, held),
     notes,
-    spread("", c.gray(t.state === "ready" && !run && !t.uncommitted ? "[⏎] show [s]tart" : "[⏎] show"), inner),
+    spread("", c.gray(t.state === "ready" && !run && !held && !t.uncommitted ? "[⏎] show [s]tart" : "[⏎] show"), inner),
   ];
   return frame(lines, "backlog", width, selected);
 }
@@ -229,7 +236,7 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
       if (offset + i === firstDone) lines.push(doneSeparator(colWidth));
       lines.push(
         ...(col.id === "backlog"
-          ? renderTicketCard(item as Ticket, colWidth, selected, runForTicket(item as Ticket, model.runs))
+          ? renderTicketCard(item as Ticket, colWidth, selected, runForTicket(item as Ticket, model.runs), model.held?.get(item.id))
           : renderCard(item as RunState, col.id, colWidth, selected, model.now, deliveredTicket(item as RunState, allTickets))),
       );
     }

@@ -7,11 +7,19 @@ import { c, fit, spread, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { SCROLL_HINT } from "./scroll.ts";
 
-export function renderTicket(ticket: Ticket, all: readonly Ticket[], view: { scroll: number }, width: number, height: number, run?: RunState): string[] {
+export function renderTicket(
+  ticket: Ticket,
+  all: readonly Ticket[],
+  view: { scroll: number },
+  width: number,
+  height: number,
+  run?: RunState,
+  held?: string,
+): string[] {
   const out: string[] = [];
   out.push(spread(` ${c.gray("← Board")}   ${c.cyan(ticket.feature)} ${c.darkGray("·")} ${c.bold(c.white(`${ticket.number}: ${ticket.title}`))}`, c.gray(`${ticket.path} `), width));
 
-  const facts: string[] = [ticketStatusLine(ticket, run)];
+  const facts: string[] = [ticketStatusLine(ticket, run, held)];
   if (ticket.blockedBy.length > 0) {
     const blockers = ticket.blockedBy.map((n) => {
       const other = all.find((t) => t.feature === ticket.feature && t.number === n);
@@ -33,7 +41,7 @@ export function renderTicket(ticket: Ticket, all: readonly Ticket[], view: { scr
   for (const line of lines.slice(view.scroll, view.scroll + body)) out.push(fit(` ${line}`, width));
   while (out.length < height - 1) out.push("");
   const pos = lines.length > body ? c.darkGray(`${view.scroll + 1}-${Math.min(lines.length, view.scroll + body)}/${lines.length} `) : "";
-  const start = ticket.state === "ready" && !run && !ticket.uncommitted ? "  s start run" : "";
+  const start = ticket.state === "ready" && !run && !held && !ticket.uncommitted ? "  s start run" : "";
   out.push(spread(c.gray(` ↑↓ space/b ${SCROLL_HINT} scroll  g/G top/bottom${start}  esc back`), pos, width));
   return out.map((l) => fit(l, width));
 }

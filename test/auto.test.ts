@@ -148,10 +148,13 @@ describe("AutoPilot", () => {
     const saved = JSON.parse(readFileSync(join(repo, ".board", "auto", `${pass.id}.json`), "utf8")) as AutoPass;
     assert.equal(saved.status, "finished");
 
-    // a second pass on the same day gets a branch of its own, and finds nothing new to do in main
+    // a second pass on the same day gets a branch of its own; the first one is not taken over,
+    // so its tickets, still open in main, are not built again
     const second = await settled(pilot, await pilot.start("feat"));
     assert.equal(second.branch, `${pass.branch}-2`);
-    assert.deepEqual(results(second).slice(0, 2), ["01 merged", "02 skipped: Status ready-for-human, not ready-for-agent"]);
+    const held = `merged in autopilot pass ${pass.id} on ${pass.branch}, not taken over yet`;
+    assert.deepEqual(results(second).slice(0, 2), [`01 skipped: ${held}`, "02 skipped: Status ready-for-human, not ready-for-agent"]);
+    assert.equal(second.tickets.filter((t) => t.result === "merged").length, 0);
   });
 
   it("halts at the first failing run and goes on once it is discarded and the pass resumed", async () => {

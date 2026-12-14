@@ -106,8 +106,8 @@ export function chooseNextTicket(
   feature: string,
   merged: ReadonlySet<string>,
   runs: readonly RunState[],
-  /** Tickets in a delivered pass's request that is not merged yet: why they wait (see inRequests) */
-  inRequest: ReadonlyMap<string, string> = new Map(),
+  /** Tickets merged in another pass or waiting in its request: why (see heldTickets) */
+  held: ReadonlyMap<string, string> = new Map(),
 ): { next?: Ticket; skipped: { ticket: Ticket; reason: string }[] } {
   const tickets = all.filter((t) => t.feature === feature).sort((a, b) => Number(a.number) - Number(b.number) || a.number.localeCompare(b.number));
   const skipped: { ticket: Ticket; reason: string }[] = [];
@@ -118,9 +118,9 @@ export function chooseNextTicket(
       skipped.push({ ticket: t, reason });
       skippedNumbers.add(t.number);
     };
-    const request = inRequest.get(t.id);
-    if (request) {
-      skip(request);
+    const elsewhere = held.get(t.id);
+    if (elsewhere) {
+      skip(elsewhere);
       continue;
     }
     if (t.state === "waiting") {
@@ -156,12 +156,12 @@ export function planPass(
   feature: string,
   runs: readonly RunState[],
   maxTickets: number,
-  inRequest: ReadonlyMap<string, string> = new Map(),
+  held: ReadonlyMap<string, string> = new Map(),
 ): { order: Ticket[]; skipped: { ticket: Ticket; reason: string }[] } {
   const merged = new Set<string>();
   const order: Ticket[] = [];
   for (;;) {
-    const { next, skipped } = chooseNextTicket(all, feature, merged, runs, inRequest);
+    const { next, skipped } = chooseNextTicket(all, feature, merged, runs, held);
     if (!next || order.length >= maxTickets) return { order, skipped };
     order.push(next);
     merged.add(next.id);
@@ -199,6 +199,26 @@ export function describePlan(plan: AutoPreview): string[] {
     `Each run that succeeds (checks, review) is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
     `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
   ];
+}
+
+/**
+ * Tickets that are done somewhere other than the base branch, so nothing should build them again:
+ * those merged in a pass not taken over yet (open), and those in the request of a delivered pass
+ * while `requestOpen` says it is. Ticket id → why. In the base branch they are still open until
+ * the pass is merged (or its request is merged and pulled).
+ */
+export function heldTickets(passes: Iterable<AutoPass>, requestOpen: (p: AutoPass) => boolean = () => false): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const p of passes) {
+    const reason = !p.closed
+      ? `merged in autopilot pass ${p.id} on ${p.branch}, not taken over yet`
+      : p.closed === "delivered" && requestOpen(p)
+        ? `in the request of pass ${p.id} (${p.prUrl}), not merged into ${p.from} yet`
+        : undefined;
+    if (!reason) continue;
+    for (const t of p.tickets) if (t.result === "merged") out.set(t.id, reason);
+  }
+  return out;
 }
 
 /** The body of a pass's pull/merge request: what it is, its tickets, and those it did not run */
@@ -327,7 +347,7 @@ export class AutoPilot {
   /** What a pass over the feature would do now, without starting it */
   async preview(feature: string, options: AutoStartOptions = {}): Promise<AutoPreview> {
     const { maxTickets, hours, from, tickets } = await this.check(feature, options);
-    const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets, await this.inRequests());
+    const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets, await this.held());
     const brief = (t: Ticket) => ({ id: t.id, number: t.number, title: t.title });
     return { feature, from, maxTickets, hours, order: order.map(brief), skipped: skipped.map((s) => ({ ...brief(s.ticket), reason: s.reason })) };
   }
@@ -438,24 +458,21 @@ export class AutoPilot {
   }
 
   /**
-   * The tickets of delivered passes whose request is still open, so a new pass does not run them
-   * again: while origin's branch of the pass is known here (refs/remotes/origin/<branch>). Once
-   * the request is merged its tickets are done in the base branch anyway; once the branch is gone
-   * from origin and fetched with --prune, they run again.
+   * The tickets nothing should build again (see heldTickets): merged in an open pass, or in the
+   * request of a delivered pass while origin's branch of it is known here
+   * (refs/remotes/origin/<branch>). Once the request is merged its tickets are done in the base
+   * branch anyway; once the branch is gone from origin and fetched with --prune, they are free.
    */
-  private async inRequests(): Promise<Map<string, string>> {
-    const out = new Map<string, string>();
+  async held(): Promise<Map<string, string>> {
+    const open = new Set<string>();
     for (const pass of this.passes.values()) {
       if (pass.closed !== "delivered") continue;
       const known = await gitOps
         .git(this.manager.repo, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${pass.branch}`])
         .then(() => true, () => false);
-      if (!known) continue;
-      for (const t of pass.tickets) {
-        if (t.result === "merged") out.set(t.id, `in the request of pass ${pass.id} (${pass.prUrl}), not merged into ${pass.from} yet`);
-      }
+      if (known) open.add(pass.id);
     }
-    return out;
+    return heldTickets(this.passes.values(), (p) => open.has(p.id));
   }
 
   /** Refuse to touch a pass while its delivery pushes the branch and opens the request */
@@ -571,17 +588,17 @@ export class AutoPilot {
     if (this.now() >= pass.deadline) return this.end(pass, "finished", "its time is up");
 
     let tickets: Ticket[];
-    let inRequest: Map<string, string>;
+    let held: Map<string, string>;
     try {
       tickets = await this.tickets();
-      inRequest = await this.inRequests();
+      held = await this.held();
     } catch (err) {
       if (this.stillRunning(pass)) this.end(pass, "halted", `Could not read the backlog: ${(err as Error).message}`);
       return;
     }
     // stopped (or the daemon stopping) while the backlog was read: start nothing
     if (!this.stillRunning(pass)) return;
-    const { next, skipped } = chooseNextTicket(tickets, pass.feature, new Set(merged.map((t) => t.id)), this.manager.list(), inRequest);
+    const { next, skipped } = chooseNextTicket(tickets, pass.feature, new Set(merged.map((t) => t.id)), this.manager.list(), held);
     for (const { ticket, reason } of skipped) this.record(pass, ticket, { result: "skipped", reason });
     if (!next) return this.end(pass, "finished", "no ready ticket left");
 

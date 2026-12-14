@@ -72,7 +72,9 @@ export function ticketState(t: TicketSummary): string {
 }
 
 export function formatTicket(t: TicketSummary): string {
-  const notes = [t.criteria.total > 0 ? `criteria ${t.criteria.done}/${t.criteria.total}` : "", t.uncommitted ? "not committed" : "", ...t.warnings].filter(Boolean);
+  // ready, yet not startable for a reason its state does not show: e.g. merged in an autopilot pass
+  const held = t.state === "ready" && !t.run && !t.uncommitted && t.startBlocker ? t.startBlocker.replace(/^Ticket \S+ is /, "") : "";
+  const notes = [held, t.criteria.total > 0 ? `criteria ${t.criteria.done}/${t.criteria.total}` : "", t.uncommitted ? "not committed" : "", ...t.warnings].filter(Boolean);
   const startable = t.startBlocker ? "" : ", startable";
   return `  ticket ${t.id} ${t.title} (${ticketState(t)}${startable})${notes.length ? ` — ${notes.join(", ")}` : ""}`;
 }

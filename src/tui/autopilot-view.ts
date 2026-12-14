@@ -20,6 +20,19 @@ export function passKeys(p: AutoPass | undefined, onBoard: boolean): { stop: boo
   };
 }
 
+/**
+ * The label of the tickets merged in an open pass, for their cards: done on its branch, still
+ * open in the checkout until the pass is taken over (A). Short: it fits a narrow card.
+ */
+export function heldLabels(passes: readonly AutoPass[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const p of passes) {
+    if (p.closed) continue;
+    for (const t of p.tickets) if (t.result === "merged") out.set(t.id, `autopilot ${p.id} · merged`);
+  }
+  return out;
+}
+
 function merged(p: AutoPass): number {
   return p.tickets.filter((t) => t.result === "merged").length;
 }

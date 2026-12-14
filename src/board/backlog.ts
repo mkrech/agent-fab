@@ -184,10 +184,12 @@ export function deliveredTicket(run: RunState, tickets: readonly Ticket[]): Tick
 }
 
 /** Why s cannot start a run for this ticket (undefined: it can) */
-export function ticketStartBlocker(ticket: Ticket, runs: readonly RunState[]): string | undefined {
+export function ticketStartBlocker(ticket: Ticket, runs: readonly RunState[], held: ReadonlyMap<string, string> = new Map()): string | undefined {
   if (isDone(ticket)) return `Ticket ${ticket.number} is ${ticket.status}: nothing to start`;
   const run = runForTicket(ticket, runs);
   if (run) return `Ticket ${ticket.number} already has run ${run.id} (${run.status}); discard it with d to start again`;
+  const elsewhere = held.get(ticket.id);
+  if (elsewhere) return `Ticket ${ticket.number} is ${elsewhere}`;
   if (ticket.uncommitted) return `Ticket ${ticket.number} is not committed: runs see only committed files. Commit ${ticket.path} first`;
   if (ticket.state === "blocked") return `Ticket ${ticket.number} is blocked by ${ticket.openBlockers.join(", ")}: merge those first`;
   if (ticket.state === "waiting") return `Ticket ${ticket.number} is ${ticket.status || "without a Status"}, not ready-for-agent`;
