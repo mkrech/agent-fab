@@ -13,7 +13,7 @@ import { loadWorkflowFile } from "../workflow/load.ts";
 import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
-import { autopilotBadge, heldByPass, orderBacklog, passKeys, renderAutopilot } from "./autopilot-view.ts";
+import { autopilotBadge, heldByPass, openPass, orderBacklog, passKeys, renderAutopilot } from "./autopilot-view.ts";
 import { type AutoAction, type AutoPass, describePlan, heldTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
 import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
@@ -989,6 +989,7 @@ export class BoardApp implements Component, Focusable {
           ...(this.onStop ? { daemon: true } : {}),
           models: this.manager.models,
           autopilot: autopilotBadge(this.passes()),
+          pass: openPass(this.passes()),
           held: heldByPass(this.passes()),
           ...(this.manager.autopilot ? { hasAutopilot: true } : {}),
           ...(this.selectedId ? { selectedId: this.selectedId } : {}),

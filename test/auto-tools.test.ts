@@ -262,6 +262,11 @@ describe("the autopilot on the board", () => {
 
       app.handleInput("\x1b");
       assert.match(screen(app).split("\n")[1]!, /✓ autopilot ui · 1 merged · take it over {2}A$/, "the header names the open pass");
+      assert.match(
+        screen(app),
+        new RegExp(`● Backlog 3 ◆1 ✓2 [^\\n]*\\n┌─+┐ [^\\n]*\\n│◆ autopilot ${pass.id} +ui│[^\\n]*\\n│✓ finished · 1 merged +│[^\\n]*\\n│no ready ticket left +│[^\\n]*\\n│ +\\[A\\] take over│[^\\n]*\\n└─+┘[^\\n]*\\n┌▶?─+┐`),
+        "the open pass on top of the backlog, above the open tickets",
+      );
       // ui 01 is still ready-for-agent in main, but done on the collection branch: not started again
       await backlog.refresh();
       assert.equal(backlog.get("ui/01")!.state, "ready");
@@ -329,6 +334,7 @@ describe("the autopilot on the board", () => {
       },
     });
     assert.match(screen(app).split("\n")[1]!, /⟳ autopilot calc · 0 merged · #abc {2}A$/);
+    assert.match(screen(app), /│◆ autopilot p1 +calc│[^\n]*\n│⟳ running · 0 merged · #abc +│[^\n]*\n│at most 10 · until \d\d:\d\d +│[^\n]*\n│ +\[A\] watch│/);
     app.handleInput("A");
     assert.match(screen(app), /01 Add: running as #abc/);
     assert.match(screen(app), /⏎ run {2}x stop {2}esc back/, "no new pass while one runs, no take-over");
@@ -359,6 +365,9 @@ describe("the autopilot on the board", () => {
     app.handleInput("n");
     await until(() => acted.length === 2, "resume");
     assert.deepEqual(acted, ["stop p1", "resume p1"]);
+    app.handleInput("\x1b");
+    assert.match(screen(app), /│⏸ stopped · 0 merged +│[^\n]*\n│stopped by the user +│[^\n]*\n│ +\[A\] resume or take over│/);
+    app.handleInput("A");
     app.handleInput("p");
     assert.match(dialog(app), /Push auto\/calc-x \(0 ticket\(s\)\) and open a pull\/merge request into main, listing its tickets\?/);
     app.handleInput("y");
