@@ -24,7 +24,7 @@ One pass runs at a time per repo. Its state is in `.board/auto/<id>.json` (kept 
 
 - **Halted at a failed run:** look at it (`board_log`, `board_diff`, or the board), discard it (`d` or `board_discard`), then `board_auto_resume`: the ticket runs again. Without discarding, the pass halts at the same run again.
 - **Stopped or interrupted** (`board_auto_stop`, or the daemon stopped): `board_auto_resume` continues the run where it was.
-- **Take it over:** `board_auto_merge` merges the collection branch into the branch it was made from (`--no-ff`; in your checkout if that branch is checked out there, which must then be clean) and deletes it. The pass's last run must be off the board first. To look first: `git log main..auto/<feature>-<date>`, or check the branch out.
+- **Take it over:** `board_auto_merge` merges the collection branch into the branch it was made from (`--no-ff`; in your checkout if that branch is checked out there, which must then be clean) and deletes it. The pass's last run must be off the board first. To look first: `git log main..auto/<feature>-<date>`, or check the branch out (and another branch again before taking it over: a checked-out collection branch is refused).
 - **Drop it:** `board_auto_discard` deletes the collection branch; its tickets stay open.
 
 ## Tools

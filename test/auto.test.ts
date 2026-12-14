@@ -213,6 +213,7 @@ describe("AutoPilot", () => {
     assert.equal(pass.status, "running");
     const run = manager.get(pass.current!)!.state;
     await assert.rejects(pilot.start("feat"), new RegExp(`Pass ${pass.id} \\(feat\\) is running; stop it first`));
+    await assert.rejects(pilot.preview("feat"), /is running; stop it first/, "the plan would not start anyway");
     await pilot.stop(pass.id);
     release();
     for (const start = Date.now(); run.status === "running"; await new Promise((r) => setTimeout(r, 20))) {
@@ -247,6 +248,14 @@ describe("AutoPilot", () => {
     assert.equal(pass.status, "halted");
     await assert.rejects(pilot.merge(pass.id), new RegExp(`Run ${pass.current} \\(02: B\\) of pass ${pass.id} is still on the board \\(failed\\): discard it \\(d\\) first`));
     await manager.discard(pass.current!);
+    // a look at the branch in a worktree of its own: git could not delete it after the merge
+    const look = join(root, `look${n}`);
+    git(repo, "worktree", "add", "-q", look, pass.branch);
+    const before = git(repo, "rev-parse", "main");
+    await assert.rejects(pilot.merge(pass.id), new RegExp(`${pass.branch} is checked out in .*look${n}: check out another branch there first; nothing was changed`));
+    await assert.rejects(pilot.discard(pass.id), /is checked out in .*: check out another branch there first/);
+    assert.equal(git(repo, "rev-parse", "main"), before);
+    git(repo, "worktree", "remove", look);
     // main moved meanwhile and is no longer checked out: the merge goes without the checkout
     writeFileSync(join(repo, "other.txt"), "x\n");
     git(repo, "add", "other.txt");

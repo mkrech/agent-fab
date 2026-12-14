@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { createServer } from "node:net";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,6 +14,7 @@ import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
 import type { AutoPass } from "../src/board/auto.ts";
 import { RunManager } from "../src/board/manager.ts";
+import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type Daemon, keepAwake, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
@@ -176,6 +178,29 @@ describe("autopilot tools", () => {
   });
 });
 
+describe("a daemon without the autopilot", () => {
+  it("is named as older instead of answering Unknown method", async () => {
+    const path = join(root, "old.sock");
+    const server = createServer((socket) =>
+      socket.on("data", (data) => {
+        for (const line of data.toString().split("\n").filter(Boolean)) {
+          const { id, method } = JSON.parse(line) as { id: number; method: string };
+          socket.write(`${JSON.stringify({ id, error: { message: `Unknown method: ${method}` } })}\n`);
+        }
+      }),
+    );
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const client = await BoardClient.connect(path);
+    try {
+      await assert.rejects(client.autoPreview("calc"), /^Error: This board's daemon runs an agent-fab without the autopilot: agent-fab stop \(once no run is active\), then agent-fab/);
+      assert.deepEqual(await client.autoList(), []);
+    } finally {
+      client.close();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
 describe("keepAwake", () => {
   /** A fake caffeinate: records its arguments and whether it was killed */
   const fakeSpawn = (started: { args: string[]; killed: boolean }[]) => (command: string, args: string[]) => {
@@ -210,6 +235,31 @@ describe("keepAwake", () => {
     stop();
     assert.equal(started.length, 2);
     assert.equal(started[1]!.killed, true, "stopping the daemon ends it too");
+  });
+
+  it("tries caffeinate once when it cannot start", () => {
+    let spawned = 0;
+    const { pilot, set } = fakePilot();
+    const logged: string[] = [];
+    const failing = () => {
+      spawned++;
+      const child = new EventEmitter() as ChildProcess;
+      child.kill = () => true;
+      queueMicrotask(() => child.emit("error", new Error("spawn caffeinate ENOENT")));
+      return child;
+    };
+    keepAwake(pilot as never, { platform: "darwin", spawn: failing, log: (m) => logged.push(m) });
+    set(true);
+    return new Promise<void>((resolve) =>
+      setImmediate(() => {
+        set(true);
+        set(false);
+        set(true);
+        assert.equal(spawned, 1);
+        assert.ok(logged.includes("caffeinate: spawn caffeinate ENOENT; the Mac may sleep during the autopilot"));
+        resolve();
+      }),
+    );
   });
 
   it("does nothing elsewhere or with AGENT_FAB_CAFFEINATE=0", () => {

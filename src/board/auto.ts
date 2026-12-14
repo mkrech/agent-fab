@@ -233,9 +233,6 @@ export class AutoPilot {
    */
   async start(feature: string, options: AutoStartOptions = {}): Promise<AutoPass> {
     if (this.closed) throw new Error("The board is stopping");
-    if (!this.manager.usesGit) throw new Error("The autopilot needs a git repo");
-    const active = this.active;
-    if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
     const { maxTickets, hours, workflowPath, from } = await this.check(feature, options);
 
     const start = this.now();
@@ -277,6 +274,8 @@ export class AutoPilot {
     options: AutoStartOptions,
   ): Promise<{ maxTickets: number; hours: number; workflowPath: string; from: string; tickets: Ticket[] }> {
     if (!this.manager.usesGit) throw new Error("The autopilot needs a git repo");
+    const active = this.active;
+    if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
     const maxTickets = options.maxTickets ?? DEFAULT_MAX_TICKETS;
     const hours = options.hours ?? DEFAULT_HOURS;
     if (!Number.isInteger(maxTickets) || maxTickets < 1) throw new Error("maxTickets must be a whole number of at least 1");
@@ -331,6 +330,9 @@ export class AutoPilot {
     const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
     if (run) throw new Error(`Run ${run.id} (${run.title}) of pass ${id} is still on the board (${run.status}): discard it (d) first`);
     if (needBranch && !(await gitOps.branchExists(this.manager.repo, pass.branch))) throw new Error(`The branch ${pass.branch} no longer exists`);
+    // git cannot delete a branch a worktree has checked out: refuse before merging anything
+    const where = (await gitOps.checkedOutBranches(this.manager.repo)).get(pass.branch);
+    if (where) throw new Error(`${pass.branch} is checked out in ${where}: check out another branch there first; nothing was changed`);
     return pass;
   }
 

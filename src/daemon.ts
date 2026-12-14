@@ -61,12 +61,14 @@ export function keepAwake(auto: AutoPilot, options: KeepAwakeOptions = {}): () =
   if ((options.platform ?? process.platform) !== "darwin" || (options.setting ?? fabEnv("CAFFEINATE")) === "0") return () => {};
   const start = options.spawn ?? ((command, args) => spawn(command, args, { stdio: "ignore" }));
   let child: ChildProcess | undefined;
+  let unavailable = false;
   const update = () => {
-    if (auto.active && !child) {
+    if (auto.active && !child && !unavailable) {
       const started = start("caffeinate", ["-i", "-w", String(process.pid)]);
       child = started;
       started.on("error", (err) => {
-        options.log?.(`caffeinate: ${err.message}`);
+        options.log?.(`caffeinate: ${err.message}; the Mac may sleep during the autopilot`);
+        unavailable = true;
         if (child === started) child = undefined;
       });
       started.on("exit", () => {
