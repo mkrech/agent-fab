@@ -1027,6 +1027,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     guidelines: [
       "Use board_auto_start only when the user asks to work through a feature's tickets unattended (e.g. overnight); never start it on your own.",
       "Pass maxTickets and hours only when the user names a limit.",
+      "If it says a pass is not taken over yet, tell the user and let them decide: never merge, deliver or discard that pass on your own to make room.",
     ],
     parameters: Type.Object({
       feature: Type.String({ description: "Feature folder under .scratch, e.g. calc" }),

@@ -798,7 +798,8 @@ export class BoardApp implements Component, Focusable {
     else if (matchesKey(data, "down") || data === "j") view.scroll += 1;
     else if (step) view.scroll = Math.max(0, view.scroll + scrollLines(step, page));
     else if (matchesKey(data, "enter") && run) this.openDetail(run.id);
-    else if (data === "s" && !passes.some((p) => !p.closed && p.status === "running")) this.startAutopilot();
+    // offered only without an open pass; otherwise the daemon says which one is open and what to do
+    else if (data === "s") this.startAutopilot();
     else if (!pass) return;
     else if (data === "x" && can.stop) this.confirmPass(pass, "stop");
     else if (data === "r" && can.resume) this.confirmPass(pass, "resume");

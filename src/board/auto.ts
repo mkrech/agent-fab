@@ -360,6 +360,15 @@ export class AutoPilot {
     if (!this.manager.usesGit) throw new Error("The autopilot needs a git repo");
     const active = this.active;
     if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
+    // one open pass at a time: a second collection branch made from the same base would conflict
+    // with the first one where both change the same files, found only when the second is taken over
+    const open = this.list().find((p) => !p.closed);
+    if (open) {
+      const resume = open.status === "finished" ? "" : ", resume it (r, board_auto_resume)";
+      throw new Error(
+        `Pass ${open.id} (${open.feature}) is ${open.status}, not taken over yet: take it over (m or p in the autopilot overview, board_auto_merge or board_auto_deliver)${resume} or discard it (d, board_auto_discard) first`,
+      );
+    }
     const maxTickets = options.maxTickets ?? DEFAULT_MAX_TICKETS;
     const hours = options.hours ?? DEFAULT_HOURS;
     if (!Number.isInteger(maxTickets) || maxTickets < 1) throw new Error("maxTickets must be a whole number of at least 1");

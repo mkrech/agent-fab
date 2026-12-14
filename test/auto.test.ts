@@ -148,13 +148,22 @@ describe("AutoPilot", () => {
     const saved = JSON.parse(readFileSync(join(repo, ".board", "auto", `${pass.id}.json`), "utf8")) as AutoPass;
     assert.equal(saved.status, "finished");
 
-    // a second pass on the same day gets a branch of its own; the first one is not taken over,
-    // so its tickets, still open in main, are not built again
+    // no second pass while this one is not taken over: two collection branches made from main
+    // would conflict where both change the same files; its tickets, still open in main, are held
+    const notTakenOver = new RegExp(
+      `Pass ${pass.id} \\(feat\\) is finished, not taken over yet: take it over \\(m or p in the autopilot overview, board_auto_merge or board_auto_deliver\\) or discard it \\(d, board_auto_discard\\) first$`,
+    );
+    await assert.rejects(pilot.start("feat"), notTakenOver);
+    await assert.rejects(pilot.preview("feat"), notTakenOver, "the start dialog says so before a branch is made");
+    const held = `merged in autopilot pass ${pass.id} on ${pass.branch}, not taken over yet`;
+    assert.equal((await pilot.held()).get(pass.tickets[0]!.id), held, "a single run does not build it again either");
+
+    // discarded, a new pass starts; on the same day it gets a branch of its own if the name is taken
+    await pilot.discard(pass.id);
+    git(repo, "branch", pass.branch, "main");
     const second = await settled(pilot, await pilot.start("feat"));
     assert.equal(second.branch, `${pass.branch}-2`);
-    const held = `merged in autopilot pass ${pass.id} on ${pass.branch}, not taken over yet`;
-    assert.deepEqual(results(second).slice(0, 2), [`01 skipped: ${held}`, "02 skipped: Status ready-for-human, not ready-for-agent"]);
-    assert.equal(second.tickets.filter((t) => t.result === "merged").length, 0);
+    assert.deepEqual(results(second).slice(0, 2), ["01 merged", "02 skipped: Status ready-for-human, not ready-for-agent"]);
   });
 
   it("halts at the first failing run and goes on once it is discarded and the pass resumed", async () => {
@@ -170,6 +179,7 @@ describe("AutoPilot", () => {
     assert.match(pass.reason!, /^Run \w+ \(02: B\) failed: discard the run \(d on its card, or board_discard\), then resume the pass to run the ticket again$/);
     assert.deepEqual(results(pass), ["01 merged", /* the failed run stays the current one */ `02 failed: run ${pass.current} failed`]);
     assert.equal(manager.get(pass.current!)?.state.status, "failed", "the run stays on the board");
+    await assert.rejects(pilot.start("feat"), new RegExp(`Pass ${pass.id} \\(feat\\) is halted, not taken over yet: .*, resume it \\(r, board_auto_resume\\) or discard it`));
 
     // resuming without doing anything halts again at the same run
     pass = await settled(pilot, await pilot.resume(pass.id));
