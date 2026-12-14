@@ -16,7 +16,7 @@ agent-fab is a Kanban board in the terminal that runs your tickets through workf
 - **You stay in control.** You can watch any run live, steer it, answer its questions, look at the diff, and merge, discard or cancel it.
 - **From run to PR.** Finished runs are merged with `--no-ff` or delivered as GitHub PRs or GitLab MRs. The board waits for CI and fixes failures.
 - **Built for unattended operation.** Runs live in a daemon per repo and keep going when you close the board or the terminal. They have time budgets, can be resumed after a restart and are versioned (`v1`, `v2`, …). Status goes to herdr.
-- **Control from pi.** The pi extension lets you check boards, answer gates and start tickets from inside a pi chat, also while no board is open; it starts the daemon of the repo pi runs in when needed.
+- **Control from pi.** The pi extension lets you check boards, answer gates, start tickets and merge, discard or cancel runs from inside a pi chat, also while no board is open; it starts the daemon of the repo pi runs in when needed.
 - **Works with opencode too.** Stages can run with [opencode](https://opencode.ai) instead of pi (`agent-fab --agent opencode`, or `agent=opencode` per node), and the opencode plugin in this package brings the board tools, a status line and `/board` into opencode. See [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md).
 
 agent-fab follows the *dark software factory* model: humans own the specs, the gates and the verification, and the factory handles the steps in between.
@@ -90,7 +90,7 @@ agent-fab ships nine such workflows (`quick`, `feature`, `bugfix`, `implement-ti
 | [Backlog](https://github.com/mkrech/agent-fab/blob/main/docs/backlog.md) | ticket format, starting and creating tickets, done tickets, from spec to code |
 | [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, imports, checks, versions and time budget, models, pi resources |
 | [Pull and merge requests](https://github.com/mkrech/agent-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix |
-| [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets from a pi chat |
+| [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets, merging, discarding and cancelling runs from a pi chat |
 | [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) | running stages with opencode, and the opencode plugin: board tools, status line and `/board` in opencode |
 | [Development](https://github.com/mkrech/agent-fab/blob/main/docs/development.md) | architecture, tests, source layout |
 | [Decisions](https://github.com/mkrech/agent-fab/blob/main/docs/decisions.md) | where agent-fab differs from Fabro, and why |

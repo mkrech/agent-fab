@@ -1,0 +1,266 @@
+// board_merge, board_discard and board_cancel of the pi extension (and with them the opencode plugin,
+// which offers the same BOARD_TOOLS): they act through the repo's daemon after the user confirms,
+// and refuse what the board's keys refuse. A real daemon on a git repo, fake pi.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import extension from "../extension/agent-fab.ts";
+import { RunManager } from "../src/board/manager.ts";
+import { socketPath } from "../src/control/protocol.ts";
+import { startControlServer } from "../src/control/server.ts";
+import { type Daemon, startDaemon } from "../src/daemon.ts";
+import type { Executors, RunState } from "../src/engine/types.ts";
+import { commitAll } from "../src/exec/git.ts";
+import { runShell } from "../src/exec/local.ts";
+
+interface Ctx {
+  hasUI: boolean;
+  cwd?: string;
+  ui: { confirm(title: string, message: string): Promise<boolean> };
+}
+interface Tool {
+  execute(id: string, params: Record<string, unknown>, signal: undefined, onUpdate: undefined, ctx: Ctx): Promise<{ content: { type: string; text: string }[] }>;
+}
+
+const MINI_WORKFLOW = `digraph Mini {
+  graph [goal="{{ inputs.task }}"]
+  start [shape=Mdiamond]
+  exit [shape=Msquare]
+  implement [prompt="Build {{ goal }}"]
+  start -> implement -> exit
+}`;
+
+const PR_URL = "https://github.com/o/r/pull/7";
+
+/** Delivery: "opens" a pull request without a forge */
+const DELIVER_WORKFLOW = `digraph Deliver {
+  start [shape=Mdiamond]
+  exit [shape=Msquare]
+  pr [script="echo '{\\"outcome\\":\\"succeeded\\",\\"context_updates\\":{\\"pr_url\\":\\"${PR_URL}\\"}}'", output_schema="routing"]
+  start -> pr
+  pr -> exit [condition="outcome=succeeded"]
+}`;
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-board-actions-")));
+const sockets = join(root, "sockets");
+const repo = join(root, "app");
+const workflow = join(repo, ".board", "workflows", "mini.dot");
+const tools: Record<string, Tool> = {};
+const saved = { socketDir: process.env.AGENT_FAB_SOCKET_DIR, autostart: process.env.AGENT_FAB_AUTOSTART };
+const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+let manager: RunManager;
+let daemon: Daemon;
+
+/** Releases the runs titled "held …", whose pi works until then */
+const held = new Map<string, () => void>();
+
+/** Fake pi: writes <title>.txt into the worktree (checkpoints commit it); "held …" runs wait for release */
+const executors = (run: RunState): Executors => ({
+  async openSession(options) {
+    let abort = () => {};
+    return {
+      async prompt() {
+        writeFileSync(join(options.cwd, `${run.title}.txt`), `${run.title}\n`);
+        if (!run.title.startsWith("held")) return { text: "done", aborted: false };
+        return new Promise((resolve) => {
+          held.set(run.title, () => resolve({ text: "done", aborted: false }));
+          abort = () => resolve({ text: "", aborted: true });
+        });
+      },
+      async steer() {},
+      async followUp() {},
+      async abort() {
+        abort();
+      },
+      async close() {},
+    };
+  },
+  runCommand: runShell,
+  checkpoint: commitAll,
+});
+
+async function waitFor(check: () => boolean, ms = 15_000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > ms) throw new Error("Timeout");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+const status = (id: string) => manager.get(id)?.state.status;
+
+/** Start a run and wait until it succeeded (or, for "held …" runs, until its pi works) */
+async function startRun(title: string): Promise<RunState> {
+  const s = await manager.createRun(workflow, title, { task: title });
+  if (title.startsWith("held")) await waitFor(() => held.has(title));
+  else {
+    await waitFor(() => ["succeeded", "failed", "cancelled"].includes(status(s.id) ?? ""));
+    assert.equal(status(s.id), "succeeded", manager.get(s.id)?.state.error ?? "");
+  }
+  return s;
+}
+
+const confirming = (answer: boolean, asked: string[] = []): Ctx => ({
+  hasUI: true,
+  cwd: root,
+  ui: {
+    async confirm(title, message) {
+      asked.push(`${title}\n${message}`);
+      return answer;
+    },
+  },
+});
+const call = async (tool: string, params: Record<string, unknown>, ctx: Ctx = confirming(true)) =>
+  (await tools[tool]!.execute("t", params, undefined, undefined, ctx)).content[0]!.text;
+const closedAs = (id: string) => (JSON.parse(readFileSync(join(repo, ".board", "runs", `${id}.json`), "utf8")) as RunState).closed;
+
+before(async () => {
+  process.env.AGENT_FAB_SOCKET_DIR = sockets;
+  process.env.AGENT_FAB_AUTOSTART = "0";
+  extension({ on() {}, registerCommand() {}, registerTool: (t: Tool & { name: string }) => (tools[t.name] = t) } as never);
+  mkdirSync(join(repo, ".board", "workflows", "lib"), { recursive: true });
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "t");
+  writeFileSync(join(repo, "README.md"), "# app\n");
+  writeFileSync(workflow, MINI_WORKFLOW);
+  writeFileSync(join(repo, ".board", "workflows", "lib", "deliver-pr.dot"), DELIVER_WORKFLOW);
+  git("add", "-A");
+  git("commit", "-q", "-m", "init");
+  manager = new RunManager({ repo, executors });
+  daemon = await startDaemon({ repo, manager, socket: socketPath(repo, sockets), idleMs: 0, log: () => {} });
+});
+
+after(async () => {
+  for (const release of held.values()) release();
+  await daemon.stop("test end");
+  if (saved.socketDir === undefined) delete process.env.AGENT_FAB_SOCKET_DIR;
+  else process.env.AGENT_FAB_SOCKET_DIR = saved.socketDir;
+  if (saved.autostart === undefined) delete process.env.AGENT_FAB_AUTOSTART;
+  else process.env.AGENT_FAB_AUTOSTART = saved.autostart;
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("board_merge", () => {
+  it("shows what it merges, merges after the user confirms, and sends a run whose base moved to the update", { timeout: 30_000 }, async () => {
+    const alpha = await startRun("alpha");
+    const beta = await startRun("beta");
+
+    // declined: nothing happens; the question names the branch, the base, the worktree and the diff
+    const asked: string[] = [];
+    assert.match(await call("board_merge", { run: `#${alpha.id}` }, confirming(false, asked)), /declined to merge/);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!, /^Merge run\?\napp: #\w+ alpha/);
+    assert.match(asked[0]!, new RegExp(`Merge ${alpha.branch} into main with --no-ff \\(1 file\\(s\\), \\+1 −0\\)`));
+    assert.match(asked[0]!, /Uncommitted changes in the worktree are committed first/);
+    assert.ok(asked[0]!.includes(alpha.worktree), "names the worktree");
+    assert.ok(existsSync(alpha.worktree));
+
+    const out = await call("board_merge", { run: alpha.id });
+    assert.match(out, new RegExp(`Merged ${alpha.branch} of #${alpha.id} \\(alpha\\) into main on app`));
+    assert.equal(readFileSync(join(repo, "alpha.txt"), "utf8"), "alpha\n");
+    assert.ok(!existsSync(alpha.worktree), "the worktree is removed");
+    assert.equal(git("branch", "--list", alpha.branch).trim(), "", "the branch is deleted");
+    assert.equal(closedAs(alpha.id), "merged");
+
+    // beta started before alpha landed: not merged, and nothing asked
+    const notAsked: string[] = [];
+    const stale = await call("board_merge", { run: beta.id }, confirming(true, notAsked));
+    assert.match(stale, /is not merged: main has \d+ new commit\(s\) since it started\. .*update it on the board with u/);
+    assert.deepEqual(notAsked, []);
+    assert.ok(existsSync(beta.worktree));
+    await call("board_discard", { run: beta.id });
+  });
+
+  it("refuses what m refuses, unknown runs, and without a UI", { timeout: 30_000 }, async () => {
+    const run = await startRun("held merge");
+    await assert.rejects(call("board_merge", { run: run.id }), /cannot be merged: The run is still active/);
+    await assert.rejects(call("board_merge", { run: "nope42" }), /No run #nope42 on the running boards/);
+    held.get("held merge")!();
+    await waitFor(() => status(run.id) === "succeeded");
+    await assert.rejects(call("board_merge", { run: run.id }, { hasUI: false, cwd: root, ui: { confirm: async () => true } }), /needs the user's confirmation/);
+    await call("board_discard", { run: run.id });
+  });
+});
+
+describe("board_discard", () => {
+  it("deletes worktree and branch after the user confirms, as discarded or delivered", { timeout: 30_000 }, async () => {
+    const gamma = await startRun("gamma");
+    const delta = await startRun("delta");
+
+    const asked: string[] = [];
+    assert.match(await call("board_discard", { run: gamma.id }, confirming(false, asked)), /declined to discard/);
+    assert.match(asked[0]!, /^Discard run\?\napp: #\w+ gamma \(succeeded\)\nDelete the worktree .* and the branch .* with their changes \(1 file\(s\), \+1 −0\)\? Nothing is merged\. This cannot be undone\./);
+    assert.ok(existsSync(gamma.worktree));
+
+    assert.match(await call("board_discard", { run: gamma.id }), new RegExp(`Discarded #${gamma.id} \\(gamma\\) on app`));
+    assert.ok(!existsSync(gamma.worktree));
+    assert.equal(git("branch", "--list", gamma.branch).trim(), "");
+    assert.ok(!existsSync(join(repo, "gamma.txt")), "nothing is merged");
+    assert.equal(closedAs(gamma.id), "discarded");
+
+    // only a run delivered as a request finishes as delivered
+    await assert.rejects(call("board_discard", { run: delta.id, as: "delivered" }), /was not delivered as a pull\/merge request: discard it instead/);
+    await assert.rejects(call("board_discard", { run: delta.id, as: "deleted" }), /as is "discarded" or "delivered", not "deleted"/);
+    manager.deliver(delta.id);
+    await waitFor(() => status(delta.id) === "succeeded" && manager.get(delta.id)?.state.context.pr_url === PR_URL);
+
+    // discarding it names the request, finishing it as delivered too
+    const discardAsked: string[] = [];
+    await call("board_discard", { run: delta.id }, confirming(false, discardAsked));
+    assert.match(discardAsked[0]!, new RegExp(`This cannot be undone\\.\\nIt was delivered as ${PR_URL}: if that request was merged, finish the run as delivered instead\\.$`));
+    const deliveredAsked: string[] = [];
+    const out = await call("board_discard", { run: delta.id, as: "delivered" }, confirming(true, deliveredAsked));
+    assert.match(deliveredAsked[0]!, new RegExp(`^Finish delivered run\\?\\n.*\\nIts pull/merge request ${PR_URL} was merged\\. Remove the worktree .* and the local branch .*\\? The request and the pushed branch stay`));
+    assert.match(out, new RegExp(`Finished #${delta.id} \\(delta\\)`));
+    assert.ok(!existsSync(delta.worktree));
+    assert.equal(closedAs(delta.id), "delivered");
+  });
+
+  it("refuses an active run", { timeout: 30_000 }, async () => {
+    const run = await startRun("held discard");
+    await assert.rejects(call("board_discard", { run: run.id }), /still active \(running\): cancel it first \(board_cancel\)/);
+    assert.ok(existsSync(run.worktree));
+    held.get("held discard")!();
+    await waitFor(() => status(run.id) === "succeeded");
+    await call("board_discard", { run: run.id });
+  });
+});
+
+describe("board_cancel", () => {
+  it("cancels an active run after the user confirms and keeps its worktree", { timeout: 30_000 }, async () => {
+    const run = await startRun("held cancel");
+    const asked: string[] = [];
+    assert.match(await call("board_cancel", { run: run.id }, confirming(false, asked)), /declined to cancel/);
+    assert.match(asked[0]!, /^Cancel run\?\napp: #\w+ held cancel \(running at implement\)\nStop its agent now\. The worktree and its changes are kept/);
+    assert.equal(status(run.id), "running");
+
+    assert.match(await call("board_cancel", { run: run.id }), new RegExp(`Cancelled #${run.id} \\(held cancel\\) on app; its worktree is kept`));
+    await waitFor(() => status(run.id) === "cancelled");
+    assert.ok(existsSync(run.worktree), "the worktree is kept");
+
+    await assert.rejects(call("board_cancel", { run: run.id }), /is not active \(cancelled\)/);
+    await call("board_discard", { run: run.id });
+  });
+});
+
+describe("board actions on a board without a daemon", () => {
+  it("say to use the board itself", async () => {
+    const other = join(root, "nodaemon", "app");
+    mkdirSync(other, { recursive: true });
+    const m = new RunManager({ repo: other, noGit: true, executors });
+    const server = await startControlServer(m, { path: socketPath(other, sockets) });
+    try {
+      const s = await m.createRun(workflow, "solo", { task: "solo" });
+      await waitFor(() => m.get(s.id)?.state.status === "succeeded");
+      await assert.rejects(call("board_discard", { run: s.id, board: "nodaemon/app" }), /runs without a daemon \(agent-fab --no-daemon\): merge, discard and cancel its runs on the board itself/);
+    } finally {
+      await m.shutdown();
+      await server.close();
+    }
+  });
+});

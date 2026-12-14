@@ -122,6 +122,12 @@ export interface RunSummary {
   prUrl?: string;
   /** Base branch moved since the run started: commits it lacks and files that would conflict */
   base?: { branch: string; behind: number; conflicts: string[] };
+  /** The run's branch and worktree, and the branch it merges into (older daemons leave them out) */
+  branch?: string;
+  baseBranch?: string;
+  worktree?: string;
+  /** The last published version (runs with versions merge it, not the whole branch), e.g. "v2 (run/a3d7d8/v2)" */
+  version?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -136,9 +142,14 @@ export function summarizeRun(s: RunState): RunSummary {
     column: columnFor(s),
     cost: s.stats.cost,
     tokens: s.stats.tokens,
+    branch: s.branch,
+    baseBranch: s.baseBranch,
+    worktree: s.worktree,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
+  const last = s.versions?.at(-1);
+  if (last) summary.version = `v${last.n} (${last.tag})`;
   if (s.currentNode) summary.node = s.currentNode;
   if (s.error) summary.error = s.error;
   if (s.diff) summary.diff = { ...s.diff };
