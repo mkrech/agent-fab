@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.10.5] - 2026-12-14
 
 - Changed: an open autopilot pass that merged no ticket no longer stands in the way of a new one: the new pass discards it, and its plan says so. Stopping a pass with `x` to start again with another limit no longer needs the pass discarded by hand; its cancelled run must still be discarded first, as it may hold work
 
