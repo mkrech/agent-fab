@@ -212,8 +212,9 @@ describe("the detail line and the ticker", () => {
     assert.match(text(rows.find((r) => r.kind === "feature")), /^pass p1 · auto\/aoc-x ← main · started \d\d:\d\d · only 15$/);
     assert.equal(text(rows.find((r) => r.id === "aoc/15")), "15 Science for Hungry People · after 14 · criteria 1/3 · ready-for-agent · .scratch/aoc/issues/15-x.md");
     assert.match(text(rows.find((r) => r.kind === "run")), /^#r7 · implement-ticket · \? Accept plan\? · run-r7 ← main · 07: Stocking$/);
-    assert.match(stripTerminalSequences(lastEvent([asking], [pass({ startedAt: 2_000 })])), /^\d\d:\d\d {2}#r7 07: Stocking asks: Accept plan\?$/);
-    assert.equal(lastEvent([], []), "");
+    assert.match(stripTerminalSequences(lastEvent([asking], [pass({ startedAt: 2_000 })], 10_000)), /^\d\d:\d\d {2}#r7 07: Stocking asks: Accept plan\?$/);
+    assert.equal(lastEvent([], [], 0), "");
+    assert.match(stripTerminalSequences(lastEvent([asking], [], 2 * 86_400_000)), /^(Jan 1|Dec 31) {2}#r7/, "a day ago: the day, not the time");
   });
 });
 

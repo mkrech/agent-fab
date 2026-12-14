@@ -583,18 +583,18 @@ export class AutoPilot {
     }
   }
 
-  /**
-   * The tickets nothing should build again (see heldTickets): merged in an open pass, or in the
-   * request of a delivered pass while origin's branch of it is known here
-   * (refs/remotes/origin/<branch>). Once the request is merged its tickets are done in the base
-   * branch anyway; once the branch is gone from origin and fetched with --prune, they are free.
-   */
   /** Tickets a running pass will still take, and why they are not to be started by hand (see plannedTickets) */
   async planned(): Promise<Map<string, string>> {
     if (!this.active) return new Map();
     return plannedTickets(this.list(), await this.tickets(), this.manager.list(), await this.held());
   }
 
+  /**
+   * The tickets nothing should build again (see heldTickets): merged in an open pass, or in the
+   * request of a delivered pass while origin's branch of it is known here
+   * (refs/remotes/origin/<branch>). Once the request is merged its tickets are done in the base
+   * branch anyway; once the branch is gone from origin and fetched with --prune, they are free.
+   */
   async held(): Promise<Map<string, string>> {
     const open = new Set<string>();
     for (const pass of this.passes.values()) {

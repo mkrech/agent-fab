@@ -1268,7 +1268,7 @@ export class BoardApp implements Component, Focusable {
 
     // a message stands for a while in place of the keys; in the list in place of the ticker, so the keys stay
     const toast = this.toast(now);
-    if (toast && !(this.view.kind === "board" && this.layout === "list")) lines[lines.length - 1] = fit(toast, width);
+    if (toast && !(this.view.kind === "board" && this.layout === "list")) lines[lines.length - 1] = fit(` ${toast}`, width);
 
     if (this.dialog) lines = overlay(lines, this.dialog.render(width, height), width);
     return lines.slice(0, height);
@@ -1301,7 +1301,7 @@ export class BoardApp implements Component, Focusable {
         selected,
         now,
         keys: listKeys(rows[selected], { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard, checked: this.checks.size }),
-        ticker: this.toast(now) ?? lastEvent(this.manager.list(), this.passes()),
+        ticker: this.toast(now) ?? lastEvent(this.manager.list(), this.passes(), now),
       },
       width,
       height,

@@ -408,7 +408,7 @@ function runDetail(run: RunState): string[] {
   const parts = [c.darkGray(`#${run.id}`), c.gray(run.workflowName)];
   if (run.status === "waiting" && run.pending) parts.push(c.orange(`? ${run.pending.title}${run.pending.message ? `: ${run.pending.message}` : ""}`));
   else if (run.status === "failed" && run.error) parts.push(c.red(`✗ ${run.error}`));
-  else if (stage) parts.push(c.white(`${stage.nodeId}${stage.visit > 1 ? ` (${stage.visit}.)` : ""}`) + (stage.summary ? c.gray(` ${stage.summary}`) : ""));
+  else if (stage) parts.push(c.white(`${stage.nodeId}${stage.visit > 1 ? ` (visit ${stage.visit})` : ""}`) + (stage.summary ? c.gray(` ${stage.summary}`) : ""));
   parts.push(c.gray(`${run.branch} ← ${run.baseBranch}`));
   const agent = [run.agent, run.model].filter(Boolean).join(" ");
   if (agent) parts.push(c.gray(agent));
@@ -448,7 +448,7 @@ export function rowDetail(row: ListRow | undefined): string {
  * The last thing that happened, for the ticker: a run starting a stage, asking or ending, or a pass
  * starting or ending; "" if nothing did
  */
-export function lastEvent(runs: readonly RunState[], passes: readonly AutoPass[]): string {
+export function lastEvent(runs: readonly RunState[], passes: readonly AutoPass[], now: number): string {
   let at = 0;
   let text = "";
   const consider = (time: number | undefined, what: string) => {
@@ -469,7 +469,7 @@ export function lastEvent(runs: readonly RunState[], passes: readonly AutoPass[]
     consider(p.startedAt, `autopilot ${p.id} started over ${p.feature}`);
     if (p.endedAt !== undefined) consider(p.endedAt, `autopilot ${p.id} ${p.status}${p.reason ? `: ${p.reason}` : ""}`);
   }
-  return at > 0 ? `${c.gray(clock(at))}  ${c.white(text)}` : "";
+  return at > 0 ? `${c.gray(startedAt(at, now))}  ${c.white(text)}` : "";
 }
 
 /** Which lines fit into `space`, as [start, end): from the top, scrolled just far enough to show the selected one */
