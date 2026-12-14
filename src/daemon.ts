@@ -3,6 +3,7 @@
 // Quitting a TUI only disconnects it; the runs keep going until the daemon stops (agent-fab stop,
 // Q on the board, SIGTERM, or idle: no active run and no TUI for idleMs).
 
+import { AutoPilot } from "./board/auto.ts";
 import { Backlog } from "./board/backlog.ts";
 import { RunManager } from "./board/manager.ts";
 import { type ControlServer, startControlServer } from "./control/server.ts";
@@ -28,6 +29,8 @@ export interface DaemonOptions {
 
 export interface Daemon {
   readonly manager: RunManager;
+  /** The ticket autopilot's passes */
+  readonly auto: AutoPilot;
   readonly control: ControlServer;
   /** Took over the lock of a crashed process with this PID */
   readonly tookOver: LockInfo | undefined;
@@ -51,6 +54,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(options.worktreeDir ? { worktreeDir: options.worktreeDir } : {}),
     });
   const tookOver = manager.lock();
+  const auto = new AutoPilot(manager, { log: (m) => log(`auto ${m}`) });
   let stopping: Promise<void> | undefined;
   let resolveStopped!: () => void;
   const stopped = new Promise<void>((resolve) => (resolveStopped = resolve));
@@ -61,6 +65,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     stopping ??= (async () => {
       log(`stopping: ${reason}`);
       if (idleTimer) clearInterval(idleTimer);
+      // before the runs are cancelled: the pass is interrupted, not halted by their end
+      auto.shutdown();
       await manager.shutdown().catch((err: Error) => log(`shutdown: ${err.message}`));
       await control?.close().catch(() => {});
       log("stopped");
@@ -71,9 +77,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   try {
     manager.loadPersisted();
+    auto.load();
+    manager.subscribe(() => auto.poke());
     const backlog = new Backlog(manager.repo);
     control = await startControlServer(manager, {
       backlog,
+      auto,
       ...(options.socket ? { path: options.socket } : {}),
       daemon: { onShutdown: () => void stop("agent-fab stop") },
     });
@@ -91,7 +100,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let idleSince = Date.now();
     idleTimer = setInterval(
       () => {
-        const busy = control!.boardClients > 0 || manager.list().some((s) => isActive(s.status));
+        const busy = control!.boardClients > 0 || auto.active !== undefined || manager.list().some((s) => isActive(s.status));
         if (busy) idleSince = Date.now();
         else if (Date.now() - idleSince >= idleMs) void stop(`idle for ${Math.round(idleMs / 60_000)} min`);
       },
@@ -100,5 +109,5 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     idleTimer.unref();
   }
 
-  return { manager, control, tookOver, stop, stopped };
+  return { manager, auto, control, tookOver, stop, stopped };
 }
