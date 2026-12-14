@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.10.4] - 2026-12-14
 
 - Changed: an open autopilot pass is a card on top of the backlog, above the open tickets: its state, how many tickets it merged, why it ended and `[A] watch` or `[A] take over`; a new pass waits until it is taken over
 - Fixed: a board column with more cards than fit no longer writes `↓ n more` over the bottom line of the last card it shows
