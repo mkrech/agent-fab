@@ -12,11 +12,11 @@ import type { RunState } from "../engine/types.ts";
 import { DEFAULT_FEATURE, createTicket, parseBlockers, splitList, ticketFeatures } from "../board/new-ticket.ts";
 import { loadWorkflowFile } from "../workflow/load.ts";
 import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
-import { type ListRow, buildRows, featureId, findRow, listKeys, nextWanting, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
+import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextWanting, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { autopilotBadge, heldByPass, openPass, orderBacklog, passKeys, renderAutopilot } from "./autopilot-view.ts";
-import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, describePlan, emptyPass, heldTickets } from "../board/auto.ts";
+import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, describePlan, emptyPass, heldTickets, plannedTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
 import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
 import { ConfirmDialog, type Dialog, InputDialog, NewRunDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
@@ -182,7 +182,9 @@ export class BoardApp implements Component, Focusable {
       ? `Ticket ${t.number} has run ${row.run.id} (${row.run.status}) of its own: a pass would skip it`
       : row.held
         ? `Ticket ${t.number} is merged in pass ${row.held} already`
-        : choiceBlocker(t);
+        : row.plan
+          ? `Ticket ${t.number} is ${row.plan === "next" ? "next" : "planned"} in the running autopilot pass, which runs it in turn`
+          : choiceBlocker(t);
     if (why) {
       this.notify(why, "error");
       return;
@@ -315,7 +317,9 @@ export class BoardApp implements Component, Focusable {
   /** s on a ticket: the new-run dialog with implement-ticket, the ticket's title and path filled in */
   private startTicket(ticket: Ticket | undefined): void {
     if (!ticket) return;
-    const refusal = ticketStartBlocker(ticket, this.manager.list(), heldTickets(this.passes()));
+    const runs = this.manager.list();
+    const held = heldTickets(this.passes());
+    const refusal = ticketStartBlocker(ticket, runs, new Map([...held, ...plannedTickets(this.passes(), this.backlog.all(), runs, held)]));
     if (refusal) {
       this.notify(refusal, "error");
       return;
@@ -1262,15 +1266,22 @@ export class BoardApp implements Component, Focusable {
         break;
     }
 
-    if (this.message && this.message.until > now) {
-      const color = this.message.level === "error" ? c.red : c.green;
-      lines[lines.length - 1] = fit(color(` ${this.message.level === "error" ? "✗" : "✓"} ${this.message.text}`), width);
-    } else {
-      this.message = undefined;
-    }
+    // a message stands for a while in place of the keys; in the list in place of the ticker, so the keys stay
+    const toast = this.toast(now);
+    if (toast && !(this.view.kind === "board" && this.layout === "list")) lines[lines.length - 1] = fit(` ${toast}`, width);
 
     if (this.dialog) lines = overlay(lines, this.dialog.render(width, height), width);
     return lines.slice(0, height);
+  }
+
+  /** The message while it lasts, as a line; it goes once its time is up */
+  private toast(now: number): string | undefined {
+    if (!this.message || this.message.until <= now) {
+      this.message = undefined;
+      return undefined;
+    }
+    const color = this.message.level === "error" ? c.red : c.green;
+    return color(`${this.message.level === "error" ? "✗" : "✓"} ${this.message.text}`);
   }
 
   private renderListView(width: number, height: number, now: number): string[] {
@@ -1285,11 +1296,12 @@ export class BoardApp implements Component, Focusable {
         models: this.manager.models,
         filter: this.filter,
         filterActive: this.filterActive,
-        autopilot: autopilotBadge(this.passes()),
+        // the pass is on its feature's head line: no badge in the header
         rows,
         selected,
         now,
         keys: listKeys(rows[selected], { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard, checked: this.checks.size }),
+        ticker: this.toast(now) ?? lastEvent(this.manager.list(), this.passes(), now),
       },
       width,
       height,

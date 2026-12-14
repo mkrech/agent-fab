@@ -191,6 +191,34 @@ export function planPass(
   }
 }
 
+/**
+ * The tickets a running pass will still take, in order, as far as its limit goes: planned as if
+ * each merges, the running one included; [] for a pass that is not running
+ */
+export function passPlan(pass: AutoPass, all: readonly Ticket[], runs: readonly RunState[], held: ReadonlyMap<string, string> = new Map()): Ticket[] {
+  if (pass.status !== "running") return [];
+  const merged = pass.tickets.filter((t) => t.result === "merged").length;
+  const left = pass.maxTickets - merged - (pass.current ? 1 : 0);
+  if (left <= 0) return [];
+  const inPass = pass.tickets.filter((t) => t.result === "merged" || t.result === "running").map((t) => t.id);
+  return planPass(all, pass.feature, runs, left, held, inPass, pass.only ? new Set(pass.only) : undefined).order;
+}
+
+/**
+ * Tickets a running pass will still take (see passPlan), and why they are not to be started by
+ * hand: a run of their own would make the pass skip them and their dependents, and its branch,
+ * made from the base, would conflict with the collection branch where both change the same files
+ */
+export function plannedTickets(passes: Iterable<AutoPass>, all: readonly Ticket[], runs: readonly RunState[], held: ReadonlyMap<string, string> = new Map()): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const p of passes) {
+    for (const t of passPlan(p, all, runs, held)) {
+      out.set(t.id, `planned in running autopilot pass ${p.id}, which runs it in turn: stop the pass (x on ${p.feature}, board_auto_stop) to start it by hand`);
+    }
+  }
+  return out;
+}
+
 /** The passes worth showing: the open ones, and the last closed one if none is open (passes newest first) */
 export function shownPasses(passes: readonly AutoPass[]): AutoPass[] {
   const open = passes.filter((p) => !p.closed);
@@ -553,6 +581,12 @@ export class AutoPilot {
       await gitOps.git(repo, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  /** Tickets a running pass will still take, and why they are not to be started by hand (see plannedTickets) */
+  async planned(): Promise<Map<string, string>> {
+    if (!this.active) return new Map();
+    return plannedTickets(this.list(), await this.tickets(), this.manager.list(), await this.held());
   }
 
   /**

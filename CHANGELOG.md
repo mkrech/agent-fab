@@ -2,6 +2,11 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Changed: the list is a table: a head line names the columns (START, NO, TICKET, STATUS, ELAPSED, RUN), and START says when a ticket's run started. Below the lines, one line tells what the selected line holds beyond its columns (a ticket's full title, what it waits for, its criteria and path; a run's stage, branch, agent, tokens, its question or error; a pass's branch and chosen tickets), and one more tells what happened last (a run starting a stage, asking or ending; a pass starting or ending). Messages stand there for a while, so the keys stay in sight. The autopilot badge in the header is gone from the list: the pass is on its feature's head line
+- Fixed: `s` on a ticket a running autopilot pass takes in turn (`›` next, `·` planned) opened the new run dialog; a run of its own would have made the pass skip the ticket and the ones after it, and its branch would conflict with the pass's. Now `s`, `space` and `board_start_ticket` refuse it and say to stop the pass first
+
 ## [0.12.0] - 2026-12-14
 
 - Added: check tickets in the list with `space` and `s` starts the autopilot over just those, by number, with their count as the limit; `esc` clears the checks. Only tickets a pass could run can be checked: ready-for-agent, committed, without a run of their own and not merged in an open pass; `space` on another one says why. A checked ticket waiting for one that is not checked says so, as the pass would skip it. In pi and opencode, `board_auto_start` takes `tickets` for the same
