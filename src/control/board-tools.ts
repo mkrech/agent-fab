@@ -4,7 +4,7 @@
 // plugin (opencode-plugin/).
 
 import { existsSync } from "node:fs";
-import { type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "../board/auto.ts";
+import { type AutoAction, type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "../board/auto.ts";
 import { type Static, type TSchema, Type } from "typebox";
 import { basename, join } from "node:path";
 import { repoRoot } from "../exec/git.ts";
@@ -719,7 +719,7 @@ export async function startPass(
 
 /** Stop, resume, merge or discard a pass, after the person confirms */
 export async function passAction(
-  action: "stop" | "resume" | "merge" | "discard",
+  action: AutoAction,
   params: { pass?: string; board?: string },
   confirm: Confirm | undefined,
 ): Promise<string> {
@@ -727,6 +727,7 @@ export async function passAction(
     stop: [(p) => p.status === "running", "running"],
     resume: [(p) => p.status === "halted" || p.status === "stopped" || p.status === "interrupted", "halted, stopped or interrupted"],
     merge: [(p) => p.status !== "running", "finished or halted"],
+    deliver: [(p) => p.status !== "running", "finished or halted"],
     discard: [(p) => p.status !== "running", "finished or halted"],
   };
   const { board, pass } = await findPass(params.pass, params.board, ...fits[action]);
@@ -737,6 +738,10 @@ export async function passAction(
     stop: ["Stop autopilot?", `Stop pass ${pass.id} (${pass.feature}); its active run is cancelled and stays on the board. It can be resumed.`],
     resume: ["Resume autopilot?", `Resume pass ${pass.id} (${pass.feature}) on ${pass.branch}: it continues with the next ready ticket${pass.current ? ` after run #${pass.current}` : ""}.`],
     merge: ["Merge autopilot branch?", [`Merge ${pass.branch} into ${pass.from} with --no-ff, then delete ${pass.branch}. Its tickets:`, ...tickets].join("\n")],
+    deliver: [
+      "Deliver autopilot branch as PR?",
+      [`Push ${pass.branch} to origin and open a pull/merge request into ${pass.from}, then delete the local branch. Its tickets:`, ...tickets].join("\n"),
+    ],
     discard: ["Discard autopilot branch?", [`Delete ${pass.branch}; nothing is merged, and these tickets stay open:`, ...(tickets.length ? tickets : ["  (none merged)"])].join("\n")],
   };
   const [title, text] = texts[action];
@@ -744,6 +749,7 @@ export async function passAction(
   const after = await withClient(board, (c) => c.autoAction(action, pass.id));
   if (action === "merge") return `Merged ${pass.branch} (${merged.length} ticket(s)) into ${pass.from} on ${board.label} and deleted the branch.`;
   if (action === "discard") return `Deleted ${pass.branch} on ${board.label}; nothing was merged.`;
+  if (action === "deliver") return `Delivered ${pass.branch} (${merged.length} ticket(s)) on ${board.label} as ${after.prUrl}; merge it there.`;
   return `Pass ${after.id} (${after.feature}) is ${after.status}${after.reason ? `: ${after.reason}` : ""}.`;
 }
 
@@ -1028,7 +1034,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     }),
     run: (params, here, confirm) => startPass(params, here, confirm),
   }),
-  ...(["stop", "resume", "merge", "discard"] as const).map((action) => {
+  ...(["stop", "resume", "merge", "deliver", "discard"] as const).map((action) => {
     const about = {
       stop: ["Stop the running autopilot pass: its active run is cancelled and stays on the board; the pass can be resumed.", "Stop the agent-fab autopilot"],
       resume: [
@@ -1038,6 +1044,10 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       merge: [
         "Take over a finished or halted autopilot pass: merge its collection branch into the branch it was made from (--no-ff) and delete it. Its last run must be off the board.",
         "Merge an agent-fab autopilot pass's branch",
+      ],
+      deliver: [
+        "Deliver a finished or halted autopilot pass as a pull request (GitHub) or merge request (GitLab) instead of merging it locally: push its collection branch and open a request into the branch it was made from, listing its tickets; the local branch is deleted then. Its last run must be off the board.",
+        "Deliver an agent-fab autopilot pass as a PR/MR",
       ],
       discard: ["Drop an autopilot pass's work: delete its collection branch without merging; its tickets stay open.", "Discard an agent-fab autopilot pass's branch"],
     }[action];

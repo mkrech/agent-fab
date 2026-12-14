@@ -6,7 +6,7 @@
 # Forge: from the URL of origin (github / gitlab), or AGENT_FAB_FORGE=github|gitlab for
 # self-hosted instances. Login: gh auth login / glab auth login; agent-fab handles no tokens.
 # Title: PR_TITLE (environment of agent-fab), otherwise the run title (AGENT_FAB_TITLE);
-# body: the plan.md of the run.
+# body: the plan.md of the run, or the file AGENT_FAB_PR_BODY (an autopilot pass: its tickets).
 branch=$AGENT_FAB_BRANCH
 base=$AGENT_FAB_BASE_BRANCH
 title=${PR_TITLE:-${AGENT_FAB_TITLE:-"agent-fab: $branch"}}
@@ -50,11 +50,15 @@ fi
 
 body=$(mktemp)
 trap 'rm -f "$body"' EXIT
-printf 'Created by agent-fab (run %s, branch %s).\n' "$AGENT_FAB_RUN_ID" "$branch" >"$body"
-plan=$(git diff --name-only "$base"...HEAD | grep -E '(^|/)plan[.]md$' | head -n 1)
-if [ -n "$plan" ] && [ -f "$plan" ]; then
-  printf '\n---\n\n' >>"$body"
-  cat "$plan" >>"$body"
+if [ -n "$AGENT_FAB_PR_BODY" ] && [ -f "$AGENT_FAB_PR_BODY" ]; then
+  cat "$AGENT_FAB_PR_BODY" >"$body"
+else
+  printf 'Created by agent-fab (run %s, branch %s).\n' "$AGENT_FAB_RUN_ID" "$branch" >"$body"
+  plan=$(git diff --name-only "$base"...HEAD | grep -E '(^|/)plan[.]md$' | head -n 1)
+  if [ -n "$plan" ] && [ -f "$plan" ]; then
+    printf '\n---\n\n' >>"$body"
+    cat "$plan" >>"$body"
+  fi
 fi
 
 # first value of a field from JSON on stdin (object or array of objects)

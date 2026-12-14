@@ -38,7 +38,7 @@ export interface ControlServer {
   close(): Promise<void>;
 }
 
-/** Parameters of auto_preview / auto_start (feature, limits) and auto_stop, auto_resume, auto_merge, auto_discard (pass) */
+/** Parameters of auto_preview / auto_start (feature, limits) and auto_stop, auto_resume, auto_merge, auto_deliver, auto_discard (pass) */
 interface AutoParams {
   feature?: unknown;
   maxTickets?: unknown;
@@ -314,6 +314,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
         case "auto_stop":
         case "auto_resume":
         case "auto_merge":
+        case "auto_deliver":
         case "auto_discard": {
           const auto = options.auto;
           if (!auto) throw new Error("This board has no autopilot (only the daemon has one)");
@@ -332,7 +333,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
               return method === "auto_start" ? auto.start(params.feature.trim(), limits) : auto.preview(params.feature.trim(), limits);
             }
             if (typeof params.pass !== "string") throw new Error(`${method} needs params.pass`);
-            const actions = { auto_stop: auto.stop, auto_resume: auto.resume, auto_merge: auto.merge, auto_discard: auto.discard } as const;
+            const actions = { auto_stop: auto.stop, auto_resume: auto.resume, auto_merge: auto.merge, auto_deliver: auto.deliver, auto_discard: auto.discard } as const;
             return actions[method].call(auto, params.pass);
           };
           void Promise.resolve()

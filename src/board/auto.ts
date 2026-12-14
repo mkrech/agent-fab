@@ -11,12 +11,14 @@
 // One pass runs at a time; its state is saved in .board/auto/<id>.json.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { RunState } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
+import { runShell } from "../exec/local.ts";
 import { TICKET_WORKFLOW, type Ticket, isDone, loadTickets, runForTicket } from "./backlog.ts";
-import { BOARD_DIR, type RunManager } from "./manager.ts";
+import { BOARD_DIR, BUNDLED_WORKFLOWS, type RunManager } from "./manager.ts";
 
 export const AUTO_DIR = "auto";
 export const DEFAULT_MAX_TICKETS = 10;
@@ -68,8 +70,10 @@ export interface AutoPass {
   current?: string;
   /** Tickets started, merged, skipped or failed, in the order the pass met them */
   tickets: AutoTicket[];
-  /** Taken over: the collection branch was merged into `from`, or deleted; then it is gone */
-  closed?: "merged" | "discarded";
+  /** Taken over: the collection branch was merged into `from`, delivered as a PR/MR, or deleted; then it is gone locally */
+  closed?: "merged" | "delivered" | "discarded";
+  /** The pull/merge request it was delivered as */
+  prUrl?: string;
 }
 
 /** What a pass would do, before it starts: the tickets in the order they would run, and the others */
@@ -83,6 +87,9 @@ export interface AutoPreview {
   order: { id: string; number: string; title: string }[];
   skipped: { id: string; number: string; title: string; reason: string }[];
 }
+
+/** What can be done with a pass once it started */
+export type AutoAction = "stop" | "resume" | "merge" | "deliver" | "discard";
 
 export interface AutoStartOptions {
   maxTickets?: number;
@@ -99,6 +106,8 @@ export function chooseNextTicket(
   feature: string,
   merged: ReadonlySet<string>,
   runs: readonly RunState[],
+  /** Tickets in a delivered pass's request that is not merged yet: why they wait (see inRequests) */
+  inRequest: ReadonlyMap<string, string> = new Map(),
 ): { next?: Ticket; skipped: { ticket: Ticket; reason: string }[] } {
   const tickets = all.filter((t) => t.feature === feature).sort((a, b) => Number(a.number) - Number(b.number) || a.number.localeCompare(b.number));
   const skipped: { ticket: Ticket; reason: string }[] = [];
@@ -109,6 +118,11 @@ export function chooseNextTicket(
       skipped.push({ ticket: t, reason });
       skippedNumbers.add(t.number);
     };
+    const request = inRequest.get(t.id);
+    if (request) {
+      skip(request);
+      continue;
+    }
     if (t.state === "waiting") {
       skip(t.status ? `Status ${t.status}, not ready-for-agent` : "no Status, not ready-for-agent");
       continue;
@@ -142,11 +156,12 @@ export function planPass(
   feature: string,
   runs: readonly RunState[],
   maxTickets: number,
+  inRequest: ReadonlyMap<string, string> = new Map(),
 ): { order: Ticket[]; skipped: { ticket: Ticket; reason: string }[] } {
   const merged = new Set<string>();
   const order: Ticket[] = [];
   for (;;) {
-    const { next, skipped } = chooseNextTicket(all, feature, merged, runs);
+    const { next, skipped } = chooseNextTicket(all, feature, merged, runs, inRequest);
     if (!next || order.length >= maxTickets) return { order, skipped };
     order.push(next);
     merged.add(next.id);
@@ -163,7 +178,7 @@ export function shownPasses(passes: readonly AutoPass[]): AutoPass[] {
 export function formatPass(p: AutoPass): string[] {
   const n = (result: string) => p.tickets.filter((t) => t.result === result).length;
   const skipped = n("skipped");
-  const state = p.closed === "merged" ? `merged into ${p.from}` : (p.closed ?? p.status);
+  const state = p.closed === "merged" ? `merged into ${p.from}` : p.closed === "delivered" ? `delivered as ${p.prUrl}` : (p.closed ?? p.status);
   const lines = [`  pass ${p.id} ${p.feature}: ${state}, ${n("merged")} merged on ${p.branch}${skipped ? `, ${skipped} skipped` : ""}`];
   if (p.reason && !p.closed) lines.push(`    ${p.reason}`);
   if (p.status === "running") lines.push(`    ends after ${p.maxTickets} ticket(s) or at ${new Date(p.deadline).toLocaleTimeString()}`);
@@ -186,6 +201,20 @@ export function describePlan(plan: AutoPreview): string[] {
   ];
 }
 
+/** The body of a pass's pull/merge request: what it is, its tickets, and those it did not run */
+export function passBody(p: AutoPass): string {
+  const merged = p.tickets.filter((t) => t.result === "merged");
+  const other = p.tickets.filter((t) => t.result !== "merged");
+  return [
+    `Autopilot pass ${p.id} over ${p.feature}, by agent-fab: ${merged.length} ticket(s), each implemented, checked and reviewed in a run of its own and merged into ${p.branch} one after another.`,
+    "",
+    ...merged.map((t) => `- ${t.number} ${t.title} (\`${t.path}\`)`),
+    ...(other.length ? ["", "Not in it:", ...other.map((t) => `- ${t.number} ${t.title}: ${t.reason ? `${t.result}, ${t.reason}` : t.result}`)] : []),
+    ...(p.reason ? ["", `The pass ended: ${p.reason}`] : []),
+    "",
+  ].join("\n");
+}
+
 /** A branch name part from a feature folder name */
 const refPart = (name: string) => name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").replace(/\.\.+/g, ".") || "feature";
 
@@ -206,6 +235,8 @@ export class AutoPilot {
   private again = false;
   private closed = false;
   private readonly listeners = new Set<() => void>();
+  /** Passes whose delivery is under way: a second one would push and open twice */
+  private readonly delivering = new Set<string>();
   private readonly now: () => number;
   private readonly manager: RunManager;
   private readonly options: AutoPilotOptions;
@@ -296,7 +327,7 @@ export class AutoPilot {
   /** What a pass over the feature would do now, without starting it */
   async preview(feature: string, options: AutoStartOptions = {}): Promise<AutoPreview> {
     const { maxTickets, hours, from, tickets } = await this.check(feature, options);
-    const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets);
+    const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets, await this.inRequests());
     const brief = (t: Ticket) => ({ id: t.id, number: t.number, title: t.title });
     return { feature, from, maxTickets, hours, order: order.map(brief), skipped: skipped.map((s) => ({ ...brief(s.ticket), reason: s.reason })) };
   }
@@ -343,6 +374,93 @@ export class AutoPilot {
     // the base of the other finished runs moved
     void this.manager.refreshBaseStatus();
     return pass;
+  }
+
+  /**
+   * Deliver a pass as a pull/merge request: push the collection branch and open a request
+   * against `from`, with its tickets as the body (the delivery's pr-create.sh, run in a short-lived
+   * worktree of the branch). The local branch is deleted then; the request is merged on the forge.
+   */
+  async deliver(id: string): Promise<AutoPass> {
+    if (this.delivering.has(id)) throw new Error(`Pass ${id} is being delivered`);
+    this.delivering.add(id);
+    try {
+      return await this.deliverPass(id);
+    } finally {
+      this.delivering.delete(id);
+    }
+  }
+
+  private async deliverPass(id: string): Promise<AutoPass> {
+    const pass = await this.closable(id);
+    const merged = pass.tickets.filter((t) => t.result === "merged");
+    if (merged.length === 0) throw new Error(`Pass ${id} merged no ticket into ${pass.branch}: nothing to deliver; discard it instead`);
+    const repo = this.manager.repo;
+    const dir = mkdtempSync(join(tmpdir(), "agent-fab-deliver-"));
+    const worktree = join(dir, "worktree");
+    const body = join(dir, "body.md");
+    writeFileSync(body, passBody(pass));
+    try {
+      await gitOps.git(repo, ["worktree", "add", "--detach", worktree, pass.branch]);
+      const result = await runShell({
+        cwd: worktree,
+        script: readFileSync(this.prCreateScript(), "utf8"),
+        language: "shell",
+        timeoutMs: 5 * 60_000,
+        env: {
+          AGENT_FAB_BRANCH: pass.branch,
+          AGENT_FAB_BASE_BRANCH: pass.from,
+          AGENT_FAB_TITLE: `Autopilot: ${pass.feature} (${merged.length} ticket(s))`,
+          AGENT_FAB_RUN_ID: pass.id,
+          AGENT_FAB_PR_BODY: body,
+        },
+        signal: new AbortController().signal,
+        onOutput: () => {},
+      });
+      const text = result.output;
+      const url = /"pr_url":"([^"]+)"/.exec(text)?.[1];
+      if (result.exitCode !== 0 || !url) {
+        const fail = text.split("\n").find((l) => l.startsWith("FAIL: "))?.slice(6);
+        throw new Error(`Could not deliver pass ${id}: ${fail ?? (result.timedOut ? "timed out" : text.trim().split("\n").slice(-3).join(" ") || `exit ${result.exitCode}`)}`);
+      }
+      await gitOps.git(repo, ["worktree", "remove", "--force", worktree]);
+      await gitOps.git(repo, ["branch", "-D", pass.branch]);
+      pass.closed = "delivered";
+      pass.prUrl = url;
+      this.changed(pass);
+      this.log(`pass ${pass.id}: delivered ${pass.branch} as ${url}`);
+      return pass;
+    } finally {
+      await gitOps.git(repo, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * The tickets of delivered passes whose request is still open, so a new pass does not run them
+   * again: while origin's branch of the pass is known here (refs/remotes/origin/<branch>). Once
+   * the request is merged its tickets are done in the base branch anyway; once the branch is gone
+   * from origin and fetched with --prune, they run again.
+   */
+  private async inRequests(): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (const pass of this.passes.values()) {
+      if (pass.closed !== "delivered") continue;
+      const known = await gitOps
+        .git(this.manager.repo, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${pass.branch}`])
+        .then(() => true, () => false);
+      if (!known) continue;
+      for (const t of pass.tickets) {
+        if (t.result === "merged") out.set(t.id, `in the request of pass ${pass.id} (${pass.prUrl}), not merged into ${pass.from} yet`);
+      }
+    }
+    return out;
+  }
+
+  /** pr-create.sh next to the repo's own delivery workflow, otherwise the bundled one */
+  private prCreateScript(): string {
+    const own = join(dirname(this.manager.deliveryPath()), "..", "scripts", "forge", "pr-create.sh");
+    return existsSync(own) ? own : join(BUNDLED_WORKFLOWS, "scripts", "forge", "pr-create.sh");
   }
 
   /** Drop a pass's work: delete its collection branch; nothing is merged */
@@ -445,15 +563,17 @@ export class AutoPilot {
     if (this.now() >= pass.deadline) return this.end(pass, "finished", "its time is up");
 
     let tickets: Ticket[];
+    let inRequest: Map<string, string>;
     try {
       tickets = await this.tickets();
+      inRequest = await this.inRequests();
     } catch (err) {
       if (this.stillRunning(pass)) this.end(pass, "halted", `Could not read the backlog: ${(err as Error).message}`);
       return;
     }
     // stopped (or the daemon stopping) while the backlog was read: start nothing
     if (!this.stillRunning(pass)) return;
-    const { next, skipped } = chooseNextTicket(tickets, pass.feature, new Set(merged.map((t) => t.id)), this.manager.list());
+    const { next, skipped } = chooseNextTicket(tickets, pass.feature, new Set(merged.map((t) => t.id)), this.manager.list(), inRequest);
     for (const { ticket, reason } of skipped) this.record(pass, ticket, { result: "skipped", reason });
     if (!next) return this.end(pass, "finished", "no ready ticket left");
 
