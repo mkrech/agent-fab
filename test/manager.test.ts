@@ -295,18 +295,63 @@ describe("RunManager with git", () => {
     assert.equal(readFileSync(join(repo, "feature.txt"), "utf8"), "new\n");
   });
 
-  it("refuses the merge if another branch is checked out in the repo", async () => {
+  it("merges into the base without checking it out when another branch is checked out in the repo", async () => {
     const repo = makeRepo();
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Y", { task: "Y" });
     await waitFor(() => state.status === "succeeded");
     git(repo, "checkout", "-q", "-b", "other");
-    await assert.rejects(manager.merge(state.id), /not the base branch "main"/);
-    git(repo, "checkout", "-q", "main");
-    await manager.discard(state.id);
+    const before = git(repo, "rev-parse", "main").trim();
+    await manager.merge(state.id);
+    assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD").trim(), "other", "the checkout stays on its branch");
+    assert.ok(!existsSync(join(repo, "feature.txt")), "and its files are untouched");
+    assert.equal(git(repo, "show", "main:feature.txt"), "new\n");
+    assert.equal(git(repo, "rev-parse", "main^1").trim(), before, "a merge commit on the old main (--no-ff)");
+    assert.match(git(repo, "log", "-1", "--format=%an %s", "main"), /^agent-fab agent-fab: Y \(Mini, run /);
     assert.ok(!existsSync(state.worktree));
-    assert.equal(state.closed, "discarded");
+    assert.equal(state.closed, "merged");
+  });
+
+  it("refuses the merge into a base that another worktree has checked out", async () => {
+    const repo = makeRepo();
+    const manager = new RunManager({ repo, executors: fakeExecutors });
+    const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
+    const state = await manager.createRun(mini.path, "Y", { task: "Y" });
+    await waitFor(() => state.status === "succeeded");
+    git(repo, "checkout", "-q", "-b", "other");
+    const elsewhere = join(dirname(repo), "main-elsewhere");
+    git(repo, "worktree", "add", "-q", elsewhere, "main");
+    const before = git(repo, "rev-parse", "main").trim();
+    await assert.rejects(manager.merge(state.id), /"main" is checked out in .*main-elsewhere; merge there/);
+    assert.equal(git(repo, "rev-parse", "main").trim(), before);
+    assert.ok(existsSync(state.worktree), "the run is kept");
+    await manager.discard(state.id);
+  });
+
+  it("starts a run from another base branch and merges it there", async () => {
+    const repo = makeRepo();
+    const manager = new RunManager({ repo, executors: fakeExecutors });
+    const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
+    await assert.rejects(manager.createRun(mini.path, "X", { task: "X" }, { base: "auto/nope" }), /The base branch "auto\/nope" does not exist/);
+
+    git(repo, "branch", "auto/x");
+    git(repo, "worktree", "add", "-q", join(dirname(repo), "prep"), "auto/x");
+    writeFileSync(join(dirname(repo), "prep", "earlier.txt"), "earlier\n");
+    git(join(dirname(repo), "prep"), "add", "earlier.txt");
+    git(join(dirname(repo), "prep"), "commit", "-q", "-m", "earlier ticket");
+    git(repo, "worktree", "remove", join(dirname(repo), "prep"));
+    const main = git(repo, "rev-parse", "main").trim();
+
+    const state = await manager.createRun(mini.path, "X", { task: "X" }, { base: "auto/x" });
+    assert.equal(state.baseBranch, "auto/x");
+    assert.ok(existsSync(join(state.worktree, "earlier.txt")), "the run sees what its base has");
+    await waitFor(() => state.status === "succeeded");
+    await manager.merge(state.id);
+    assert.equal(git(repo, "rev-parse", "main").trim(), main, "main does not move");
+    assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD").trim(), "main");
+    assert.equal(git(repo, "show", "auto/x:feature.txt"), "new\n");
+    assert.equal(git(repo, "show", "auto/x:earlier.txt"), "earlier\n");
   });
 
   it("finishes a delivered run like a discard, but records it as delivered", async () => {

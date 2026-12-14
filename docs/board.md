@@ -14,7 +14,7 @@ Keys, updating runs with their base branch, resuming after a restart, and the st
 | `w` / `s` | watch: live stream from pi. Input is sent with `⏎` as steer, toggled with `tab` as follow-up |
 | `a` | answer an open question (human gate or dialog of a pi extension), optionally with a note via `tab` |
 | `D` | diff of the run against the base |
-| `m` | merge a successfully finished run (`--no-ff`), remove worktree and branch; if the base branch moved since the run started, it offers `u` first; on conflicts, or if the run creates a file that is unversioned in the repo (e.g. an old `.board/check.sh`), nothing is changed |
+| `m` | merge a successfully finished run into its base branch (`--no-ff`), remove worktree and branch; if the base branch moved since the run started, it offers `u` first; on conflicts, or if the run creates a file that is unversioned in the repo (e.g. an old `.board/check.sh`), nothing is changed. A base that is not checked out in the repo (you switched branches meanwhile) gets the same merge commit without a checkout; one checked out in another worktree is merged there by hand |
 | `u` | update a finished run with its base branch: merge the base in, an agent resolves conflicts, checks and review run again, see [Updating a run](#updating-a-run) |
 | `p` | deliver a successfully finished run as a pull/merge request instead of `m`: push, open the request, wait for CI ⇄ fix CI; also tries a failed delivery again. See [Pull requests](pull-requests.md) |
 | `d` | discard a finished run (deletes worktree and branch); on a delivered run whose ticket is resolved: finish it (`✓ delivered`, see [Pull requests](pull-requests.md)) |

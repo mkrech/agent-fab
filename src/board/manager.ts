@@ -389,7 +389,11 @@ export class RunManager implements Board {
 
   // ---------------------------------------------------------------- Creating and controlling runs
 
-  async createRun(workflowPath: string, title: string, inputs: Record<string, string>): Promise<RunState> {
+  /**
+   * Start a run of the workflow in a new worktree. `base`: the branch it starts from and merges into;
+   * by default the branch checked out in the repo.
+   */
+  async createRun(workflowPath: string, title: string, inputs: Record<string, string>, options: { base?: string } = {}): Promise<RunState> {
     // one run per ticket: s refuses a second one, and this catches a second start of the same
     // ticket while the first is still being created (model check, worktree)
     const ticket = inputs.ticket;
@@ -400,13 +404,13 @@ export class RunManager implements Board {
       this.startingTickets.add(ticket);
     }
     try {
-      return await this.createRunUnchecked(workflowPath, title, inputs);
+      return await this.createRunUnchecked(workflowPath, title, inputs, options.base);
     } finally {
       if (ticket) this.startingTickets.delete(ticket);
     }
   }
 
-  private async createRunUnchecked(workflowPath: string, title: string, inputs: Record<string, string>): Promise<RunState> {
+  private async createRunUnchecked(workflowPath: string, title: string, inputs: Record<string, string>, base: string | undefined): Promise<RunState> {
     const load = this.loadRun(workflowPath);
     if (!load.workflow || load.diagnostics.some((d) => d.level === "error")) {
       throw new Error(`Invalid workflow: ${load.diagnostics.filter((d) => d.level === "error").map((d) => d.message).join("; ")}`);
@@ -429,10 +433,11 @@ export class RunManager implements Board {
     const id = shortId();
     const branch = `run/${id}`;
     let worktree = this.repo;
-    let baseBranch = "main";
+    let baseBranch = base ?? "main";
     if (!this.options.noGit) {
       if (!(await gitOps.hasCommits(this.repo))) throw new Error("The repo has no commit yet; please create an initial commit first");
-      baseBranch = await gitOps.currentBranch(this.repo);
+      if (base === undefined) baseBranch = await gitOps.currentBranch(this.repo);
+      else if (!(await gitOps.branchExists(this.repo, base))) throw new Error(`The base branch "${base}" does not exist`);
       const dir = this.worktreeDir;
       if (dir) {
         if (existsSync(dir) && !statSync(dir).isDirectory()) throw new Error(`The worktree directory is a file, not a directory: ${dir}`);
@@ -850,7 +855,12 @@ export class RunManager implements Board {
       // without versions the whole branch is merged, so commit pending changes first
       if (!s.versions?.length && existsSync(s.worktree)) await gitOps.commitAll(s.worktree, `agent-fab(${s.id}): final changes`);
       const what = s.versions?.length ? `, ${target.label}` : "";
-      await gitOps.mergeRun(this.repo, target.ref, s.baseBranch, `agent-fab: ${s.title} (${s.workflowName}, run ${s.id}${what})`);
+      const message = `agent-fab: ${s.title} (${s.workflowName}, run ${s.id}${what})`;
+      // a base checked out in the repo is merged there, so the checkout follows; any other branch
+      // without a checkout (its worktree, if it has one elsewhere, refuses)
+      const head = await gitOps.currentBranch(this.repo).catch(() => undefined);
+      if (head === s.baseBranch) await gitOps.mergeRun(this.repo, target.ref, s.baseBranch, message);
+      else await gitOps.mergeIntoBranch(this.repo, target.ref, s.baseBranch, message);
       await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true);
     }
     s.merged = true;
