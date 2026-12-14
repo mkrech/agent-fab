@@ -415,7 +415,7 @@ describe("WorkflowRunner", () => {
     const incomplete = (next: string) => `{"outcome":"succeeded","preferred_next_label":"Next version","context_updates":{"goal_status":"incomplete","next_version":"${next}"}}`;
 
     it("publishes versions until the budget is used up", async () => {
-      const { runner, state, rec, tags } = versionsSetup(
+      const { runner, rec, tags } = versionsSetup(
         { audit: [incomplete("parentheses"), incomplete("percent"), incomplete("x")] },
         [0, 1, 0, 0],
         { next: 5, fix: 3, audit: 2 },

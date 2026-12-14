@@ -14,7 +14,7 @@ import { socketPath } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
 import { type StartOptions, startDaemonProcess } from "../src/control/start.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
-import { DEFAULT_IDLE_MS, startDaemon } from "../src/daemon.ts";
+import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
 import { GitError, checkGitVersion, repoRoot } from "../src/exec/git.ts";
 import { BoardApp } from "../src/tui/app.ts";
@@ -272,7 +272,7 @@ async function connectDaemon(repo: string, options: StartOptions): Promise<Remot
 async function serve(repo: string, options: { piCommand?: string; agent?: string; worktreeDir?: string }): Promise<number> {
   const idle = fabEnv("IDLE_MINUTES");
   const idleMs = idle !== undefined && idle !== "" && Number.isFinite(Number(idle)) ? Number(idle) * 60_000 : DEFAULT_IDLE_MS;
-  let daemon;
+  let daemon: Daemon;
   try {
     daemon = await startDaemon({ repo, ...options, idleMs });
   } catch (err) {

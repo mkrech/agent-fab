@@ -5,6 +5,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 ## [Unreleased]
 
 - Fixed: the package no longer ships build output of removed sources (`dist/bin/pi-fab.js` from before the rename): `npm run build` empties `dist/` first
+- Internal: `npm run lint` checks the sources with Biome (floating promises, unused imports and variables, `let` without a type), also in CI; no formatter
 
 ## [0.8.1] - 2026-12-13
 

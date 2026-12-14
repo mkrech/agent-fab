@@ -4,7 +4,7 @@
 
 ## Checked
 
-- [ ] `npm run typecheck` and `npm test` pass
+- [ ] `npm run typecheck`, `npm run lint` and `npm test` pass
 - [ ] New behaviour and fixed bugs have tests
 - [ ] README or `docs/` updated where the user sees a difference
 - [ ] Line added under `## [Unreleased]` in `CHANGELOG.md`

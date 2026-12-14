@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import { installBoardFiles } from "../src/board/setup.ts";
-import { loadWorkflowFile, workflowFile } from "../src/workflow/load.ts";
+import { workflowFile } from "../src/workflow/load.ts";
 import { execFileSync } from "node:child_process";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-ext-")));
