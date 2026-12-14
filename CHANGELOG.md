@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.13.0] - 2026-12-14
 
 - Added: zebra lines in the board's list. Every other ticket or run line has a slightly lighter background, and the selected line a lighter one still, so the eye stays on a line across the wide table. `"zebra": false` in `.board/config.json` turns both off, for light terminal themes
 
