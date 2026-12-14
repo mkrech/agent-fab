@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-14
 
 - Changed: the board opens as a list: one block per feature, a line per ticket with its run on the same line, and the feature's autopilot pass on its head line. Keys act on the selected line and the footer names what they act on (`d discard #0da007` on a ticket's line, `d discard pass and #0da007` on the feature's). `tab` goes to the next line that waits for you, `space` folds a feature, `s` on a feature's line starts the autopilot over it. Parallel runs within a feature usually conflict once the first is merged, so working through a feature line by line fits most work better than columns
 - Changed: `d` on a stopped autopilot pass whose run is still there discards the run and the pass together, after a confirmation that names both; before, the run had to be discarded first on its own
