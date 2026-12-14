@@ -4,6 +4,7 @@ The runs of a repo can be read and answered from any pi session on the same mach
 
 ```bash
 pi install npm:agent-fab        # once, user-wide (from a checkout: pi install ./agent-fab; to try it: pi -e ./agent-fab/extension/agent-fab.ts)
+pi update --extensions          # later, after a new agent-fab release (pi update alone skips extensions)
 ```
 
 | In pi | Effect |
