@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WorkflowRunner } from "../engine/runner.ts";
-import { DELIVERY_NODE_KEY, UPDATE_NODE_KEY, createRunState, deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
+import { DELIVERY_NODE_KEY, UPDATE_NODE_KEY, createRunState, deliveryStateBlocker, inDelivery, inUpdate, mergeStateBlocker, prUrlOf } from "../engine/state.ts";
 import type { AgentBackend, Executors, LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import type { Board } from "./board.ts";
@@ -824,17 +824,12 @@ export class RunManager implements Board {
   /** Merge allowed? Successful runs always, finished runs with a published version too */
   mergeBlocker(id: string): string | undefined {
     const s = this.runs.get(id)?.state;
-    if (!s) return "Run not found";
-    const pr = prUrlOf(s);
-    if (pr) return `This run was delivered as a pull/merge request (${pr}); merge it there, then finish the run with d`;
-    if (s.status === "succeeded") return undefined;
-    // a failed update leaves the run as it was before it: still mergeable after a look, or u again
-    if (s.status === "failed" && inUpdate(s)) return undefined;
-    if (s.status === "running" || s.status === "waiting") return "The run is still active";
-    // the work succeeded, only its delivery failed before a request was opened: merging locally is fine
-    if (s.status === "failed" && inDelivery(s)) return undefined;
-    if ((s.versions?.length ?? 0) > 0) return undefined;
-    return "Only successfully finished runs or runs with a published version can be merged";
+    return s ? mergeStateBlocker(s) : "Run not found";
+  }
+
+  /** Does the board work with git (worktrees on disk)? The demo does not */
+  get usesGit(): boolean {
+    return !this.options.noGit;
   }
 
   async merge(id: string): Promise<void> {

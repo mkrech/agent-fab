@@ -88,6 +88,23 @@ export function failedBeforeExit(state: RunState): string | undefined {
 }
 
 /**
+ * Why a run cannot be merged (key m), judged from its state alone; undefined if it can:
+ * successful runs always, finished runs with a published version too.
+ */
+export function mergeStateBlocker(s: RunState): string | undefined {
+  const pr = prUrlOf(s);
+  if (pr) return `This run was delivered as a pull/merge request (${pr}); merge it there, then finish the run with d`;
+  if (s.status === "succeeded") return undefined;
+  // a failed update leaves the run as it was before it: still mergeable after a look, or u again
+  if (s.status === "failed" && inUpdate(s)) return undefined;
+  if (s.status === "running" || s.status === "waiting") return "The run is still active";
+  // the work succeeded, only its delivery failed before a request was opened: merging locally is fine
+  if (s.status === "failed" && inDelivery(s)) return undefined;
+  if ((s.versions?.length ?? 0) > 0) return undefined;
+  return "Only successfully finished runs or runs with a published version can be merged";
+}
+
+/**
  * Why a run cannot be delivered as a pull/merge request (key p), judged from its state alone;
  * undefined if it can. The board additionally checks that the delivery file can be loaded.
  */

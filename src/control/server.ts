@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 import { type Backlog, TICKET_WORKFLOW, type Ticket, ticketStartBlocker } from "../board/backlog.ts";
 import type { RunManager } from "../board/manager.ts";
 import { DEFAULT_FEATURE, createTicket, ticketFeatures } from "../board/new-ticket.ts";
-import type { QuestionAnswer } from "../engine/types.ts";
+import type { QuestionAnswer, RunState } from "../engine/types.ts";
 import { VERSION } from "../version.ts";
 import {
   type AnswerParams,
@@ -20,6 +20,7 @@ import {
   type RunSummary,
   type StartTicketParams,
   lineReader,
+  runDetails,
   socketDir,
   socketPath,
   summarizeRun,
@@ -173,7 +174,9 @@ export async function startControlServer(manager: RunManager, options: ControlSe
     version: VERSION,
     daemon: options.daemon !== undefined,
   };
-  const runs = (): RunSummary[] => manager.list().filter((s) => !s.merged).map(summarizeRun);
+  /** Is the run's worktree on disk? undefined where there are none (the demo) */
+  const worktreeExists = (s: RunState) => (manager.usesGit ? existsSync(s.worktree) : undefined);
+  const runs = (): RunSummary[] => manager.list().filter((s) => !s.merged).map((s) => summarizeRun(s, worktreeExists(s)));
 
   const subscribers = new Set<Socket>();
   const connections = new Set<Socket>();
@@ -297,6 +300,13 @@ export async function startControlServer(manager: RunManager, options: ControlSe
             (err: Error) => send(socket, { id, error: { message: err.message } }),
           );
           return;
+        }
+        case "run": {
+          const runId = (msg.params as { run?: unknown } | undefined)?.run;
+          if (typeof runId !== "string") throw new Error("run needs params.run");
+          const state = manager.get(runId)?.state;
+          if (!state || state.merged) throw new Error(`Run ${runId} not found`);
+          return send(socket, { id, result: runDetails(state, worktreeExists(state)) });
         }
         case "answer": {
           const params = (msg.params ?? {}) as AnswerParams;

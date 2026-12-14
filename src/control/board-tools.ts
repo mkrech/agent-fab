@@ -8,7 +8,8 @@ import { type Static, type TSchema, Type } from "typebox";
 import { basename, join } from "node:path";
 import { repoRoot } from "../exec/git.ts";
 import { BoardClient, type FoundBoard, findBoards } from "./client.ts";
-import { type BoardCall, type BoardInfo, type RunSummary, type TicketSummary, boardLabels, matchesBoard } from "./protocol.ts";
+import { type BoardCall, type BoardInfo, type RunDetails, type RunSummary, type TicketSummary, boardLabels, matchesBoard } from "./protocol.ts";
+import type { StageRecord } from "../engine/types.ts";
 import { startDaemonProcess } from "./start.ts";
 import { fabEnv } from "../env.ts";
 
@@ -23,14 +24,24 @@ export function optionList(q: NonNullable<RunSummary["question"]>): string {
   return opts.join(", ");
 }
 
+/** "3 file(s), +40 −2" */
+export function diffSize(d: NonNullable<RunSummary["diff"]>): string {
+  return d.files === 0 ? "no changes" : `${d.files} file(s), +${d.added} −${d.removed}`;
+}
+
 export function formatRun(r: RunSummary, full: boolean): string[] {
   const lines = [`  #${r.id} [${COLUMN_TITLES[r.column]}] ${r.title} — ${r.workflow}${r.node ? ` › ${r.node}` : ""} (${r.status})`];
   if (r.error && r.status === "failed") lines.push(`     error: ${r.error}`);
+  if (full && r.branch) lines.push(`     branch: ${r.branch}${r.baseBranch ? ` (from ${r.baseBranch})` : ""}${r.worktree ? ` in ${r.worktree}` : ""}`);
   if (r.prUrl) lines.push(`     PR: ${r.prUrl}`);
-  if (r.base) {
+  if (r.version) lines.push(`     published: ${r.version}`);
+  if (r.diff) lines.push(`     diff: ${diffSize(r.diff)}`);
+  if (r.worktreeGone) lines.push(`     ⚠ the worktree${r.worktree ? ` ${r.worktree}` : ""} is gone: discard the run (board_discard)`);
+  if (r.base && r.base.behind > 0) {
     const conflicts = r.base.conflicts.length > 0 ? `, conflicts in ${r.base.conflicts.join(", ")}` : "";
     lines.push(`     ⚠ ${r.base.branch} moved (+${r.base.behind})${conflicts}: update it on the board with u before merging`);
-  }
+  } else if (r.base) lines.push(`     up to date with ${r.base.branch}`);
+  if (r.mergeBlocker) lines.push(`     cannot merge: ${r.mergeBlocker}`);
   const q = r.question;
   if (q) {
     lines.push(`     ? ${q.title}${q.message ? ` — ${q.message}` : ""}`);
@@ -71,7 +82,8 @@ export function formatBoard(info: BoardInfo, label: string, runs: RunSummary[], 
   const head = boardHead(info, label, runs);
   const backlog = onlyRun ? [] : formatBacklog(tickets);
   if (shown.length === 0) return [head, "  (no runs)", ...backlog].join("\n");
-  return [head, ...shown.flatMap((r) => formatRun(r, onlyRun !== undefined)), ...backlog].join("\n");
+  const more = onlyRun ? [`     board_log shows its stages and last output, board_diff its changes`] : [];
+  return [head, ...shown.flatMap((r) => formatRun(r, onlyRun !== undefined)), ...more, ...backlog].join("\n");
 }
 
 /** For people (/board): one line per run, waiting runs first with their question */
@@ -351,15 +363,15 @@ async function boardCall<T>(board: FoundBoard & { label: string }, name: BoardCa
     return await withClient(board, (c) => c.call<T>(name, ...args));
   } catch (err) {
     if (/only served by agent-fab serve/.test((err as Error).message)) {
-      throw new Error(`The board ${board.label} runs without a daemon (agent-fab --no-daemon): merge, discard and cancel its runs on the board itself`);
+      throw new Error(`The board ${board.label} runs without a daemon (agent-fab --no-daemon): do this on the board itself`);
     }
     throw err;
   }
 }
 
-/** " (3 files, +40 −2)", or "" without a diff */
+/** " (3 file(s), +40 −2)", or "" without a diff */
 function diffNote(r: RunSummary): string {
-  return r.diff ? ` (${r.diff.files} file(s), +${r.diff.added} −${r.diff.removed})` : "";
+  return r.diff ? ` (${diffSize(r.diff)})` : "";
 }
 
 /**
@@ -446,6 +458,96 @@ export async function cancelRun(params: { run: string; board?: string }, confirm
   return `Cancelled #${r.id} (${r.title}) on ${board.label}; its worktree is kept.`;
 }
 
+// ---------------------------------------------------------------- Diff and log
+
+/** Longest diff board_diff returns; the rest is cut with a note */
+export const MAX_DIFF = 20_000;
+
+/** A run's changes against its base branch, as D on the board shows them; stat: only their size */
+export async function diffRun(params: { run: string; stat?: boolean; board?: string }): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  const head = `agent-fab ${board.label} · #${r.id} ${r.title} against ${r.baseBranch ?? "its base branch"}`;
+  if (params.stat) return `${head}: ${r.diff ? diffSize(r.diff) : "no diff counted yet"}`;
+  const text = await boardCall<string>(board, "diff", r.id);
+  if (text.trim() === "") return `${head}: no changes`;
+  const size = diffNote(r);
+  if (text.length <= MAX_DIFF) return `${head}${size}\n\n${text}`;
+  const where = r.worktree ? `, or look at the worktree ${r.worktree}` : "";
+  return `${head}${size}\n(cut: the first ${MAX_DIFF} of ${text.length} characters; stat=true gives the size only${where})\n\n${text.slice(0, MAX_DIFF)}`;
+}
+
+const STAGE_ICONS: Record<string, string> = {
+  succeeded: "✓",
+  partially_succeeded: "◐",
+  failed: "✗",
+  skipped: "↷",
+  running: "▶",
+  waiting: "?",
+  cancelled: "⊘",
+};
+
+/** "45s", "3m 20s", "1h 5m" */
+export function duration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/** One line per stage (two with an error), like the execution path in the board's run detail */
+export function formatStage(st: StageRecord, now: number): string[] {
+  const name = st.label && st.label !== st.nodeId ? `${st.nodeId} (${st.label})` : st.nodeId;
+  const facts = [
+    st.type,
+    `visit ${st.visit}${st.attempts && st.attempts > 1 ? `, attempt ${st.attempts}` : ""}`,
+    duration((st.endedAt ?? now) - st.startedAt),
+    ...(st.model ? [st.model] : []),
+  ];
+  const lines = [`  ${STAGE_ICONS[st.status] ?? "·"} ${name} — ${facts.join(", ")}${st.summary ? `: ${st.summary}` : ""}${st.next ? ` → ${st.next}` : ""}`];
+  if (st.error) lines.push(`      error: ${st.error}`);
+  return lines;
+}
+
+export function formatRunLog(label: string, d: RunDetails, stages: number, now = Date.now()): string {
+  const r = d.run;
+  const time = [`${duration(d.activeMs)} active${d.budgetMs !== undefined ? ` of a ${duration(d.budgetMs)} budget` : ""}`];
+  if (d.resumes) time.push(`resumed ${d.resumes}×`);
+  if (d.finishedAt !== undefined) time.push(`finished ${new Date(d.finishedAt).toISOString().slice(0, 16).replace("T", " ")} UTC`);
+  const tokens = r.tokens >= 1000 ? `${Math.round(r.tokens / 1000)}k` : String(r.tokens);
+  const lines = [
+    `agent-fab ${label}`,
+    ...formatRun(r, true),
+    `     goal: ${d.goal}`,
+    `     workflow: ${d.workflowPath}`,
+    `     time: ${time.join(", ")} · cost $${r.cost.toFixed(2)}, ${tokens} tokens`,
+  ];
+  if (d.versions?.length) lines.push(`     versions: ${d.versions.map((v) => `v${v.n} (${v.tag})`).join(", ")}`);
+  const shown = d.history.slice(-stages);
+  lines.push("", d.history.length > shown.length ? `Stages (the last ${shown.length} of ${d.history.length}):` : `Stages (${d.history.length}):`);
+  for (const st of shown) lines.push(...formatStage(st, now));
+  if (d.lastResponse) lines.push("", `Last agent response (${d.lastResponse.nodeId}):`, d.lastResponse.text);
+  if (d.commandOutput) lines.push("", "Last command output:", d.commandOutput);
+  return lines.join("\n");
+}
+
+/** A run's stages, last agent response and command output, as the run's detail view on the board shows them */
+export async function runLog(params: { run: string; stages?: number; board?: string }): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  let details: RunDetails;
+  try {
+    details = await withClient(board, (c) => c.run(r.id));
+  } catch (err) {
+    if (/Unknown method/i.test((err as Error).message)) {
+      throw new Error(
+        `The board ${board.label} runs an older agent-fab that cannot show a run's log: once no run is active, agent-fab stop ends its daemon and the next agent-fab starts the new one`,
+      );
+    }
+    throw err;
+  }
+  return formatRunLog(board.label, details, Math.max(1, Math.floor(params.stages ?? 30)));
+}
+
 // ---------------------------------------------------------------- The board tools of every agent
 
 /**
@@ -476,7 +578,9 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       "Show the running agent-fab boards (Kanban boards that run workflows with coding agents): their runs, the column " +
       "(Working, Pending, Verify, Merge), the open questions with the options to answer them, and the backlog " +
       "(open tickets: ready, blocked by other tickets, or waiting for a human). " +
-      "Pass run to see one run with the full context of its question, or ticket to read one ticket in full.",
+      "For each run: its changes (files, ±lines), whether its base branch moved, why it cannot be merged yet, and " +
+      "whether its worktree is gone. Pass run to see one run with its branch and the full context of its question, " +
+      "or ticket to read one ticket in full.",
     snippet: "Show agent-fab runs, the questions waiting for an answer and the backlog of tickets",
     guidelines: ["Use board_status when the user asks about agent-fab, its runs, gates, tickets or what waits for them."],
     parameters: Type.Object({
@@ -612,5 +716,39 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       board: boardParam("needed when the run id exists on several boards"),
     }),
     run: (params, _here, confirm) => cancelRun(params, confirm),
+  }),
+  tool({
+    name: "board_diff",
+    label: "Board diff",
+    description:
+      "Show the changes of a agent-fab run against its base branch, as D on the board does: the diff of its worktree " +
+      `(new files once the run committed them; cut after ${MAX_DIFF / 1000}k characters). stat=true gives only the number ` +
+      "of files and lines. Read-only.",
+    snippet: "Show a agent-fab run's changes against its base branch",
+    guidelines: [
+      "Use board_diff when the user asks what a run changed, or before they decide to merge or discard it.",
+      "Use board_diff with stat=true first when only the size matters or the diff may be large.",
+    ],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      stat: Type.Optional(Type.Boolean({ description: "Only the number of files and lines added and removed" })),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params) => diffRun(params),
+  }),
+  tool({
+    name: "board_log",
+    label: "Board log",
+    description:
+      "Show how a agent-fab run went, as its detail view on the board does: every stage with outcome, duration, model and " +
+      "route, the run's time, cost and versions, the last agent response and the last command output (their ends). Read-only.",
+    snippet: "Show a agent-fab run's stages, last agent response and command output",
+    guidelines: ["Use board_log when the user asks why a run failed, where it stands, or what its agent did or answered."],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      stages: Type.Optional(Type.Number({ description: "Show only the last N stages (default 30)" })),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params) => runLog(params),
   }),
 ];

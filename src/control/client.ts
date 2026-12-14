@@ -4,7 +4,7 @@
 import { readdirSync, unlinkSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
-import { type AnswerParams, type BoardCall, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunSummary, type RunsEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
+import { type AnswerParams, type BoardCall, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunDetails, type RunSummary, type RunsEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
 
 const DEFAULT_TIMEOUT_MS = 3000;
 
@@ -102,6 +102,11 @@ export class BoardClient {
 
   list(): Promise<RunSummary[]> {
     return this.request("list");
+  }
+
+  /** One run in full: its stages, the last agent response and command output (boards before 0.8.3 do not know it) */
+  run(id: string): Promise<RunDetails> {
+    return this.request("run", { run: id });
   }
 
   answer(params: AnswerParams): Promise<{ ok: true }> {
