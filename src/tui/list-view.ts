@@ -15,7 +15,7 @@ import { c, fit, formatTokens, spread } from "./draw.ts";
 
 export type ListRow =
   /** A feature's head line: its counts and its open autopilot pass */
-  | { kind: "feature"; id: string; feature: string; open: number; done: number; folded: boolean; pass?: AutoPass }
+  | { kind: "feature"; id: string; feature: string; open: number; done: number; folded: boolean; pass?: AutoPass; waiting: number }
   /** A ticket, its newest run, and where an open pass has it: merged (held), next or planned */
   | { kind: "ticket"; id: string; feature: string; ticket: Ticket; run?: RunState; held?: string; plan?: "next" | "planned"; delivered?: boolean }
   /** A feature's done tickets as one line; with `shown` they follow it */
@@ -83,7 +83,9 @@ export function buildRows(input: ListInput): ListRow[] {
     if (input.filter && visible.length === 0) continue;
     const folded = input.folds.get(feature) ?? !active;
     const done = tickets.filter(isDone).length;
-    rows.push({ kind: "feature", id: featureId(feature), feature, open: tickets.length - done, done, folded, ...(pass ? { pass } : {}) });
+    // also while folded, it says how many of its runs wait for an answer
+    const waiting = entries.filter((e) => e.run?.status === "waiting").length;
+    rows.push({ kind: "feature", id: featureId(feature), feature, open: tickets.length - done, done, folded, waiting, ...(pass ? { pass } : {}) });
     if (folded) continue;
 
     // a running pass: the tickets it would take next, as far as its limit goes
@@ -143,7 +145,7 @@ export function stepRow(rows: readonly ListRow[], from: number, dir: -1 | 1): nu
 
 /** A line that waits for you: a run asking or finished, or a pass that ended and is not taken over */
 export function wantsYou(row: ListRow): boolean {
-  if (row.kind === "feature") return row.pass !== undefined && row.pass.status !== "running";
+  if (row.kind === "feature") return (row.pass !== undefined && row.pass.status !== "running") || (row.folded && row.waiting > 0);
   const run = rowRun(row);
   return run !== undefined && run.status !== "running";
 }
@@ -255,7 +257,8 @@ function rowLine(row: ListRow, width: number, selected: boolean, now: number): s
   const sel = selected ? c.bold(c.white("▶")) : " ";
   switch (row.kind) {
     case "feature": {
-      const head = `${sel}${c.gray(row.folded ? "▸" : "▾")} ${c.bold(c.white(row.feature))}  ${c.gray(`${row.open} open · ${row.done} done`)}`;
+      const waiting = row.waiting > 0 ? c.orange(` · ${row.waiting} waiting`) : "";
+      const head = `${sel}${c.gray(row.folded ? "▸" : "▾")} ${c.bold(c.white(row.feature))}  ${c.gray(`${row.open} open · ${row.done} done`)}${waiting}`;
       return row.pass ? spread(head, `${passSummary(row.pass)} `, width) : fit(head, width);
     }
     case "done":
@@ -296,11 +299,10 @@ export function runKeys(run: RunState, delivered = false): string[] {
 /** The keys for a pass on its feature's head line; `runOnBoard`: its run is still on the list */
 export function passLineKeys(pass: AutoPass, runOnBoard: boolean): string[] {
   const can = passKeys(pass, runOnBoard);
-  const takeOver = (can.takeOver || can.runFirst) && merged(pass) > 0;
   return [
     ...(can.stop ? ["x stop pass"] : []),
     ...(can.resume ? ["r resume pass"] : []),
-    ...(takeOver && can.takeOver ? ["m merge pass", "p PR"] : []),
+    ...(can.takeOver && merged(pass) > 0 ? ["m merge pass", "p PR"] : []),
     ...(can.takeOver ? ["d discard pass"] : can.runFirst ? [`d discard pass and #${pass.current}`] : []),
     ...(emptyPass(pass) && !runOnBoard ? [`s new pass over ${pass.feature}`] : []),
     "⏎ pass log",

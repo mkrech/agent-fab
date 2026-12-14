@@ -165,12 +165,16 @@ describe("renderList", () => {
     assert.deepEqual(rowWindow(30, 29, 10), [21, 30]);
   });
 
-  it("tab goes to the next line that waits for you, round the end", () => {
+  it("tab goes to the next line that waits for you, round the end, also to a folded feature that has one", () => {
     const tickets = [ticket("a", "01", "One"), ticket("a", "02", "Two")];
     const runs = [run("w", "waiting", { inputs: { ticket: tickets[1]!.path } })];
     const rows = buildRows(input({ tickets, runs }));
     assert.equal(nextWanting(rows, 0), 2);
     assert.equal(nextWanting(rows, 2), 2, "only itself");
+    const folded = buildRows(input({ tickets, runs, folds: new Map([["a", true]]) }));
+    assert.deepEqual(ids(folded), ["feature:a"]);
+    assert.equal(nextWanting(folded, 0), 0);
+    assert.match(plain(renderList({ runs, repoLabel: "r", demo: false, filter: "", filterActive: false, rows: folded, selected: 0, now: 0, keys: "" }, 100, 6)), /▶▸ a {2}2 open · 0 done · 1 waiting/);
   });
 });
 
@@ -216,6 +220,7 @@ describe("the list in the app", () => {
   it("starts as the list, moves over lines, opens a ticket, and v shows the board", () => {
     const { app, screen } = setup();
     assert.match(screen(), /▶▾ aoc/);
+    assert.equal((app as unknown as { selectedId?: string }).selectedId, undefined, "the top, not held on to: lines may come above it");
     app.handleInput("j");
     app.handleInput("j");
     assert.match(screen(), /▶ {2}○ 14 {2}Reindeer/);

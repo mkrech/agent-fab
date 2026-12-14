@@ -150,16 +150,17 @@ export class BoardApp implements Component, Focusable {
 
   /**
    * Keep the list's selection on a line: the same line (a run selected elsewhere finds the line it
-   * is on), else the line now at its position.
+   * is on), else the line now at its position. Until a line was selected the first one is, without
+   * holding on to it: runs show before the tickets are read, and the top should stay the top.
    */
   private syncListSelection(rows: readonly ListRow[]): number {
     let index = findRow(rows, this.selectedId);
     if (index === -1 && rows.length > 0) {
-      index = Math.min(this.listIndex, rows.length - 1);
+      index = Math.min(this.selectedId === undefined ? 0 : this.listIndex, rows.length - 1);
       if (!selectable(rows[index]!)) index = stepRow(rows, index, index === rows.length - 1 ? -1 : 1);
     }
     const row = rows[index];
-    this.selectedId = row?.id;
+    if (this.selectedId !== undefined) this.selectedId = row?.id;
     this.listIndex = Math.max(0, index);
     return row ? index : -1;
   }
