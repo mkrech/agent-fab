@@ -323,7 +323,7 @@ describe("RunManager with git", () => {
     const elsewhere = join(dirname(repo), "main-elsewhere");
     git(repo, "worktree", "add", "-q", elsewhere, "main");
     const before = git(repo, "rev-parse", "main").trim();
-    await assert.rejects(manager.merge(state.id), /"main" is checked out in .*main-elsewhere; merge there/);
+    await assert.rejects(manager.merge(state.id), /"main" is checked out in .*main-elsewhere, which would fall behind its own branch/);
     assert.equal(git(repo, "rev-parse", "main").trim(), before);
     assert.ok(existsSync(state.worktree), "the run is kept");
     await manager.discard(state.id);

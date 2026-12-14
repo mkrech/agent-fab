@@ -263,7 +263,13 @@ export async function checkedOutBranches(repo: string): Promise<Map<string, stri
  */
 export async function mergeIntoBranch(repo: string, ref: string, base: string, message: string): Promise<string> {
   const where = (await checkedOutBranches(repo)).get(base);
-  if (where) throw new GitError(`"${base}" is checked out in ${where}; merge there`);
+  if (where) {
+    throw new GitError(
+      `"${base}" is checked out in ${where}, which would fall behind its own branch. ` +
+        `Merge ${ref} there (git merge --no-ff ${ref}) or check out another branch there; nothing was merged`,
+    );
+  }
+  if (!(await branchExists(repo, base))) throw new GitError(`The base branch "${base}" does not exist (any more); nothing was merged`);
   const old = (await git(repo, ["rev-parse", "--verify", "--end-of-options", `refs/heads/${base}^{commit}`])).trim();
   const theirs = (await git(repo, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])).trim();
   let tree: string;
@@ -282,7 +288,13 @@ export async function mergeIntoBranch(repo: string, ref: string, base: string, m
     await git(repo, ["-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "commit-tree", tree, "-p", old, "-p", theirs, "-m", message])
   ).trim();
   // with the old value, git refuses if base moved since rev-parse
-  await git(repo, ["update-ref", "-m", `agent-fab: merge ${ref}`, `refs/heads/${base}`, commit, old]);
+  try {
+    await git(repo, ["update-ref", "-m", `agent-fab: merge ${ref}`, `refs/heads/${base}`, commit, old]);
+  } catch (err) {
+    const now = await git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `refs/heads/${base}^{commit}`]).then((s) => s.trim(), () => "");
+    if (now !== old) throw new GitError(`"${base}" moved during the merge; nothing was merged, try again`);
+    throw err;
+  }
   return commit;
 }
 

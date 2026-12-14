@@ -68,8 +68,11 @@ describe("mergeIntoBranch", () => {
       return true;
     });
     assert.equal(git(dir, "rev-parse", "side"), side);
-    await assert.rejects(mergeIntoBranch(dir, "side", "main", "m"), /"main" is checked out in .*conflict; merge there/);
-    await assert.rejects(mergeIntoBranch(dir, "feat", "nope", "m"), /refs\/heads\/nope/);
+    await assert.rejects(
+      mergeIntoBranch(dir, "side", "main", "m"),
+      /^GitError: "main" is checked out in .*conflict, which would fall behind its own branch\. Merge side there \(git merge --no-ff side\) .*nothing was merged$/,
+    );
+    await assert.rejects(mergeIntoBranch(dir, "feat", "nope", "m"), /The base branch "nope" does not exist \(any more\); nothing was merged/);
   });
 
   it("knows which branches are checked out and which exist", async () => {
