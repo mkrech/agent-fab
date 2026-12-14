@@ -222,10 +222,10 @@ function mark(row: Extract<ListRow, { kind: "ticket" | "run" }>): string {
   }
   if (row.kind === "run") return " ";
   if (row.checked) return c.cyan("☑");
-  if (row.boxes) return c.gray("☐");
   const t = row.ticket;
   if (row.held) return c.cyan("◆");
   if (row.plan) return c.cyan(row.plan === "next" ? "›" : "·");
+  if (row.boxes) return c.gray("☐");
   if (t.state === "ready") return c.green("○");
   if (t.state === "blocked") return c.gray("⊘");
   return c.orange("◌");

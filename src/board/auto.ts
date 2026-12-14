@@ -682,7 +682,10 @@ export class AutoPilot {
     }
     if (pass.status !== "running") return;
     const merged = pass.tickets.filter((t) => t.result === "merged");
-    if (merged.length >= pass.maxTickets) return this.end(pass, "finished", `${pass.maxTickets} ticket(s) merged, the limit`);
+    if (merged.length >= pass.maxTickets) {
+      const all = pass.only?.every((id) => merged.some((t) => t.id === id));
+      return this.end(pass, "finished", all ? `all ${pass.only!.length} chosen ticket(s) merged` : `${pass.maxTickets} ticket(s) merged, the limit`);
+    }
     if (this.now() >= pass.deadline) return this.end(pass, "finished", "its time is up");
 
     let tickets: Ticket[];

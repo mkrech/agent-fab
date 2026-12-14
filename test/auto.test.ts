@@ -236,7 +236,7 @@ describe("AutoPilot", () => {
     const pass = await settled(pilot, await pilot.start("feat", { tickets: ["1", "4"] }));
     assert.deepEqual(pass.only, ["feat/01", "feat/04"]);
     assert.equal(pass.status, "finished");
-    assert.equal(pass.reason, "2 ticket(s) merged, the limit");
+    assert.equal(pass.reason, "all 2 chosen ticket(s) merged");
     assert.deepEqual(results(pass), ["01 merged", "04 merged"], "02 is ready but not chosen: not run, not skipped");
   });
 
@@ -502,6 +502,12 @@ describe("auto_ requests on the socket", () => {
       await assert.rejects(client.request("auto_start", { feature: "feat", hours: "8" }), /auto_start: hours must be a number/);
       await assert.rejects(client.request("auto_preview", { feature: "feat", tickets: "01" }), /auto_preview: tickets must be a list/);
       assert.deepEqual((await client.autoPreview("feat", { tickets: ["1"] })).only, ["feat/01"]);
+      // a daemon before 0.12 ignores tickets and would run every ready one: the preview, which comes before each start, refuses
+      const old = Object.assign(Object.create(BoardClient.prototype), {
+        autoRequest: async () => ({ feature: "feat", from: "main", maxTickets: 10, hours: 8, order: [], skipped: [] }),
+      }) as BoardClient;
+      await assert.rejects(old.autoPreview("feat", { tickets: ["1"] }), /too old to run only chosen tickets: restart it/);
+      assert.equal((await old.autoPreview("feat")).maxTickets, 10);
       await assert.rejects(client.request("auto_stop", {}), /auto_stop needs params\.pass/);
       const pass = await client.request<AutoPass>("auto_start", { feature: "feat", maxTickets: 1 });
       assert.equal(pass.feature, "feat");
