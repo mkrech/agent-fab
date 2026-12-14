@@ -158,6 +158,7 @@ describe("autopilot tools", () => {
     const held = `merged in autopilot pass ${pass.id} on ${pass.branch}, not taken over yet`;
     assert.match(readFileSync(join(repo, ".scratch/calc/issues/01-add.md"), "utf8"), /Status:\*\* ready-for-agent/);
     await assert.rejects(call("board_start_ticket", { ticket: "calc/01" }), new RegExp(`Ticket 01 is ${held.replace(/[()/]/g, "\\$&")}`));
+    assert.match(await call("board_status", {}), new RegExp(`ticket calc/01 Add \\(ready-for-agent\\) — ${held.replace(/[()/.]/g, "\\$&")}\\n`), "board_status says why");
     const again = await call("board_auto_start", { feature: "calc" });
     assert.match(again, /^Nothing for the autopilot in calc on app: no ready ticket\./);
     assert.ok(again.includes(`01 Add: ${held}`) && again.includes(`02 Sub: ${held}`), again);
