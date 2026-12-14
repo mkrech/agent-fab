@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
 import { RunManager } from "../src/board/manager.ts";
-import { socketPath } from "../src/control/protocol.ts";
+import { formatRun } from "../src/control/board-tools.ts";
+import { type RunSummary, socketPath } from "../src/control/protocol.ts";
 import { startControlServer } from "../src/control/server.ts";
 import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
@@ -300,6 +301,33 @@ describe("board_diff, board_log and board_status", () => {
     );
     await assert.rejects(call("board_log", { run: "nope42" }), /No run #nope42 on the running boards/);
     await call("board_discard", { run: run.id });
+  });
+});
+
+describe("formatRun", () => {
+  const run = (over: Partial<RunSummary>): RunSummary => ({
+    id: "a1b2c3",
+    title: "t",
+    repoName: "app",
+    workflow: "Mini",
+    status: "succeeded",
+    column: "merge",
+    cost: 0,
+    tokens: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    base: { branch: "main", behind: 0, conflicts: [] },
+    ...over,
+  });
+  const text = (over: Partial<RunSummary>) => formatRun(run(over), false).join("\n");
+
+  it("shows the base check only where the board's card does: finished runs merged locally", () => {
+    assert.match(text({}), /up to date with main/);
+    assert.match(text({ base: { branch: "main", behind: 2, conflicts: ["a.ts"] } }), /⚠ main moved \(\+2\), conflicts in a\.ts: update it/);
+    // being delivered, or delivered as a request: an older check says nothing
+    assert.doesNotMatch(text({ status: "running", column: "verify", base: { branch: "main", behind: 2, conflicts: [] } }), /main/);
+    assert.doesNotMatch(text({ prUrl: "https://github.com/o/r/pull/1" }), /up to date/);
+    assert.doesNotMatch(text({ base: undefined }), /up to date|moved/);
   });
 });
 

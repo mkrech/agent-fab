@@ -37,10 +37,13 @@ export function formatRun(r: RunSummary, full: boolean): string[] {
   if (r.version) lines.push(`     published: ${r.version}`);
   if (r.diff) lines.push(`     diff: ${diffSize(r.diff)}`);
   if (r.worktreeGone) lines.push(`     ⚠ the worktree${r.worktree ? ` ${r.worktree}` : ""} is gone: discard the run (board_discard)`);
-  if (r.base && r.base.behind > 0) {
-    const conflicts = r.base.conflicts.length > 0 ? `, conflicts in ${r.base.conflicts.join(", ")}` : "";
-    lines.push(`     ⚠ ${r.base.branch} moved (+${r.base.behind})${conflicts}: update it on the board with u before merging`);
-  } else if (r.base) lines.push(`     up to date with ${r.base.branch}`);
+  // as the card on the board: the last check counts for a finished run that would be merged locally;
+  // a run being delivered or updated, or delivered as a request, keeps an older result
+  const base = r.base && !r.prUrl && r.status !== "running" && r.status !== "waiting" ? r.base : undefined;
+  if (base && base.behind > 0) {
+    const conflicts = base.conflicts.length > 0 ? `, conflicts in ${base.conflicts.join(", ")}` : "";
+    lines.push(`     ⚠ ${base.branch} moved (+${base.behind})${conflicts}: update it on the board with u before merging`);
+  } else if (base) lines.push(`     up to date with ${base.branch}`);
   if (r.mergeBlocker) lines.push(`     cannot merge: ${r.mergeBlocker}`);
   const q = r.question;
   if (q) {
