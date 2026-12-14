@@ -83,7 +83,7 @@ export function renderPassCard(p: AutoPass, width: number): string[] {
     p.reason ?? (p.status === "running" ? `at most ${p.maxTickets} · until ${clock(p.deadline)}` : "");
   const does = p.status === "running" ? "watch" : p.status === "finished" ? "take over" : "resume or take over";
   const key = inner < 26 ? c.gray(`A ${does}`) : `${c.gray("[")}${c.white("A")}${c.gray("]")}${c.gray(` ${does}`)}`;
-  const lines = [spread(c.cyan("◆ autopilot ") + c.darkGray(p.id), c.cyan(p.feature), inner), fit(state, inner), c.gray(fit(why, inner)), spread("", key, inner)];
+  const lines = [fit(c.cyan(`◆ autopilot ${p.feature}`) + c.darkGray(` · ${p.id}`), inner), fit(state, inner), c.gray(fit(why, inner)), spread("", key, inner)];
   return box(lines, width, { border: c.cyan }, PASS_CARD_HEIGHT);
 }
 

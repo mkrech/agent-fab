@@ -6,7 +6,7 @@ import type { RunState } from "../engine/types.ts";
 import type { ModelCheckState } from "../board/manager.ts";
 import { COLUMN_COLOR, cardHints, diffText, elapsed, nodeBadge, statusLine } from "./cards.ts";
 import type { AutoPass } from "../board/auto.ts";
-import { renderPassCard } from "./autopilot-view.ts";
+import { PASS_CARD_HEIGHT, renderPassCard } from "./autopilot-view.ts";
 import { box, c, fit, formatTotalCost, spread, wrapText } from "./draw.ts";
 
 export const CARD_HEIGHT = 8;
@@ -241,8 +241,9 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
       c.gray(String(items.length - doneCount - heldCount)) + (heldCount > 0 ? c.cyan(` ◆${heldCount}`) : "") + (doneCount > 0 ? c.darkGray(` ✓${doneCount}`) : "");
     const header = `${color("●")} ${isSelectedCol ? c.bold(c.white(col.title)) : c.white(col.title)} ${count}`;
     const lines = [fit(` ${header}`, colWidth)];
-    // the open pass comes first: a new one waits until it is taken over
-    if (col.id === "backlog" && model.pass) lines.push(...renderPassCard(model.pass, colWidth));
+    // the open pass comes first: a new one waits until it is taken over; on a board too short for
+    // it and a ticket card below it, the header names it alone
+    if (col.id === "backlog" && model.pass && bodyHeight - 1 - PASS_CARD_HEIGHT >= CARD_HEIGHT) lines.push(...renderPassCard(model.pass, colWidth));
     const selIndex = items.findIndex((r) => r.id === model.selectedId);
     // in the backlog a line stands above the first done ticket ("── done ──") and above the first
     // ticket of each autopilot pass ("── autopilot <pass> ──"); it counts with that card
