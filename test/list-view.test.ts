@@ -211,6 +211,10 @@ describe("the banner", () => {
     assert.ok(lines.every((l) => l.length === 100));
     const typing = stripTerminalSequences(listHeader({ ...head, filter: "day 1", filterActive: true }, 100, 30)[3]!);
     assert.match(typing, /^ ~\/aoc {3}\/ day 1/);
+    // a long repo path is cut, not what is typed
+    const long = stripTerminalSequences(listHeader({ ...head, repoLabel: `~/${"deep/".repeat(20)}repo`, filter: "day 12 corporate", filterActive: true }, 80, 30)[3]!);
+    assert.match(long, /^ ~\/deep\/.*… {2} \/ day 12 corporate /);
+    assert.equal(long.length, 80);
   });
 
   it("gives way to the two-line header on a narrow or low terminal", () => {

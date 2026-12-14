@@ -11,7 +11,7 @@ import type { RunState } from "../engine/types.ts";
 import { clock, heldByPass, passKeys } from "./autopilot-view.ts";
 import { type HeaderModel, headerParts, matchesFilter, renderHeader, ticketMatchesFilter } from "./board-view.ts";
 import { elapsed, spinner, statusLine } from "./cards.ts";
-import { c, fit, formatDuration, formatRunCost, formatTokens, SELECTED_BG, STRIPE_BG, spread, withBg } from "./draw.ts";
+import { c, fit, formatDuration, formatRunCost, formatTokens, SELECTED_BG, STRIPE_BG, spread, visibleWidth, withBg } from "./draw.ts";
 
 export type ListRow =
   /** A feature's head line: its counts and its open autopilot pass */
@@ -540,7 +540,10 @@ export const BANNER_MIN_HEIGHT = 24;
 export function listHeader(model: HeaderModel, width: number, height: number): string[] {
   if (width < BANNER_MIN_WIDTH || height < BANNER_MIN_HEIGHT) return renderHeader(model, width);
   const { repo, stats, filterLine } = headerParts(model);
-  return [spread(` ${c.cyan(BANNER[0]!)}`, stats, width), fit(` ${c.cyan(BANNER[1]!)}`, width), fit(` ${c.cyan(BANNER[2]!)}`, width), fit(` ${repo}  ${filterLine}`, width)];
+  // the search shares its line with the repo: a long repo path is cut, not what is typed
+  const room = width - 3 - visibleWidth(filterLine);
+  const where = visibleWidth(repo) > room ? fit(repo, Math.max(0, room)) : repo;
+  return [spread(` ${c.cyan(BANNER[0]!)}`, stats, width), fit(` ${c.cyan(BANNER[1]!)}`, width), fit(` ${c.cyan(BANNER[2]!)}`, width), fit(` ${where}  ${filterLine}`, width)];
 }
 
 export function renderList(model: ListModel, width: number, height: number): string[] {
