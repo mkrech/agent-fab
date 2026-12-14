@@ -16,7 +16,8 @@ import type { AutoPass } from "../src/board/auto.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { BoardClient } from "../src/control/client.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
-import { Backlog } from "../src/board/backlog.ts";
+import { Backlog, type Ticket } from "../src/board/backlog.ts";
+import { heldByPass, orderBacklog } from "../src/tui/autopilot-view.ts";
 import { BoardApp } from "../src/tui/app.ts";
 import { stripTerminalSequences, type Terminal, type TUI } from "@earendil-works/pi-tui";
 import { socketPath } from "../src/control/protocol.ts";
@@ -257,7 +258,13 @@ describe("the autopilot on the board", () => {
       // ui 01 is still ready-for-agent in main, but done on the collection branch: not started again
       await backlog.refresh();
       assert.equal(backlog.get("ui/01")!.state, "ready");
-      assert.match(screen(app), new RegExp(`│Dark +│\\n│ +│\\n│◆ autopilot ${pass.id} · merged +│\\n│ +│\\n│ +\\[⏎\\] show│`), "its card offers no [s]tart");
+      const column = screen(app);
+      assert.match(column, /● Backlog 3 ◆1 ✓2 /, "open, merged in the pass, done: counted apart");
+      assert.match(
+        column,
+        new RegExp(`│calc · 03 +│[\\s\\S]*── autopilot ${pass.id} ─+\\n┌▶─+┐\\n│ui · 01 +◆ merged│\\n│Dark +│\\n└─+┘\\n── done ─+\\n`),
+        "below the open tickets, under a line of its pass, flat, without [s]tart; then the done ones",
+      );
       (app as unknown as { selectedColumn: number }).selectedColumn = 0;
       (app as unknown as { selectedId?: string }).selectedId = "ui/01";
       app.handleInput("s");
@@ -274,6 +281,17 @@ describe("the autopilot on the board", () => {
     } finally {
       board.close();
     }
+  });
+
+  it("orders the backlog: open tickets, each open pass's merged ones, then the done ones", () => {
+    const t = (id: string, status = "ready-for-agent") => ({ id, status }) as Ticket;
+    const tickets = [t("a/03"), t("a/01"), t("b/01"), t("a/02"), t("a/09", "resolved")];
+    const pass = (id: string, merged: string[], closed?: AutoPass["closed"]) =>
+      ({ id, closed, tickets: merged.map((m) => ({ id: m, result: "merged" })) }) as unknown as AutoPass;
+    const held = heldByPass([pass("p2", ["a/02", "a/01"]), pass("p1", ["b/01"]), pass("p0", ["a/03"], "merged")]);
+    assert.deepEqual([...held], [["a/02", "p2"], ["a/01", "p2"], ["b/01", "p1"]], "taken over: not held");
+    assert.deepEqual(orderBacklog(tickets, held).map((x) => x.id), ["a/03", "a/02", "a/01", "b/01", "a/09"]);
+    assert.deepEqual(orderBacklog(tickets, new Map()).map((x) => x.id), tickets.map((x) => x.id), "no pass: as it was");
   });
 
   it("x stops a running pass, r resumes it; a board without a daemon has no autopilot", async () => {

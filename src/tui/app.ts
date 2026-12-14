@@ -13,7 +13,7 @@ import { loadWorkflowFile } from "../workflow/load.ts";
 import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
-import { autopilotBadge, heldLabels, passKeys, renderAutopilot } from "./autopilot-view.ts";
+import { autopilotBadge, heldByPass, orderBacklog, passKeys, renderAutopilot } from "./autopilot-view.ts";
 import { type AutoAction, type AutoPass, describePlan, heldTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
 import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
@@ -108,7 +108,12 @@ export class BoardApp implements Component, Focusable {
   // ---------------------------------------------------------------- Selection on the board
 
   private grouped() {
-    return groupCards(this.manager.list(), this.backlog.board({ allDone: this.allDone }), this.filter);
+    return groupCards(this.manager.list(), this.backlogColumn(), this.filter);
+  }
+
+  /** The backlog column: open tickets, those an open autopilot pass merged, then the done ones */
+  private backlogColumn(): Ticket[] {
+    return orderBacklog(this.backlog.board({ allDone: this.allDone }), heldByPass(this.passes()));
   }
 
   /** The selected ticket, if the selection is in the backlog */
@@ -715,6 +720,12 @@ export class BoardApp implements Component, Focusable {
     return this.manager.autopilot?.passes() ?? [];
   }
 
+  /** "autopilot <pass> · merged" for a ticket an open pass merged, for the ticket view */
+  private heldLabel(ticketId: string): string | undefined {
+    const pass = heldByPass(this.passes()).get(ticketId);
+    return pass ? `autopilot ${pass} · merged, not taken over (A)` : undefined;
+  }
+
   /** A: the overview while a pass is open (or was), else start one */
   private openAutopilot(): void {
     if (!this.manager.autopilot) {
@@ -962,7 +973,7 @@ export class BoardApp implements Component, Focusable {
         this.syncSelection();
         const model: BoardModel = {
           runs: this.manager.list(),
-          tickets: this.backlog.board({ allDone: this.allDone }),
+          tickets: this.backlogColumn(),
           allTickets: this.backlog.all(),
           allDone: this.allDone,
           selectedColumn: this.selectedColumn,
@@ -974,7 +985,7 @@ export class BoardApp implements Component, Focusable {
           ...(this.onStop ? { daemon: true } : {}),
           models: this.manager.models,
           autopilot: autopilotBadge(this.passes()),
-          held: heldLabels(this.passes()),
+          held: heldByPass(this.passes()),
           ...(this.manager.autopilot ? { hasAutopilot: true } : {}),
           ...(this.selectedId ? { selectedId: this.selectedId } : {}),
         };
@@ -1026,7 +1037,7 @@ export class BoardApp implements Component, Focusable {
           this.view = { kind: "board" };
           return this.render(width);
         }
-        lines = renderTicket(ticket, this.backlog.all(), this.view, width, height, runForTicket(ticket, this.manager.list()), heldLabels(this.passes()).get(ticket.id));
+        lines = renderTicket(ticket, this.backlog.all(), this.view, width, height, runForTicket(ticket, this.manager.list()), this.heldLabel(ticket.id));
         break;
       }
       case "autopilot":
