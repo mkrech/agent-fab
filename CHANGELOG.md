@@ -7,6 +7,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 - Fixed: the package no longer ships build output of removed sources (`dist/bin/pi-fab.js` from before the rename): `npm run build` empties `dist/` first
 - Internal: `npm run lint` checks the sources with Biome (floating promises, unused imports and variables, `let` without a type), also in CI; no formatter
 - Internal: `npm run coverage` runs the tests with Node's coverage report for the sources (`src/`, `bin/`, `extension/`, `opencode-plugin/`), the processes the tests start included
+- Internal: tests for the board actions a daemon's board sends over the socket (steer, stop, cancel, resume, update, deliver, merge, discard, diff) and for the watch view's rendering
 
 ## [0.8.1] - 2026-12-13
 
