@@ -169,7 +169,14 @@ Selectors: `*` < shape (`box`, `tab`) < `.class` (also from subgraph labels, `"I
 
 ## Agent per run or node
 
-Agent and prompt nodes run with an agent backend: `pi` or `opencode`. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them: `pi`, or the one `agent-fab --agent <pi|opencode>` (or `AGENT_FAB_AGENT`) names.
+Agent and prompt nodes run with an agent backend: `pi` or `opencode`. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them. That is, in this order:
+
+1. `agent-fab --agent <pi|opencode>`
+2. the environment variable `AGENT_FAB_AGENT`
+3. `agent` in the repo's `.board/config.json`, which `agent-fab init` writes: `{ "agent": "opencode" }`. Commit it, and everyone running the repo's board gets the same agent.
+4. `pi`
+
+The daemon reads it when it starts: after changing `config.json`, `agent-fab stop` (once no run is active), then `agent-fab`. `agent-fab status` shows the agent of the running daemon, and the board warns when it opens on a daemon that runs another agent than it would start now. An unknown agent or a `config.json` that is not valid JSON stops the board with a message.
 
 ```dot
 graph [goal="{{ inputs.task }}", agent=opencode]

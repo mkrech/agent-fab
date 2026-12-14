@@ -5,6 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { join, resolve } from "node:path";
 import { ProcessTerminal, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 import { Backlog } from "../src/board/backlog.ts";
+import { type BoardConfig, agentMismatch, chooseAgent, readBoardConfig } from "../src/board/config.ts";
 import type { Board } from "../src/board/board.ts";
 import { LockError } from "../src/board/lock.ts";
 import { BOARD_DIR, RunManager } from "../src/board/manager.ts";
@@ -37,7 +38,8 @@ Usage:
   agent-fab check <file…>  validate workflow files
   agent-fab init [dir]     set up a repo step by step: create it if needed (git init, first
                            commit), copy the example workflows to .board/workflows/, create
-                           .board/check.sh, show it and commit .board/
+                           .board/check.sh, ask for the agent (.board/config.json), show
+                           check.sh and commit .board/
     -y, --yes              take every default without asking
     --node, --python, --plain
                            project skeleton when init creates a new repo (default: asks, plain)
@@ -49,9 +51,9 @@ run and without an open board.
 
 Options:
   --pi <command>             pi command (default: pi, or AGENT_FAB_PI)
-  --agent <pi|opencode>      agent of nodes without an agent attribute (default: pi, or
-                             AGENT_FAB_AGENT); opencode runs as opencode acp (command:
-                             AGENT_FAB_OPENCODE)
+  --agent <pi|opencode>      agent of nodes without an agent attribute (default: AGENT_FAB_AGENT,
+                             then "agent" in the repo's .board/config.json, then pi); opencode
+                             runs as opencode acp (command: AGENT_FAB_OPENCODE)
   --worktrees <dir>          directory for the worktrees of new runs, absolute or relative to the
                              repo (default: next to the repo, or AGENT_FAB_WORKTREES)
   --no-daemon                runs live in the board's process and end when it quits (as before
@@ -131,7 +133,7 @@ function terminalPrompter(): Prompter {
   };
 }
 
-async function init(args: string[]): Promise<number> {
+async function init(args: string[], agent: string | undefined): Promise<number> {
   let dir: string | undefined;
   let stack: ProjectStack | undefined;
   let yes = false;
@@ -148,7 +150,7 @@ async function init(args: string[]): Promise<number> {
     }
   }
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  return setupRepo({ dir: dir ?? process.cwd(), stack, yes, interactive, prompt: terminalPrompter() });
+  return setupRepo({ dir: dir ?? process.cwd(), stack, yes, interactive, prompt: terminalPrompter(), ...(agent ? { agent } : {}) });
 }
 
 /** Serve the board on its control socket; the board works without it, so failures only warn */
@@ -170,6 +172,8 @@ interface TuiSetup {
   quit: () => Promise<string | void>;
   /** Q: stop the daemon (only for a daemon's board) */
   stop?: () => Promise<string | void>;
+  /** Shown when the board opens */
+  warning?: string;
 }
 
 /** Show the board; returns how to leave it from outside (the daemon went away) */
@@ -203,6 +207,7 @@ function startTui(setup: TuiSetup): { exit: (message: string, code: number) => v
   tui.setLayoutRoot(new VStack([{ component: app, basis: 0, grow: 1, minSize: 1 }]));
   tui.setFocus(app);
   if (!setup.demo) app.offerResume();
+  if (setup.warning) app.warn(setup.warning);
   setup.board.subscribe(() => tui.requestRender());
   setInterval(() => tui.requestRender(), 200).unref();
   process.on("SIGTERM", () => void finish(setup.quit));
@@ -236,10 +241,11 @@ async function runLocalTui(manager: RunManager, demo: boolean): Promise<void> {
 const activeRuns = (board: Board) => board.list().filter((r) => r.status === "running" || r.status === "waiting").length;
 
 /** The board of the repo's daemon: q disconnects, the runs keep going */
-function runRemoteTui(board: RemoteBoard): void {
+function runRemoteTui(board: RemoteBoard, warning?: string): void {
   const ui = startTui({
     board,
     demo: false,
+    ...(warning ? { warning } : {}),
     backlog: new Backlog(board.repo),
     quit: async () => {
       const active = activeRuns(board);
@@ -326,7 +332,7 @@ async function statusCommand(repo: string): Promise<number> {
     const info = await client.hello();
     const runs = await client.list();
     const since = new Date(info.startedAt).toLocaleString();
-    console.log(`agent-fab ${info.version ?? "?"} daemon for ${info.repo}, PID ${info.pid}, since ${since}`);
+    console.log(`agent-fab ${info.version ?? "?"} daemon for ${info.repo}, PID ${info.pid}, since ${since}${info.agent ? `, agent ${info.agent}` : ""}`);
     if (info.version !== VERSION) console.log(`  this agent-fab is ${VERSION}: agent-fab stop, then agent-fab, to run it`);
     if (runs.length === 0) console.log("  no runs");
     for (const r of runs) console.log(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.question ? `  (waits: ${r.question.title})` : ""}`);
@@ -362,22 +368,25 @@ async function main(): Promise<number> {
     return 0;
   }
   let piCommand: string | undefined;
-  let agent = fabEnv("AGENT") || undefined;
+  const envAgent = fabEnv("AGENT") || undefined;
+  let flagAgent: string | undefined;
   let worktreeDir = fabEnv("WORKTREES") || undefined;
   try {
     piCommand = takeOption(args, "--pi") ?? piCommand;
-    agent = takeOption(args, "--agent") ?? agent;
+    flagAgent = takeOption(args, "--agent");
     worktreeDir = takeOption(args, "--worktrees") ?? worktreeDir;
   } catch (err) {
     console.error((err as Error).message);
     return 2;
   }
-  if (agent && !BUILTIN_AGENTS.some((a) => a.id === agent)) {
-    console.error(`Unknown agent "${agent}" (available: ${BUILTIN_AGENTS.map((a) => a.id).join(", ")})`);
-    return 2;
-  }
+  const unknownAgent = (agent: string | undefined, from: string) => {
+    if (!agent || BUILTIN_AGENTS.some((a) => a.id === agent)) return false;
+    console.error(`Unknown agent "${agent}" from ${from} (available: ${BUILTIN_AGENTS.map((a) => a.id).join(", ")})`);
+    return true;
+  };
+  if (unknownAgent(flagAgent, "--agent") || unknownAgent(envAgent, "AGENT_FAB_AGENT")) return 2;
   if (args[0] === "check") return check(args.slice(1));
-  if (args[0] === "init") return init(args.slice(1));
+  if (args[0] === "init") return init(args.slice(1), flagAgent ?? envAgent);
 
   const noDaemon = args.includes("--no-daemon") || fabEnv("DAEMON") === "0" || fabEnv("CONTROL") === "0";
   const rest = args.filter((a) => a !== "--no-daemon");
@@ -393,13 +402,30 @@ async function main(): Promise<number> {
   }
   const repo = await findRepo(rest[0]);
   if (!repo) return 1;
+  // --agent, then AGENT_FAB_AGENT, then the repo's .board/config.json, then pi
+  let agent: string | undefined;
+  let agentFrom = "default";
+  if (command !== "stop" && command !== "status") {
+    let config: BoardConfig;
+    try {
+      config = readBoardConfig(repo);
+    } catch (err) {
+      console.error((err as Error).message);
+      return 2;
+    }
+    const chosen = chooseAgent(flagAgent, envAgent, config);
+    if (unknownAgent(chosen.agent, chosen.from)) return 2;
+    agent = chosen.agent;
+    agentFrom = chosen.from;
+  }
   const options = { ...(piCommand ? { piCommand } : {}), ...(agent ? { agent } : {}), ...(worktreeDir ? { worktreeDir } : {}) };
   if (command === "serve") return serve(repo, options);
   if (command === "stop") return stopCommand(repo);
   if (command === "status") return statusCommand(repo);
 
   if (!noDaemon) {
-    runRemoteTui(await connectDaemon(repo, options));
+    const board = await connectDaemon(repo, options);
+    runRemoteTui(board, agentMismatch(board.info.agent, agent ?? "pi", agentFrom));
     return -1;
   }
 

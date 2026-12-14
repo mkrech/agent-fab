@@ -173,6 +173,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
     demo: options.demo ?? false,
     version: VERSION,
     daemon: options.daemon !== undefined,
+    ...(!options.demo && manager.defaultAgent ? { agent: manager.defaultAgent } : {}),
   };
   /** Is the run's worktree on disk? undefined where there are none (the demo) */
   const worktreeExists = (s: RunState) => (manager.usesGit ? existsSync(s.worktree) : undefined);

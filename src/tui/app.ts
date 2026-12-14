@@ -82,6 +82,11 @@ export class BoardApp implements Component, Focusable {
 
   invalidate(): void {}
 
+  /** A warning from outside the board (e.g. at start), shown like an error message */
+  warn(text: string): void {
+    this.notify(text, "error");
+  }
+
   private notify(text: string, level: "info" | "error" = "info"): void {
     this.message = { text, level, until: Date.now() + (level === "error" ? 8000 : 4000) };
     this.tui.requestRender();

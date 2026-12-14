@@ -50,6 +50,8 @@ export interface BoardInfo {
   version?: string;
   /** Served by a daemon (agent-fab serve) that a TUI connects to, not by a TUI (since protocol 2) */
   daemon?: boolean;
+  /** Agent of nodes without an agent attribute (since 0.9.0; not for the demo) */
+  agent?: string;
 }
 
 /**

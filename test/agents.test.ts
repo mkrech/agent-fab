@@ -145,6 +145,6 @@ describe("built-in backends", () => {
     const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
     const result = spawnSync(process.execPath, [bin, "--agent", "kiro", "status"], { encoding: "utf8" });
     assert.equal(result.status, 2);
-    assert.match(result.stderr, /Unknown agent "kiro" \(available: pi, opencode\)/);
+    assert.match(result.stderr, /Unknown agent "kiro" from --agent \(available: pi, opencode\)/);
   });
 });
