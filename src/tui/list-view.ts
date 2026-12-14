@@ -190,7 +190,7 @@ function merged(p: AutoPass): number {
 }
 
 /** How long a running pass may still start tickets: "7h 59m left", or "time up" while its last one finishes */
-export function timeLeft(p: AutoPass, now: number): string {
+function timeLeft(p: AutoPass, now: number): string {
   const ms = p.deadline - now;
   return ms > 0 ? `${formatDuration(ms)} left` : "time up";
 }
