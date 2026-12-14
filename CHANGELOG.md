@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.12.3] - 2026-12-14
 
 - Changed: a running pass's head line in the list shows how long it may still start tickets (`7h 59m left`, or `time up` while its last ticket finishes) instead of the time it ends (`until 05:48`), which did not say which day. That time moved to the detail line of the pass
 
