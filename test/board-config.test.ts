@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
-import { chooseAgent, readBoardConfig, writeBoardConfig } from "../src/board/config.ts";
+import { agentMismatch, chooseAgent, readBoardConfig, writeBoardConfig } from "../src/board/config.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-config-")));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -45,7 +45,17 @@ describe(".board/config.json", () => {
     assert.deepEqual(chooseAgent(undefined, undefined, {}), { from: "default" });
   });
 
-  it("the command refuses an unknown or broken config, unless --agent or AGENT_FAB_AGENT decides", () => {
+  it("the board warns when the running daemon keeps another agent", () => {
+    assert.equal(agentMismatch("pi", "pi", "default"), undefined);
+    assert.equal(agentMismatch(undefined, "opencode", ".board/config.json"), undefined, "a daemon before 0.9.0 does not tell");
+    assert.equal(
+      agentMismatch("pi", "opencode", ".board/config.json"),
+      "The daemon runs with agent pi, not opencode (from .board/config.json): it keeps the agent it started with. agent-fab stop once no run is active, then agent-fab.",
+    );
+    assert.match(agentMismatch("opencode", "pi", "default")!, /not pi \(the default\)/);
+  });
+
+  it("the command refuses an unknown agent from any source, and a broken config.json", () => {
     const env: NodeJS.ProcessEnv = { ...process.env, AGENT_FAB_SOCKET_DIR: join(root, "sockets") };
     delete env.AGENT_FAB_AGENT;
     delete env.PI_FAB_AGENT;

@@ -46,3 +46,13 @@ export function chooseAgent(flag: string | undefined, env: string | undefined, c
   if (config.agent) return { agent: config.agent, from: CONFIG_FILE };
   return { from: "default" };
 }
+
+/**
+ * A daemon that was already running keeps the agent it started with: say so when this start would
+ * pick another one (e.g. after .board/config.json changed). Daemons before 0.9.0 do not tell.
+ */
+export function agentMismatch(running: string | undefined, wanted: string, from: string): string | undefined {
+  if (!running || running === wanted) return undefined;
+  const why = from === "default" ? "the default" : `from ${from}`;
+  return `The daemon runs with agent ${running}, not ${wanted} (${why}): it keeps the agent it started with. agent-fab stop once no run is active, then agent-fab.`;
+}

@@ -5,7 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { join, resolve } from "node:path";
 import { ProcessTerminal, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 import { Backlog } from "../src/board/backlog.ts";
-import { type BoardConfig, chooseAgent, readBoardConfig } from "../src/board/config.ts";
+import { type BoardConfig, agentMismatch, chooseAgent, readBoardConfig } from "../src/board/config.ts";
 import type { Board } from "../src/board/board.ts";
 import { LockError } from "../src/board/lock.ts";
 import { BOARD_DIR, RunManager } from "../src/board/manager.ts";
@@ -172,6 +172,8 @@ interface TuiSetup {
   quit: () => Promise<string | void>;
   /** Q: stop the daemon (only for a daemon's board) */
   stop?: () => Promise<string | void>;
+  /** Shown when the board opens */
+  warning?: string;
 }
 
 /** Show the board; returns how to leave it from outside (the daemon went away) */
@@ -205,6 +207,7 @@ function startTui(setup: TuiSetup): { exit: (message: string, code: number) => v
   tui.setLayoutRoot(new VStack([{ component: app, basis: 0, grow: 1, minSize: 1 }]));
   tui.setFocus(app);
   if (!setup.demo) app.offerResume();
+  if (setup.warning) app.warn(setup.warning);
   setup.board.subscribe(() => tui.requestRender());
   setInterval(() => tui.requestRender(), 200).unref();
   process.on("SIGTERM", () => void finish(setup.quit));
@@ -238,10 +241,11 @@ async function runLocalTui(manager: RunManager, demo: boolean): Promise<void> {
 const activeRuns = (board: Board) => board.list().filter((r) => r.status === "running" || r.status === "waiting").length;
 
 /** The board of the repo's daemon: q disconnects, the runs keep going */
-function runRemoteTui(board: RemoteBoard): void {
+function runRemoteTui(board: RemoteBoard, warning?: string): void {
   const ui = startTui({
     board,
     demo: false,
+    ...(warning ? { warning } : {}),
     backlog: new Backlog(board.repo),
     quit: async () => {
       const active = activeRuns(board);
@@ -400,6 +404,7 @@ async function main(): Promise<number> {
   if (!repo) return 1;
   // --agent, then AGENT_FAB_AGENT, then the repo's .board/config.json, then pi
   let agent: string | undefined;
+  let agentFrom = "default";
   if (command !== "stop" && command !== "status") {
     let config: BoardConfig;
     try {
@@ -411,6 +416,7 @@ async function main(): Promise<number> {
     const chosen = chooseAgent(flagAgent, envAgent, config);
     if (unknownAgent(chosen.agent, chosen.from)) return 2;
     agent = chosen.agent;
+    agentFrom = chosen.from;
   }
   const options = { ...(piCommand ? { piCommand } : {}), ...(agent ? { agent } : {}), ...(worktreeDir ? { worktreeDir } : {}) };
   if (command === "serve") return serve(repo, options);
@@ -418,7 +424,8 @@ async function main(): Promise<number> {
   if (command === "status") return statusCommand(repo);
 
   if (!noDaemon) {
-    runRemoteTui(await connectDaemon(repo, options));
+    const board = await connectDaemon(repo, options);
+    runRemoteTui(board, agentMismatch(board.info.agent, agent ?? "pi", agentFrom));
     return -1;
   }
 
