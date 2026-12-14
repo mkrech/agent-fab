@@ -7,12 +7,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan } from "../src/board/auto.ts";
-import { type Ticket, loadTickets } from "../src/board/backlog.ts";
+import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan, plannedTickets } from "../src/board/auto.ts";
+import { Backlog, type Ticket, loadTickets } from "../src/board/backlog.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
-import { startControlServer } from "../src/control/server.ts";
+import { startControlServer, startTicket } from "../src/control/server.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
@@ -281,6 +281,24 @@ describe("AutoPilot", () => {
     assert.deepEqual(results(resumed), ["01 merged"]);
   });
 
+  it("starts no ticket by hand that the running pass takes in turn (board_start_ticket)", async () => {
+    const repo = makeRepo({
+      ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
+      ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent"),
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { manager, pilot } = pilotFor(repo, { failing: new Set(), onPrompt: () => gate });
+    const pass = await pilot.start("feat");
+    await assert.rejects(startTicket(manager, new Backlog(repo), "02", pilot), /Ticket 02 is planned in running autopilot pass .*, which runs it in turn: stop the pass/);
+    await pilot.stop(pass.id);
+    release();
+    const run = manager.get(pass.current!)!.state;
+    for (const start = Date.now(); run.status === "running"; await new Promise((r) => setTimeout(r, 20))) {
+      if (Date.now() - start > 10_000) throw new Error("run still running");
+    }
+  });
+
   it("lets a new pass discard an open one that merged nothing, once its run is off the board", async () => {
     const repo = makeRepo({
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
@@ -476,6 +494,16 @@ describe("chooseNextTicket", () => {
     assert.deepEqual(chosenTickets(tickets, "f", ["4", "f/02", "02"]), ["f/02", "f/04"], "by number or id, each once, in order");
     assert.throws(() => chosenTickets([t("05", { status: "resolved" })], "f", ["05"]), /is resolved already/);
     assert.throws(() => chosenTickets([t("06", { uncommitted: true })], "f", ["06"]), /not committed/);
+  });
+
+  it("names the tickets a running pass will still take, as far as its limit goes, so they are not started by hand", () => {
+    const tickets = [t("01"), t("02"), t("03"), t("04")];
+    const running = { id: "p1", feature: "f", status: "running", maxTickets: 3, current: "r1", tickets: [{ id: "f/01", result: "running" }] } as unknown as AutoPass;
+    const planned = plannedTickets([running], tickets, []);
+    assert.deepEqual([...planned.keys()], ["f/02", "f/03"], "01 runs; 3 in all");
+    assert.match(planned.get("f/02")!, /planned in running autopilot pass p1, which runs it in turn: stop the pass \(x on f, board_auto_stop\)/);
+    assert.equal(plannedTickets([{ ...running, status: "stopped" }], tickets, []).size, 0, "a stopped pass takes nothing");
+    assert.deepEqual([...plannedTickets([{ ...running, only: ["f/01", "f/04"] }], tickets, []).keys()], ["f/04"]);
   });
 
   it("counts tickets merged in the pass as done and leaves tickets with a run of their own", () => {

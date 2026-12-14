@@ -3,7 +3,7 @@
 // in a block of their own at the end. Keys act on what the selected line shows, and the footer says
 // on what (listKeys). The kanban board (board-view.ts) stays behind v for now.
 
-import { type AutoPass, choiceBlocker, emptyPass, planPass } from "../board/auto.ts";
+import { type AutoPass, choiceBlocker, emptyPass, passPlan } from "../board/auto.ts";
 import { deliveredTicket, isDone, runForTicket, type Ticket } from "../board/backlog.ts";
 import { sortRuns } from "../board/columns.ts";
 import { deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
@@ -11,7 +11,7 @@ import type { RunState } from "../engine/types.ts";
 import { clock, heldByPass, passKeys } from "./autopilot-view.ts";
 import { type HeaderModel, matchesFilter, renderHeader, ticketMatchesFilter } from "./board-view.ts";
 import { elapsed, spinner, statusLine } from "./cards.ts";
-import { c, fit, formatTokens, spread } from "./draw.ts";
+import { c, fit, formatRunCost, formatTokens, spread } from "./draw.ts";
 
 export type ListRow =
   /** A feature's head line: its counts and its open autopilot pass */
@@ -107,14 +107,7 @@ export function buildRows(input: ListInput): ListRow[] {
 
     // a running pass: the tickets it would take next, as far as its limit goes
     const plan = new Map<string, "next" | "planned">();
-    if (pass?.status === "running") {
-      const merged = pass.tickets.filter((t) => t.result === "merged").length;
-      const left = pass.maxTickets - merged - (pass.current ? 1 : 0);
-      // planned as if each merges, as the plan before the start: the running one too
-      const inPass = pass.tickets.filter((t) => t.result === "merged" || t.result === "running").map((t) => t.id);
-      const only = pass.only ? new Set(pass.only) : undefined;
-      if (left > 0) for (const [i, t] of planPass(input.tickets, feature, runs, left, held, inPass, only).order.entries()) plan.set(t.id, i === 0 ? "next" : "planned");
-    }
+    if (pass) for (const [i, t] of passPlan(pass, input.tickets, runs, held).entries()) plan.set(t.id, i === 0 ? "next" : "planned");
     const mergedOrder = (pass?.tickets ?? []).filter((t) => t.result === "merged").map((t) => t.id);
     const rank = (t: Ticket) => (held.has(t.id) ? mergedOrder.indexOf(t.id) : mergedOrder.length);
     // a done ticket with a run stays among the open ones: the run still wants a decision
@@ -122,7 +115,8 @@ export function buildRows(input: ListInput): ListRow[] {
     for (const { ticket, run } of current) {
       const delivered = run !== undefined && deliveredTicket(run, input.tickets) !== undefined;
       const at = plan.get(ticket.id);
-      const checkable = !run && !held.has(ticket.id) && choiceBlocker(ticket) === undefined;
+      // one a running pass takes in turn is neither started by hand nor checked for another pass
+      const checkable = !run && !held.has(ticket.id) && !at && choiceBlocker(ticket) === undefined;
       rows.push({
         kind: "ticket",
         id: ticket.id,
@@ -260,21 +254,44 @@ function ticketState(row: Extract<ListRow, { kind: "ticket" }>): string {
   return [head, ...notes].join(c.darkGray(" · "));
 }
 
+/**
+ * The table's columns for a width: the mark, START (when the run started, from 90 columns), NO,
+ * TICKET, STATUS, and ELAPSED with RUN (from 80 columns); the title takes what is left
+ */
+function columns(width: number): { start: number; title: number; state: number; tail: number } {
+  const start = width >= 90 ? 7 : 0;
+  const tail = width >= 80 ? 17 : 0;
+  // "▶ ○  " before START
+  const fixed = 5 + start + 4 + 2 + tail;
+  const state = Math.min(48, Math.max(14, Math.floor((width - fixed) * 0.42)));
+  return { start, title: Math.max(8, width - fixed - state), state, tail };
+}
+
+/** When a run started: the time today, else the day */
+function startedAt(ms: number, now: number): string {
+  return now - ms < 18 * 3_600_000 ? clock(ms) : new Date(ms).toLocaleDateString("en", { month: "short", day: "numeric" });
+}
+
+/** The table's head line, above the features */
+export function columnHead(width: number): string {
+  const col = columns(width);
+  const tail = col.tail ? ` ${"ELAPSED".padStart(7)} ${fit("RUN", 8)}` : "";
+  return fit(c.darkGray(`     ${col.start ? fit("START", col.start) : ""}${fit("NO", 4)}${fit("TICKET", col.title)}  ${fit("STATUS", col.state)}${tail}`), width);
+}
+
 function itemLine(row: Extract<ListRow, { kind: "ticket" | "run" }>, width: number, selected: boolean, now: number): string {
   const run = row.run;
-  const narrow = width < 80;
-  const tail = narrow ? 0 : 17;
-  const stateWidth = Math.min(48, Math.max(14, Math.floor((width - 10 - tail) * 0.45)));
-  const titleWidth = Math.max(8, width - 10 - tail - stateWidth - 2);
+  const col = columns(width);
   const number = row.kind === "ticket" ? row.ticket.number : "";
   const title = row.kind === "ticket" ? row.ticket.title : row.run.title;
   const dim = row.kind === "ticket" && !run && (isDone(row.ticket) || row.held !== undefined || row.ticket.state === "blocked");
   const titleColor = selected ? (s: string) => c.bold(c.white(s)) : dim ? c.gray : c.white;
   const state = run ? (row.kind === "ticket" && row.delivered ? c.green(`✓ delivered · ${row.ticket.status}`) : runState(run, now)) : ticketState(row as Extract<ListRow, { kind: "ticket" }>);
-  const left = `${selected ? c.bold(c.white("▶")) : " "}  ${mark(row)} ${c.gray(fit(number, 4))}`;
+  const start = col.start ? c.gray(fit(run ? startedAt(run.createdAt, now) : "", col.start)) : "";
+  const left = `${selected ? c.bold(c.white("▶")) : " "} ${mark(row)}  ${start}${c.gray(fit(number, 4))}`;
   const time = run ? elapsed(run, now) : "";
-  const right = tail === 0 ? "" : ` ${c.gray(" ".repeat(Math.max(0, 7 - time.length)) + time)} ${c.darkGray(fit(run ? `#${run.id}` : "", 8))}`;
-  return fit(`${left}${titleColor(fit(title, titleWidth))}  ${fit(state, stateWidth)}${right}`, width);
+  const right = col.tail === 0 ? "" : ` ${c.gray(time.padStart(7))} ${c.darkGray(fit(run ? `#${run.id}` : "", 8))}`;
+  return fit(`${left}${titleColor(fit(title, col.title))}  ${fit(state, col.state)}${right}`, width);
 }
 
 function rowLine(row: ListRow, width: number, selected: boolean, now: number): string {
@@ -286,7 +303,7 @@ function rowLine(row: ListRow, width: number, selected: boolean, now: number): s
       return row.pass ? spread(head, `${passSummary(row.pass)} `, width) : fit(head, width);
     }
     case "done":
-      return spread(`${sel}  ${c.gray("✓")}      ${c.gray(`${row.count} done`)}`, c.darkGray(row.shown ? "t hide " : "t show "), width);
+      return spread(`${sel} ${c.gray("✓")}  ${" ".repeat(columns(width).start + 4)}${c.gray(`${row.count} done`)}`, c.darkGray(row.shown ? "t hide " : "t show "), width);
     case "runs":
       return fit(` ${c.gray("▾")} ${c.bold(c.white("runs without ticket"))}  ${c.gray(String(row.count))}`, width);
     default:
@@ -359,7 +376,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
     else {
       own.push("⏎ ticket");
       const t = row.ticket;
-      if (!overChecked.length && t.state === "ready" && !row.held && !t.uncommitted && !isDone(t)) own.push("s start");
+      if (!overChecked.length && t.state === "ready" && !row.held && !row.plan && !t.uncommitted && !isDone(t)) own.push("s start");
       if (row.checkable && ctx.hasAutopilot) own.push(`space ${row.checked ? "uncheck" : "check"}`);
       own.push(...overChecked);
     }
@@ -377,6 +394,82 @@ export interface ListModel extends HeaderModel {
   selected: number;
   now: number;
   keys: string;
+  /** The line above the keys: a message for a while, else the last event (see lastEvent) */
+  ticker?: string;
+}
+
+// ---------------------------------------------------------------- Detail and ticker
+
+const dot = c.darkGray(" · ");
+
+/** What a run does or did, for the detail line: stage, branch, agent, tokens, the question or the error */
+function runDetail(run: RunState): string[] {
+  const stage = run.history.at(-1);
+  const parts = [c.darkGray(`#${run.id}`), c.gray(run.workflowName)];
+  if (run.status === "waiting" && run.pending) parts.push(c.orange(`? ${run.pending.title}${run.pending.message ? `: ${run.pending.message}` : ""}`));
+  else if (run.status === "failed" && run.error) parts.push(c.red(`✗ ${run.error}`));
+  else if (stage) parts.push(c.white(`${stage.nodeId}${stage.visit > 1 ? ` (${stage.visit}.)` : ""}`) + (stage.summary ? c.gray(` ${stage.summary}`) : ""));
+  parts.push(c.gray(`${run.branch} ← ${run.baseBranch}`));
+  const agent = [run.agent, run.model].filter(Boolean).join(" ");
+  if (agent) parts.push(c.gray(agent));
+  if (run.stats.tokens > 0) parts.push(c.gray(`${formatTokens(run.stats.tokens)} tok · ${formatRunCost(run.stats)}`));
+  return parts;
+}
+
+/** The detail line: what the selected line holds beyond its columns */
+export function rowDetail(row: ListRow | undefined): string {
+  if (!row) return "";
+  switch (row.kind) {
+    case "feature": {
+      const p = row.pass;
+      if (!p) return [c.white(row.feature), c.gray(`${row.open} open · ${row.done} done`), c.gray(`.scratch/${row.feature}/issues`)].join(dot);
+      const only = p.only ? c.gray(`only ${p.only.map((id) => id.slice(id.lastIndexOf("/") + 1)).join(", ")}`) : "";
+      return [c.white(`pass ${p.id}`), c.gray(`${p.branch} ← ${p.from}`), c.gray(`started ${clock(p.startedAt)}`), only, p.reason ? c.gray(p.reason) : ""].filter(Boolean).join(dot);
+    }
+    case "done":
+      return c.gray(`${row.count} done in ${row.feature}`);
+    case "runs":
+      return "";
+    case "run":
+      return [...runDetail(row.run), c.white(row.run.title)].join(dot);
+    case "ticket": {
+      const t = row.ticket;
+      if (row.run) return [...runDetail(row.run), c.white(`${t.number} ${t.title}`)].join(dot);
+      const parts = [c.white(`${t.number} ${t.title}`)];
+      if (t.blockedBy.length > 0) parts.push(c.gray(`after ${t.blockedBy.join(", ")}`));
+      if (t.criteria.total > 0) parts.push(c.gray(`criteria ${t.criteria.done}/${t.criteria.total}`));
+      parts.push(c.gray(t.status || "no status"), c.darkGray(t.path));
+      return parts.join(dot);
+    }
+  }
+}
+
+/**
+ * The last thing that happened, for the ticker: a run starting a stage, asking or ending, or a pass
+ * starting or ending; "" if nothing did
+ */
+export function lastEvent(runs: readonly RunState[], passes: readonly AutoPass[]): string {
+  let at = 0;
+  let text = "";
+  const consider = (time: number | undefined, what: string) => {
+    if (time !== undefined && time > at) {
+      at = time;
+      text = what;
+    }
+  };
+  for (const run of runs) {
+    const name = `#${run.id} ${run.title}`;
+    const stage = run.history.at(-1);
+    if (stage) consider(stage.startedAt, `${name} → ${stage.nodeId}`);
+    if (run.status === "waiting" && run.pending && stage) consider(stage.startedAt + 1, `${name} asks: ${run.pending.title}`);
+    if (run.finishedAt !== undefined) consider(run.finishedAt, `${name}: ${run.status}`);
+    else consider(run.createdAt, `${name} started`);
+  }
+  for (const p of passes) {
+    consider(p.startedAt, `autopilot ${p.id} started over ${p.feature}`);
+    if (p.endedAt !== undefined) consider(p.endedAt, `autopilot ${p.id} ${p.status}${p.reason ? `: ${p.reason}` : ""}`);
+  }
+  return at > 0 ? `${c.gray(clock(at))}  ${c.white(text)}` : "";
 }
 
 /** Which lines fit into `space`, as [start, end): from the top, scrolled just far enough to show the selected one */
@@ -394,14 +487,18 @@ export function rowWindow(total: number, selected: number, space: number): [numb
 
 export function renderList(model: ListModel, width: number, height: number): string[] {
   const out = renderHeader(model, width);
-  const body = Math.max(1, height - out.length - 2);
+  out.push(columnHead(width));
+  // below the lines: a rule, the selected line's detail, the ticker, the keys
+  const body = Math.max(1, height - out.length - 4);
   const [start, end] = rowWindow(model.rows.length, Math.max(0, model.selected), body);
   if (start > 0) out.push(fit(c.darkGray(`   ↑ ${start} more`), width));
   for (let i = start; i < end; i++) out.push(rowLine(model.rows[i]!, width, i === model.selected, model.now));
   if (end < model.rows.length) out.push(fit(c.darkGray(`   ↓ ${model.rows.length - end} more`), width));
   if (model.rows.length === 0) out.push(fit(c.darkGray(model.filter ? "   nothing matches the search" : "   no tickets (.scratch/*/issues/*.md) and no runs: n new ticket, N new run"), width));
-  while (out.length < height - 2) out.push(" ".repeat(width));
-  out.push(" ".repeat(width));
+  while (out.length < height - 4) out.push(" ".repeat(width));
+  out.push(c.darkGray("─".repeat(width)));
+  out.push(fit(` ${rowDetail(model.selected >= 0 ? model.rows[model.selected] : undefined)}`, width));
+  out.push(fit(` ${model.ticker ?? ""}`, width));
   out.push(fit(c.gray(model.keys), width));
   return out.slice(0, height);
 }

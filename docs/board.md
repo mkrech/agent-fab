@@ -7,14 +7,22 @@ The list and its keys, updating runs with their base branch, resuming after a re
 The board shows one block per feature, with a line per ticket, and the ticket's run on the same line:
 
 ```
- ▾ aoc2015   13 open · 12 done          ⏸ autopilot 0e7e4b · stopped by you · 0 merged
- ▶ ■ 13  Knights of the Dinner Table      ■ cancelled                       27s #0da007
-   ○ 14  Reindeer Olympics                ready
-   ✓      12 done                                                                t show
+     START  NO  TICKET                              STATUS                       ELAPSED RUN
+ ▾ aoc2015  13 open · 12 done                ⟳ autopilot 1e2423 · 0 of 11 merged · until 04:22
+   ⟳  20:51  01  Not Quite Lisp                      ⟳ implement                   3m 04s #8d73ff
+   ›         02  I Was Told There Would Be No Math   next
+   ·         03  Perfectly Spherical Houses          planned
+ ▶ ○         14  Reindeer Olympics                   ready
+   ✓              12 done                                                              t show
  ▾ runs without ticket  1
-   ?      Migrate to React Router v7      ? Accept plan?                     6s #5c6862
+   ?  20:12      Migrate to React Router v7          ? Accept plan?                    6s #5c6862
+ ────────────────────────────────────────────────────────────────────────────────────────────────
+  14 Reindeer Olympics · after 13 · criteria 0/3 · ready-for-agent · .scratch/aoc2015/issues/14-…
+  20:58  #8d73ff 01: Not Quite Lisp → checks
 ```
 
+- **The columns:** START is when the ticket's run started (from 90 columns), NO and TICKET the ticket, STATUS what it is doing or why it stopped, ELAPSED and RUN how long its run took and its id (from 80 columns).
+- **Below the lines** one line tells what the selected line holds beyond its columns: a ticket's full title, the tickets it comes after, its criteria and path; a run's stage, branch, agent and tokens, or its question or error; a pass's branch, start and chosen tickets. The line below it tells what happened last: a run starting a stage, asking or ending, a pass starting or ending. A message stands there for a while, so the keys stay in sight.
 - **A feature's head line** counts its open and done tickets and shows its open [autopilot](autopilot.md) pass. Features with nothing open come last and are folded (`▸`). `space` on it folds or unfolds the feature.
 - **A ticket's line** has a mark, its number and title, and what it is doing or why it stopped.
   - With a run: `⟳` running (with its stage), `?` waiting for you, `●` ready to merge, `✗` failed, `■` cancelled, `⚠` interrupted.
@@ -23,7 +31,7 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
 - **Done tickets** are one line per feature, `✓ n done`. `t` (or `⏎` on that line) lists them below it.
 - **Runs without a ticket** (`N`) are in a block of their own at the end.
 
-**Checking tickets for the autopilot.** `space` on a ticket's line checks it (`☑`); once one is checked, the others its feature could run show a box (`☐`), and the head line counts them (`· 3 checked`). `s` (or `A`) then shows the plan of a pass over just the checked tickets, by number, with their count as the limit; `esc` clears the checks. Only a ticket a pass could run can be checked: ready-for-agent, committed, without a run of its own, and not merged in an open pass; `space` on another one says why. A checked ticket that waits for one that is neither done nor checked says so, as the pass would skip it. The checks are in one feature, as a pass goes over one, and they last while the board is open.
+**Checking tickets for the autopilot.** `space` on a ticket's line checks it (`☑`); once one is checked, the others its feature could run show a box (`☐`), and the head line counts them (`· 3 checked`). `s` (or `A`) then shows the plan of a pass over just the checked tickets, by number, with their count as the limit; `esc` clears the checks. Only a ticket a pass could run can be checked: ready-for-agent, committed, without a run of its own, not merged in an open pass and not taken by a running one; `space` on another one says why. A checked ticket that waits for one that is neither done nor checked says so, as the pass would skip it. The checks are in one feature, as a pass goes over one, and they last while the board is open.
 
 ```
  ▾ aoc2015   25 open · 0 done · 3 checked

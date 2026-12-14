@@ -9,7 +9,7 @@ import type { Backlog, Ticket } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
 import type { RunState } from "../src/engine/types.ts";
 import { BoardApp } from "../src/tui/app.ts";
-import { buildRows, type ListInput, type ListRow, listKeys, nextWanting, renderList, rowWindow } from "../src/tui/list-view.ts";
+import { buildRows, type ListInput, type ListRow, lastEvent, listKeys, nextWanting, renderList, rowDetail, rowWindow } from "../src/tui/list-view.ts";
 
 function ticket(feature: string, number: string, title: string, over: Partial<Ticket> = {}): Ticket {
   return {
@@ -138,7 +138,10 @@ describe("buildRows", () => {
     const marks = renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now: 0, keys: "" }, 100, 14).map((l) =>
       stripTerminalSequences(l),
     );
-    const line = (text: string) => marks.find((l) => l.includes(text))?.slice(0, 12).trim();
+    const line = (text: string) => {
+      const m = marks.map((l) => /^. (\S) +(\d\d) {2}(\S+)/.exec(l)).find((m) => m?.[3] === text);
+      return m ? `${m[1]} ${m[2]}  ${m[3]}` : undefined;
+    };
     assert.match(marks.join("\n"), /aoc {2}4 open · 0 done · 1 checked/);
     assert.deepEqual([line("A"), line("B"), line("C"), line("D"), line("Add")], ["☐ 01  A", "◌ 02  B", "○ 03  C", "☑ 04  D", "○ 01  Add"]);
   });
@@ -167,8 +170,8 @@ describe("renderList", () => {
       );
     const head = screen(0);
     assert.match(head, /▶▾ aoc {2}2 open · 0 done +⏸ autopilot p1 · stopped by you · 0 merged/);
-    assert.match(head, / {3}■ 13 {2}Knights of the Dinner Table +■ cancelled +30s #r13/);
-    assert.match(head, / {3}○ 14 {2}Reindeer Olympics +ready/);
+    assert.match(head, / {2}■ {2}\d\d:\d\d {2}13 {2}Knights of the Dinner Table +■ cancelled +30s #r13/, "when the run started, at 120 columns");
+    assert.match(head, / {2}○ {9}14 {2}Reindeer Olympics +ready/);
     assert.match(head, /r resume pass {2}d discard pass and #r13 {2}⏎ pass log {2}space fold {2}tab next for you/);
     assert.doesNotMatch(head, /s new pass/, "its run is still there");
     assert.match(screen(1), / r resume #r13 {2}⏎ run {2}d discard #r13 {2}i ticket {2}tab/);
@@ -195,11 +198,30 @@ describe("renderList", () => {
   });
 });
 
+describe("the detail line and the ticker", () => {
+  it("say what the selected line holds beyond its columns, and what happened last", () => {
+    const t15 = ticket("aoc", "15", "Science for Hungry People", { blockedBy: ["14"], criteria: { done: 1, total: 3 } });
+    const asking = run("r7", "waiting", {
+      title: "07: Stocking",
+      pending: { id: "q", kind: "gate", nodeId: "plan", title: "Accept plan?", options: [], freeform: false, createdAt: 5_000 },
+      history: [{ nodeId: "plan", type: "human", label: "plan", visit: 1, status: "running", startedAt: 5_000 }],
+      createdAt: 1_000,
+    });
+    const rows = buildRows(input({ tickets: [t15], runs: [asking], passes: [pass({ only: ["aoc/15"], startedAt: 2_000 })] }));
+    const text = (row: ListRow | undefined) => stripTerminalSequences(rowDetail(row));
+    assert.match(text(rows.find((r) => r.kind === "feature")), /^pass p1 · auto\/aoc-x ← main · started \d\d:\d\d · only 15$/);
+    assert.equal(text(rows.find((r) => r.id === "aoc/15")), "15 Science for Hungry People · after 14 · criteria 1/3 · ready-for-agent · .scratch/aoc/issues/15-x.md");
+    assert.match(text(rows.find((r) => r.kind === "run")), /^#r7 · implement-ticket · \? Accept plan\? · run-r7 ← main · 07: Stocking$/);
+    assert.match(stripTerminalSequences(lastEvent([asking], [pass({ startedAt: 2_000 })])), /^\d\d:\d\d {2}#r7 07: Stocking asks: Accept plan\?$/);
+    assert.equal(lastEvent([], []), "");
+  });
+});
+
 describe("the list in the app", () => {
-  function setup() {
+  function setup(status: AutoPass["status"] = "stopped") {
     const tickets = [ticket("aoc", "13", "Knights"), ticket("aoc", "14", "Reindeer"), ticket("calc", "01", "Add")];
-    const runs = [run("r13", "cancelled", { inputs: { ticket: tickets[0]!.path } })];
-    const stopped = pass({ status: "stopped", reason: "stopped by you", current: "r13" });
+    const runs = [run("r13", status === "running" ? "running" : "cancelled", { inputs: { ticket: tickets[0]!.path } })];
+    const stopped = pass({ status, reason: status === "running" ? undefined : "stopped by you", current: "r13", tickets: [{ id: "aoc/13", number: "13", title: "Knights", path: tickets[0]!.path, result: "running", run: "r13" }] });
     const calls: string[] = [];
     let passes: AutoPass[] = [stopped];
     const manager = {
@@ -240,17 +262,17 @@ describe("the list in the app", () => {
     assert.equal((app as unknown as { selectedId?: string }).selectedId, undefined, "the top, not held on to: lines may come above it");
     app.handleInput("j");
     app.handleInput("j");
-    assert.match(screen(), /▶ {2}○ 14 {2}Reindeer/);
+    assert.match(screen(), /▶ ○ +14 {2}Reindeer/);
     app.handleInput("\r");
     assert.match(screen(), /Reindeer/);
     assert.equal((app as unknown as { view: { kind: string } }).view.kind, "ticket");
     app.handleInput("\x1b");
-    assert.match(screen(), /▶ {2}○ 14 {2}Reindeer/, "back on the same line");
+    assert.match(screen(), /▶ ○ +14 {2}Reindeer/, "back on the same line");
     app.handleInput("v");
     assert.match(screen(), /● Backlog/);
     assert.match(screen(), /v list/);
     app.handleInput("v");
-    assert.match(screen(), /▶ {2}○ 14 {2}Reindeer/);
+    assert.match(screen(), /▶ ○ +14 {2}Reindeer/);
   });
 
   it("folds a feature with space, and s on a feature's line shows the autopilot plan over it", async () => {
@@ -281,24 +303,41 @@ describe("the list in the app", () => {
     assert.match(screen(), /s start {2}space check/);
     app.handleInput(" ");
     assert.match(screen(), /▾ aoc {2}2 open · 0 done · 1 checked/);
-    assert.match(screen(), /▶ {2}☑ 14 {2}Reindeer/);
+    assert.match(screen(), /▶ ☑ +14 {2}Reindeer/);
     assert.match(screen(), /space uncheck {2}s autopilot over 1 checked {2}esc clear checks/);
     assert.doesNotMatch(screen(), /s start/, "s goes to the checked tickets now");
 
     app.handleInput("j");
     app.handleInput("j");
-    assert.match(screen(), /▶ {2}○ 01 {2}Add/, "no box: nothing checked in calc");
+    assert.match(screen(), /▶ ○ +01 {2}Add/, "no box: nothing checked in calc");
     app.handleInput(" ");
     app.handleInput("s");
     assert.match(message(), /Checked tickets in aoc, calc: a pass goes over one feature/);
     app.handleInput(" ");
-    assert.match(screen(), /▶ {2}○ 01 {2}Add/, "unchecked: no box, nothing checked in calc");
+    assert.match(screen(), /▶ ○ +01 {2}Add/, "unchecked: no box, nothing checked in calc");
     app.handleInput("s");
     for (let i = 0; i < 50 && calls.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(calls, ["preview aoc aoc/14"]);
     app.handleInput("\x1b");
     app.handleInput("\x1b");
     assert.doesNotMatch(screen(), /☑/);
+  });
+
+  it("neither starts nor checks a ticket a running pass takes in turn", () => {
+    const { app, screen } = setup("running");
+    const state = app as unknown as { message?: { text: string } };
+    const message = () => state.message?.text ?? "";
+    app.handleInput("j");
+    app.handleInput("j");
+    assert.match(screen(), /▶ › +14 {2}Reindeer +next/);
+    assert.doesNotMatch(screen(), /s start|space check/);
+    app.handleInput("s");
+    assert.match(message(), /Ticket 14 is planned in running autopilot pass p1, which runs it in turn: stop the pass/);
+    assert.match(screen(), /✗ Ticket 14 is planned/, "in the ticker line");
+    assert.match(screen(), /⏎ ticket {2}tab next for you/, "the keys stay");
+    state.message = undefined;
+    app.handleInput(" ");
+    assert.match(message(), /Ticket 14 is next in the running autopilot pass/);
   });
 
   it("d on a stopped pass whose run is still there discards both, after naming both", async () => {

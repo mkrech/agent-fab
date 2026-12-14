@@ -118,7 +118,9 @@ export async function createTicketOnBoard(
 export async function startTicket(manager: RunManager, backlog: Backlog, query: string, auto?: AutoPilot): Promise<{ run: RunSummary; ticket: Ticket }> {
   await backlog.refresh();
   const ticket = findTicket(backlog.all(), query);
-  const blocker = ticketStartBlocker(ticket, manager.list(), await auto?.held());
+  // merged in an open pass, or one a running pass takes in turn: not by hand
+  const elsewhere = new Map([...((await auto?.held()) ?? []), ...((await auto?.planned()) ?? [])]);
+  const blocker = ticketStartBlocker(ticket, manager.list(), elsewhere);
   if (blocker) throw new Error(blocker);
   const workflow = manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW && !w.load.diagnostics.some((d) => d.level === "error"));
   if (!workflow) throw new Error(`Workflow ${TICKET_WORKFLOW} not found or invalid`);
