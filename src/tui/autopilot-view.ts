@@ -2,6 +2,7 @@
 // with its passes, one line per ticket, and the keys to stop, resume, merge or discard one.
 
 import { type AutoPass, formatPass } from "../board/auto.ts";
+import { type Ticket, isDone } from "../board/backlog.ts";
 import { c, fit, spread } from "./draw.ts";
 import { SCROLL_HINT } from "./scroll.ts";
 
@@ -21,16 +22,28 @@ export function passKeys(p: AutoPass | undefined, onBoard: boolean): { stop: boo
 }
 
 /**
- * The label of the tickets merged in an open pass, for their cards: done on its branch, still
- * open in the checkout until the pass is taken over (A). Short: it fits a narrow card.
+ * The tickets merged in an open pass, and the pass: done on its branch, still open in the checkout
+ * until the pass is taken over (A). The board shows them below a line of their own.
  */
-export function heldLabels(passes: readonly AutoPass[]): Map<string, string> {
+export function heldByPass(passes: readonly AutoPass[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const p of passes) {
     if (p.closed) continue;
-    for (const t of p.tickets) if (t.result === "merged") out.set(t.id, `autopilot ${p.id} · merged`);
+    for (const t of p.tickets) if (t.result === "merged") out.set(t.id, p.id);
   }
   return out;
+}
+
+/**
+ * The backlog column in board order with the held tickets (ticket id → pass) moved out of the open
+ * ones: open, then each pass's held tickets in the order the pass merged them, then done.
+ */
+export function orderBacklog(tickets: readonly Ticket[], held: ReadonlyMap<string, string>): Ticket[] {
+  if (held.size === 0) return [...tickets];
+  const open = tickets.filter((t) => !isDone(t) && !held.has(t.id));
+  const done = tickets.filter((t) => isDone(t));
+  const heldOnes = [...held.keys()].map((id) => tickets.find((t) => t.id === id && !isDone(t))).filter((t): t is Ticket => t !== undefined);
+  return [...open, ...heldOnes, ...done];
 }
 
 function merged(p: AutoPass): number {

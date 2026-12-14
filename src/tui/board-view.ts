@@ -37,7 +37,7 @@ export interface BoardModel {
   autopilot?: string;
   /** The board has an autopilot (a daemon's board): A in the keys */
   hasAutopilot?: boolean;
-  /** Tickets merged in an open autopilot pass: the label for their card (see heldLabels) */
+  /** Tickets merged in an open autopilot pass, and the pass (see heldByPass): below a line of their own */
   held?: ReadonlyMap<string, string>;
 }
 
@@ -108,7 +108,7 @@ export function deliveredLine(ticket: Ticket): string {
 /** What a ticket card says about the ticket's state, one line; with a run: the run */
 /**
  * The ticket's state on its card: done, its run, merged in an autopilot pass not taken over yet
- * (`held`, see heldLabels), blocked, ready or waiting.
+ * (`held`: the label, e.g. "autopilot 54ca27 · merged"), blocked, ready or waiting.
  */
 export function ticketStatusLine(t: Ticket, run?: RunState, held?: string): string {
   if (isDone(t)) {
@@ -126,8 +126,8 @@ export function ticketStatusLine(t: Ticket, run?: RunState, held?: string): stri
 }
 
 /** Height of a card on the board: flat for done tickets, the full card for everything else */
-export function cardHeight(item: RunState | Ticket, column: BoardColumn): number {
-  return column === "backlog" && isDone(item as Ticket) ? DONE_CARD_HEIGHT : CARD_HEIGHT;
+export function cardHeight(item: RunState | Ticket, column: BoardColumn, held = false): number {
+  return column === "backlog" && (held || isDone(item as Ticket)) ? DONE_CARD_HEIGHT : CARD_HEIGHT;
 }
 
 /**
@@ -150,10 +150,18 @@ function renderDoneTicketCard(t: Ticket, width: number, selected: boolean, run: 
   return frame(lines, "backlog", width, selected, DONE_CARD_HEIGHT);
 }
 
+/** A ticket merged in an open autopilot pass: flat like a done one, below the pass's line */
+function renderHeldTicketCard(t: Ticket, width: number, selected: boolean): string[] {
+  const inner = width - 2;
+  const lines = [spread(c.cyan(t.feature) + c.darkGray(` · ${t.number}`), c.cyan("◆ merged"), inner), c.gray(fit(t.title, inner))];
+  return frame(lines, "backlog", width, selected, DONE_CARD_HEIGHT);
+}
+
 function renderTicketCard(t: Ticket, width: number, selected: boolean, run: RunState | undefined, held: string | undefined): string[] {
   const inner = width - 2;
   const done = isDone(t);
   if (done) return renderDoneTicketCard(t, width, selected, run);
+  if (held) return renderHeldTicketCard(t, width, selected);
   const dim = done || (t.state === "blocked" && !run);
   const titleColor = dim ? c.gray : (s: string) => c.bold(c.white(s));
   const title = wrapText(t.title, inner);
@@ -177,10 +185,10 @@ function frame(lines: string[], column: BoardColumn, width: number, selected: bo
   return boxed;
 }
 
-/** The line between the open and the done tickets of the backlog */
-function doneSeparator(width: number): string {
-  const label = " done ";
-  return c.darkGray(fit(`──${label}${"─".repeat(Math.max(0, width - 2 - label.length))}`, width));
+/** A line in the backlog: before the done tickets, or before those an autopilot pass merged */
+function backlogLine(text: string, width: number, color: (s: string) => string = c.darkGray): string {
+  const label = ` ${text} `;
+  return color(fit(`──${label}${"─".repeat(Math.max(0, width - 2 - label.length))}`, width));
 }
 
 export function visibleColumnRange(width: number, selectedColumn: number, total = BOARD_COLUMNS.length): [number, number] {
@@ -219,24 +227,39 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
     const items: readonly { id: string }[] = cards[col.id];
     const color = COLUMN_COLOR[col.id];
     const isSelectedCol = colIndex === model.selectedColumn;
-    // the backlog counts its open tickets; the done ones below them get a count of their own
+    // the backlog counts its open tickets; those an autopilot pass merged and the done ones below
+    // them get counts of their own
+    const held = model.held ?? new Map<string, string>();
+    const isHeld = (item: { id: string }) => col.id === "backlog" && held.has(item.id) && !isDone(item as Ticket);
     const doneCount = col.id === "backlog" ? (items as Ticket[]).filter(isDone).length : 0;
-    const count = c.gray(String(items.length - doneCount)) + (doneCount > 0 ? c.darkGray(` ✓${doneCount}`) : "");
+    const heldCount = items.filter(isHeld).length;
+    const count =
+      c.gray(String(items.length - doneCount - heldCount)) + (heldCount > 0 ? c.cyan(` ◆${heldCount}`) : "") + (doneCount > 0 ? c.darkGray(` ✓${doneCount}`) : "");
     const header = `${color("●")} ${isSelectedCol ? c.bold(c.white(col.title)) : c.white(col.title)} ${count}`;
     const lines = [fit(` ${header}`, colWidth)];
     const selIndex = items.findIndex((r) => r.id === model.selectedId);
-    // in the backlog a line "── done ──" stands above the first done ticket and counts with its card
+    // in the backlog a line stands above the first done ticket ("── done ──") and above the first
+    // ticket of each autopilot pass ("── autopilot <pass> ──"); it counts with that card
     const firstDone = col.id === "backlog" ? (items as Ticket[]).findIndex(isDone) : -1;
-    const heights = items.map((item, i) => cardHeight(item as RunState | Ticket, col.id) + (i === firstDone ? 1 : 0));
+    const lineAbove = (i: number): string | undefined => {
+      if (i === firstDone) return "done";
+      const item = items[i]!;
+      if (!isHeld(item)) return undefined;
+      const pass = held.get(item.id)!;
+      const prev = items[i - 1];
+      return prev && isHeld(prev) && held.get(prev.id) === pass ? undefined : `autopilot ${pass}`;
+    };
+    const heights = items.map((item, i) => cardHeight(item as RunState | Ticket, col.id, isHeld(item)) + (lineAbove(i) ? 1 : 0));
     const [offset, end] = cardWindow(heights, selIndex, bodyHeight - 1);
     if (offset > 0) lines[0] = spread(lines[0]!, c.darkGray(`↑${offset} `), colWidth);
     const visible = items.slice(offset, end);
     for (const [i, item] of visible.entries()) {
       const selected = item.id === model.selectedId;
-      if (offset + i === firstDone) lines.push(doneSeparator(colWidth));
+      const line = lineAbove(offset + i);
+      if (line) lines.push(backlogLine(line, colWidth, line === "done" ? c.darkGray : c.cyan));
       lines.push(
         ...(col.id === "backlog"
-          ? renderTicketCard(item as Ticket, colWidth, selected, runForTicket(item as Ticket, model.runs), model.held?.get(item.id))
+          ? renderTicketCard(item as Ticket, colWidth, selected, runForTicket(item as Ticket, model.runs), isHeld(item) ? held.get(item.id) : undefined)
           : renderCard(item as RunState, col.id, colWidth, selected, model.now, deliveredTicket(item as RunState, allTickets))),
       );
     }
