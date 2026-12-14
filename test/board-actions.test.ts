@@ -34,6 +34,17 @@ const MINI_WORKFLOW = `digraph Mini {
   start -> implement -> exit
 }`;
 
+const PR_URL = "https://github.com/o/r/pull/7";
+
+/** Delivery: "opens" a pull request without a forge */
+const DELIVER_WORKFLOW = `digraph Deliver {
+  start [shape=Mdiamond]
+  exit [shape=Msquare]
+  pr [script="echo '{\\"outcome\\":\\"succeeded\\",\\"context_updates\\":{\\"pr_url\\":\\"${PR_URL}\\"}}'", output_schema="routing"]
+  start -> pr
+  pr -> exit [condition="outcome=succeeded"]
+}`;
+
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-board-actions-")));
 const sockets = join(root, "sockets");
 const repo = join(root, "app");
@@ -111,12 +122,13 @@ before(async () => {
   process.env.AGENT_FAB_SOCKET_DIR = sockets;
   process.env.AGENT_FAB_AUTOSTART = "0";
   extension({ on() {}, registerCommand() {}, registerTool: (t: Tool & { name: string }) => (tools[t.name] = t) } as never);
-  mkdirSync(join(repo, ".board", "workflows"), { recursive: true });
+  mkdirSync(join(repo, ".board", "workflows", "lib"), { recursive: true });
   git("init", "-q", "-b", "main");
   git("config", "user.email", "t@example.com");
   git("config", "user.name", "t");
   writeFileSync(join(repo, "README.md"), "# app\n");
   writeFileSync(workflow, MINI_WORKFLOW);
+  writeFileSync(join(repo, ".board", "workflows", "lib", "deliver-pr.dot"), DELIVER_WORKFLOW);
   git("add", "-A");
   git("commit", "-q", "-m", "init");
   manager = new RunManager({ repo, executors });
@@ -191,9 +203,19 @@ describe("board_discard", () => {
     assert.ok(!existsSync(join(repo, "gamma.txt")), "nothing is merged");
     assert.equal(closedAs(gamma.id), "discarded");
 
+    // only a run delivered as a request finishes as delivered
+    await assert.rejects(call("board_discard", { run: delta.id, as: "delivered" }), /was not delivered as a pull\/merge request: discard it instead/);
+    await assert.rejects(call("board_discard", { run: delta.id, as: "deleted" }), /as is "discarded" or "delivered", not "deleted"/);
+    manager.deliver(delta.id);
+    await waitFor(() => status(delta.id) === "succeeded" && manager.get(delta.id)?.state.context.pr_url === PR_URL);
+
+    // discarding it names the request, finishing it as delivered too
+    const discardAsked: string[] = [];
+    await call("board_discard", { run: delta.id }, confirming(false, discardAsked));
+    assert.match(discardAsked[0]!, new RegExp(`This cannot be undone\\.\\nIt was delivered as ${PR_URL}: if that request was merged, finish the run as delivered instead\\.$`));
     const deliveredAsked: string[] = [];
     const out = await call("board_discard", { run: delta.id, as: "delivered" }, confirming(true, deliveredAsked));
-    assert.match(deliveredAsked[0]!, /^Finish delivered run\?\n.*\nIts pull\/merge request was merged\. Remove the worktree .* and the local branch .*\? The request and the pushed branch stay/);
+    assert.match(deliveredAsked[0]!, new RegExp(`^Finish delivered run\\?\\n.*\\nIts pull/merge request ${PR_URL} was merged\\. Remove the worktree .* and the local branch .*\\? The request and the pushed branch stay`));
     assert.match(out, new RegExp(`Finished #${delta.id} \\(delta\\)`));
     assert.ok(!existsSync(delta.worktree));
     assert.equal(closedAs(delta.id), "delivered");

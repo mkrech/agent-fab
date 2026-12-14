@@ -384,7 +384,8 @@ export async function mergeRun(params: { run: string; board?: string }, confirm:
   const target = r.version ?? r.branch ?? "the run's branch";
   const message = [
     `${board.label}: #${r.id} ${r.title}`,
-    `Merge ${target} into ${base} with --no-ff${diffNote(r)}.`,
+    // the diff is the worktree's against the base, not the version's: shown only when the whole branch is merged
+    `Merge ${target} into ${base} with --no-ff${r.version ? "" : diffNote(r)}.`,
     r.version
       ? "The last published version is merged; later, unpublished changes are not."
       : "Uncommitted changes in the worktree are committed first.",
@@ -403,11 +404,16 @@ export async function mergeRun(params: { run: string; board?: string }, confirm:
 export async function discardRun(params: { run: string; as?: "discarded" | "delivered"; board?: string }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   if (isActive(r)) throw new Error(`Run #${r.id} is still active (${r.status}): cancel it first (board_cancel)`);
-  if (!confirm) throw new Error(`Discarding a run ${NO_CONFIRM}`);
   const as = params.as ?? "discarded";
+  if (as !== "discarded" && as !== "delivered") throw new Error(`as is "discarded" or "delivered", not "${String(as)}"`);
+  // as d on the board: only a run delivered as a request can be finished as delivered
+  if (as === "delivered" && !r.prUrl) throw new Error(`Run #${r.id} was not delivered as a pull/merge request: discard it instead`);
+  if (!confirm) throw new Error(`Discarding a run ${NO_CONFIRM}`);
   const worktree = `the worktree${r.worktree ? ` ${r.worktree}` : ""}`;
   const branch = `branch${r.branch ? ` ${r.branch}` : ""}`;
   const head = `${board.label}: #${r.id} ${r.title} (${r.status})`;
+  // discarding a delivered run is allowed, but if its request was merged, finishing it says so
+  const delivered = r.prUrl ? `\nIt was delivered as ${r.prUrl}: if that request was merged, finish the run as delivered instead.` : "";
   const ok =
     as === "delivered"
       ? await confirm(
@@ -416,7 +422,7 @@ export async function discardRun(params: { run: string; as?: "discarded" | "deli
         )
       : await confirm(
           "Discard run?",
-          `${head}\nDelete ${worktree} and the ${branch} with their changes${diffNote(r)}? Nothing is merged. This cannot be undone.`,
+          `${head}\nDelete ${worktree} and the ${branch} with their changes${diffNote(r)}? Nothing is merged. This cannot be undone.${delivered}`,
         );
   if (!ok) return `The user declined to ${as === "delivered" ? "finish" : "discard"} #${r.id}.`;
   await boardCall(board, "discard", r.id, as);

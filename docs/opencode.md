@@ -52,7 +52,7 @@ From a checkout, give its path instead: `"plugins": ["/path/to/agent-fab"]`.
 | tool `board_start_ticket` | start a run for a ready ticket; opencode asks for permission first |
 | tool `board_create_ticket` | add a ticket to the backlog; opencode asks for permission first |
 | tool `board_merge` | merge a finished run into its base branch, like `m` on the board; opencode asks for permission first |
-| tool `board_discard` | discard a finished run, or finish a delivered one with `as=delivered`; opencode asks for permission first |
+| tool `board_discard` | discard a finished run, or finish one whose pull/merge request was merged with `as=delivered`; opencode asks for permission first |
 | tool `board_cancel` | cancel a running or waiting run, keeping its worktree; opencode asks for permission first |
 
 The tools are the same as in pi (see [Control from pi](control-from-pi.md) for boards, names and sockets). When opencode runs in a repo set up for agent-fab whose daemon is not running, the tools start it first.
