@@ -4,7 +4,7 @@
 import { readdirSync, unlinkSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
-import { type AnswerParams, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunSummary, type RunsEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
+import { type AnswerParams, type BoardCall, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunSummary, type RunsEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
 
 const DEFAULT_TIMEOUT_MS = 3000;
 
@@ -121,6 +121,15 @@ export class BoardClient {
   /** Write a new backlog ticket and commit it, as n on the board does */
   createTicket(params: CreateTicketParams): Promise<CreateTicketResult> {
     return this.request("create_ticket", params, 15_000);
+  }
+
+  /**
+   * A board action as the board's keys run it (merge, discard, cancel …), through the daemon:
+   * a board without one (agent-fab --no-daemon) refuses. A merge can take a while, so the
+   * timeout is generous.
+   */
+  call<T>(name: BoardCall, ...args: unknown[]): Promise<T> {
+    return this.request<T>("call", { name, args }, 5 * 60_000);
   }
 
   /** Receive "runs" events; the board sends the current state right away and then on every change */

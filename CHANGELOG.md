@@ -4,6 +4,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 
 ## [Unreleased]
 
+- Added: the board tools `board_merge`, `board_discard` and `board_cancel` in pi and opencode: merge a finished run, discard it (or finish a delivered one) and cancel an active one, as `m`, `d` and `x` on the board, also while no board is open. Each asks you first and shows what happens (branch or version merged, ±lines, worktree and branch removed); a run whose base branch moved is not merged but sent to the board's update. The control protocol's run list carries the run's branch, base branch, worktree and last published version
 - Docs: the pi extension updates with `pi update --extensions`; `pi update` alone skips extensions in current pi versions
 
 ## [0.8.2] - 2026-12-14

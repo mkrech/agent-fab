@@ -8,7 +8,7 @@ import { type Static, type TSchema, Type } from "typebox";
 import { basename, join } from "node:path";
 import { repoRoot } from "../exec/git.ts";
 import { BoardClient, type FoundBoard, findBoards } from "./client.ts";
-import { type BoardInfo, type RunSummary, type TicketSummary, boardLabels, matchesBoard } from "./protocol.ts";
+import { type BoardCall, type BoardInfo, type RunSummary, type TicketSummary, boardLabels, matchesBoard } from "./protocol.ts";
 import { startDaemonProcess } from "./start.ts";
 import { fabEnv } from "../env.ts";
 
@@ -218,14 +218,10 @@ export async function ticketText(query: string, boardQuery?: string, here?: Here
   return `${head.join("\n")}\n\n${ticket.text ?? ""}`;
 }
 
-/** Answer a run's open question; the run is looked up on all running boards (or the one named) */
-/**
- * Answer a run's open question. A gate is the person's decision: confirm asks them (an agent's tool
- * call); the person's own answer, e.g. picked in a dialog, passes answeredByPerson.
- */
-export async function answerRun(params: { run: string; choice?: string; text?: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
-  const run = params.run.replace(/^#/, "");
-  const { boards, error } = await boardsWithLabels(params.board);
+/** The board that has the run (looked up on all running boards, or the one named), and the run */
+export async function findRun(runId: string, boardQuery?: string): Promise<{ board: FoundBoard & { label: string }; run: RunSummary }> {
+  const run = runId.replace(/^#/, "");
+  const { boards, error } = await boardsWithLabels(boardQuery);
   if (error) throw new Error(error);
   // which boards have the run? ids are random per board, so the same id on two boards is rare but possible
   const hits = (
@@ -240,12 +236,21 @@ export async function answerRun(params: { run: string; choice?: string; text?: s
       }),
     )
   ).filter((h) => h !== undefined);
-  if (hits.length === 0) throw new Error(`No run #${run} on ${params.board ? `board "${params.board}"` : "the running boards"}`);
+  if (hits.length === 0) throw new Error(`No run #${run} on ${boardQuery ? `board "${boardQuery}"` : "the running boards"}`);
   if (hits.length > 1) {
     const where = hits.map((h) => `${h.board.label} (${h.run.title})`).join(", ");
     throw new Error(`Run #${run} exists on several boards: ${where}. Ask the user which one and pass it as board.`);
   }
-  const { board, run: r } = hits[0]!;
+  return hits[0]!;
+}
+
+/**
+ * Answer a run's open question. A gate is the person's decision: confirm asks them (an agent's tool
+ * call); the person's own answer, e.g. picked in a dialog, passes answeredByPerson.
+ */
+export async function answerRun(params: { run: string; choice?: string; text?: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  const run = r.id;
   const question = r.question;
   if (!question) throw new Error(`Run ${run} has no open question (status: ${r.status})`);
   const answer = [params.choice, params.text].filter(Boolean).join(" — ");
@@ -334,6 +339,105 @@ export async function createTicket(params: NewTicket, here: Here | undefined, co
   const state = t.startBlocker ? `cannot start yet: ${t.startBlocker}` : "ready to start";
   const commit = result.committed ? "committed" : `not committed: ${result.notCommittedReason}`;
   return `Created ticket ${t.id} (${t.title}) on ${board.label}${startedNote(board.started)}: ${t.path}, ${commit}; ${state}.`;
+}
+
+// ---------------------------------------------------------------- Merge, discard, cancel
+
+const isActive = (r: RunSummary) => r.status === "running" || r.status === "waiting";
+
+/** A board action through the board's daemon; a board without one says so in the person's terms */
+async function boardCall<T>(board: FoundBoard & { label: string }, name: BoardCall, ...args: unknown[]): Promise<T> {
+  try {
+    return await withClient(board, (c) => c.call<T>(name, ...args));
+  } catch (err) {
+    if (/only served by agent-fab serve/.test((err as Error).message)) {
+      throw new Error(`The board ${board.label} runs without a daemon (agent-fab --no-daemon): merge, discard and cancel its runs on the board itself`);
+    }
+    throw err;
+  }
+}
+
+/** " (3 files, +40 −2)", or "" without a diff */
+function diffNote(r: RunSummary): string {
+  return r.diff ? ` (${r.diff.files} file(s), +${r.diff.added} −${r.diff.removed})` : "";
+}
+
+/**
+ * Merge a finished run into its base branch, as m on the board does, after the person confirms.
+ * Refuses what m refuses (mergeBlocker); a run whose base moved is not merged but sent back to the
+ * board's update (u), since its checks and review did not see what landed meanwhile.
+ */
+export async function mergeRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  const base = r.baseBranch ?? "its base branch";
+  const blocker = await boardCall<string | null>(board, "mergeBlocker", r.id);
+  if (blocker) throw new Error(`Run #${r.id} cannot be merged: ${blocker}`);
+  const stale = await boardCall<{ behind: number; conflicts: string[] } | null>(board, "needsUpdate", r.id);
+  if (stale) {
+    const conflicts = stale.conflicts.length > 0 ? `, and they conflict with it in ${stale.conflicts.join(", ")}` : "";
+    return (
+      `Run #${r.id} (${r.title}) is not merged: ${base} has ${stale.behind} new commit(s) since it started${conflicts}. ` +
+      "Its checks and review did not see them: update it on the board with u (checks and review run again), then merge."
+    );
+  }
+  if (!confirm) throw new Error(`Merging a run ${NO_CONFIRM}`);
+  const target = r.version ?? r.branch ?? "the run's branch";
+  const message = [
+    `${board.label}: #${r.id} ${r.title}`,
+    `Merge ${target} into ${base} with --no-ff${diffNote(r)}.`,
+    r.version
+      ? "The last published version is merged; later, unpublished changes are not."
+      : "Uncommitted changes in the worktree are committed first.",
+    `Then the worktree${r.worktree ? ` ${r.worktree}` : ""} and the branch${r.branch ? ` ${r.branch}` : ""} are removed.`,
+  ];
+  if (!(await confirm("Merge run?", message.join("\n")))) return `The user declined to merge #${r.id}.`;
+  await boardCall(board, "merge", r.id);
+  return `Merged ${target} of #${r.id} (${r.title}) into ${base} on ${board.label}; its worktree and branch are removed.`;
+}
+
+/**
+ * Discard a finished run, as d on the board does, after the person confirms: its worktree and
+ * branch are deleted, nothing is merged. As "delivered", the same clean-up finishes a run whose
+ * pull/merge request was merged; the request and the pushed branch stay.
+ */
+export async function discardRun(params: { run: string; as?: "discarded" | "delivered"; board?: string }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  if (isActive(r)) throw new Error(`Run #${r.id} is still active (${r.status}): cancel it first (board_cancel)`);
+  if (!confirm) throw new Error(`Discarding a run ${NO_CONFIRM}`);
+  const as = params.as ?? "discarded";
+  const worktree = `the worktree${r.worktree ? ` ${r.worktree}` : ""}`;
+  const branch = `branch${r.branch ? ` ${r.branch}` : ""}`;
+  const head = `${board.label}: #${r.id} ${r.title} (${r.status})`;
+  const ok =
+    as === "delivered"
+      ? await confirm(
+          "Finish delivered run?",
+          `${head}\nIts pull/merge request${r.prUrl ? ` ${r.prUrl}` : ""} was merged. Remove ${worktree} and the local ${branch}? The request and the pushed branch stay as they are.`,
+        )
+      : await confirm(
+          "Discard run?",
+          `${head}\nDelete ${worktree} and the ${branch} with their changes${diffNote(r)}? Nothing is merged. This cannot be undone.`,
+        );
+  if (!ok) return `The user declined to ${as === "delivered" ? "finish" : "discard"} #${r.id}.`;
+  await boardCall(board, "discard", r.id, as);
+  return as === "delivered"
+    ? `Finished #${r.id} (${r.title}) on ${board.label}: its worktree and local branch are removed.`
+    : `Discarded #${r.id} (${r.title}) on ${board.label}: its worktree and branch are deleted.`;
+}
+
+/** Cancel an active run, as x on the board does, after the person confirms; its worktree stays */
+export async function cancelRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  if (!isActive(r)) throw new Error(`Run #${r.id} is not active (${r.status}): only running or waiting runs can be cancelled`);
+  if (!confirm) throw new Error(`Cancelling a run ${NO_CONFIRM}`);
+  const where = r.node ? ` at ${r.node}` : "";
+  const ok = await confirm(
+    "Cancel run?",
+    `${board.label}: #${r.id} ${r.title} (${r.status}${where})\nStop its agent now. The worktree and its changes are kept: resume the run on the board with r, or discard it.`,
+  );
+  if (!ok) return `The user declined to cancel #${r.id}.`;
+  await boardCall(board, "cancel", r.id);
+  return `Cancelled #${r.id} (${r.title}) on ${board.label}; its worktree is kept.`;
 }
 
 // ---------------------------------------------------------------- The board tools of every agent
@@ -447,5 +551,60 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       board: boardParam("needed when several boards run and the agent is in none of their repos"),
     }),
     run: (params, here, confirm) => createTicket(params, here, confirm),
+  }),
+  tool({
+    name: "board_merge",
+    label: "Board merge",
+    description:
+      "Merge a finished agent-fab run into its base branch, as m on the board does: --no-ff merge of the run's branch (or its " +
+      "last published version), then its worktree and branch are removed. Asks the user first and shows what is merged. " +
+      "A run whose base branch moved since it started is not merged: the result says to update it on the board first.",
+    snippet: "Merge a finished agent-fab run into its base branch (asks the user first)",
+    guidelines: [
+      "Use board_merge only when the user asks to merge a run; never merge runs on your own, also not after a review that passed.",
+      "Before board_merge, check with board_status that the run is in the Merge column unless the user named it exactly.",
+    ],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params, _here, confirm) => mergeRun(params, confirm),
+  }),
+  tool({
+    name: "board_discard",
+    label: "Board discard",
+    description:
+      "Discard a finished agent-fab run, as d on the board does: its worktree and branch are deleted and nothing is merged. " +
+      'With as="delivered" it finishes a run whose pull/merge request was merged instead (the request and the pushed branch stay). ' +
+      "Asks the user first. Active runs must be cancelled first (board_cancel).",
+    snippet: "Discard a finished agent-fab run, or finish a delivered one (asks the user first)",
+    guidelines: [
+      "Use board_discard only when the user asks to discard, throw away or clean up a run; never discard runs on your own.",
+      'Pass as="delivered" only when the user says the run\'s pull/merge request was merged.',
+    ],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      as: Type.Optional(
+        Type.Union([Type.Literal("discarded"), Type.Literal("delivered")], {
+          description: 'discarded (default): the work is thrown away; delivered: its pull/merge request was merged',
+        }),
+      ),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params, _here, confirm) => discardRun(params, confirm),
+  }),
+  tool({
+    name: "board_cancel",
+    label: "Board cancel",
+    description:
+      "Cancel a running or waiting agent-fab run, as x on the board does: its agent stops right away, the worktree and its " +
+      "changes are kept, and the run can be resumed on the board (r) or discarded. Asks the user first.",
+    snippet: "Cancel an active agent-fab run, keeping its worktree (asks the user first)",
+    guidelines: ["Use board_cancel only when the user asks to cancel or stop a run; never cancel runs on your own."],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params, _here, confirm) => cancelRun(params, confirm),
   }),
 ];

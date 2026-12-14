@@ -3,11 +3,14 @@
 //   board_answer         tool: answer a run's open question (human gate or dialog of the run's agent)
 //   board_start_ticket   tool: start a run for a backlog ticket, after the user allows it
 //   board_create_ticket  tool: write a ticket into a board's backlog, after the user allows it
+//   board_merge          tool: merge a finished run into its base branch, after the user allows it
+//   board_discard        tool: discard a finished run (or finish a delivered one), after the user allows it
+//   board_cancel         tool: cancel an active run, keeping its worktree, after the user allows it
 // Boards are found through their control sockets (src/control/), so any agent-fab started anywhere on
 // this machine is reachable. When opencode runs in a repo set up for agent-fab (it has .board/) whose
 // daemon is not running, the tools start it first (AGENT_FAB_AUTOSTART=0 turns that off).
 //
-// Answering, starting and creating ask through opencode's permissions (action "agent-fab"). opencode allows any
+// Answering, starting, creating, merging, discarding and cancelling ask through opencode's permissions (action "agent-fab"). opencode allows any
 // action by default, so the plugin turns that allow into ask; with the plugin option
 // { "confirm": false } it keeps opencode's decision (then a permission rule for "agent-fab" decides).
 //
@@ -20,7 +23,7 @@
 import { BOARD_TOOLS, type Confirm } from "../src/control/board-tools.ts";
 import { startedByFab } from "../src/env.ts";
 
-/** The permission action of the board tools that change something (start a run, write a ticket) */
+/** The permission action of the board tools that change something (answer, start, create, merge, discard, cancel) */
 export const PERMISSION_ACTION = "agent-fab";
 
 /** The parts of opencode's plugin context this plugin uses (see @opencode/plugin, Plugin.Context) */
