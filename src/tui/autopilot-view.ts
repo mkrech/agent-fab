@@ -2,7 +2,7 @@
 // is open, and the overview (A) with its passes, one line per ticket, and the keys to stop, resume,
 // merge or discard one.
 
-import { type AutoPass, formatPass } from "../board/auto.ts";
+import { type AutoPass, emptyPass, formatPass } from "../board/auto.ts";
 import { type Ticket, isDone } from "../board/backlog.ts";
 import { box, c, fit, spread } from "./draw.ts";
 import { SCROLL_HINT } from "./scroll.ts";
@@ -68,7 +68,8 @@ function clock(ms: number): string {
 
 /**
  * The card on top of the backlog while a pass is open: what it did, why it ended, and A to watch
- * it or take it over (only one pass is open at a time, and a new one waits for it).
+ * it or take it over (only one pass is open at a time, and a new one waits for it, unless it merged
+ * nothing: then the new one discards it).
  */
 export function renderPassCard(p: AutoPass, width: number): string[] {
   const inner = width - 2;
@@ -81,7 +82,8 @@ export function renderPassCard(p: AutoPass, width: number): string[] {
         : c.orange(`⏸ ${p.status} · ${n} merged`);
   const why =
     p.reason ?? (p.status === "running" ? `at most ${p.maxTickets} · until ${clock(p.deadline)}` : "");
-  const does = p.status === "running" ? "watch" : p.status === "finished" ? "take over" : "resume or take over";
+  const next = emptyPass(p) ? "start anew" : "take over";
+  const does = p.status === "running" ? "watch" : p.status === "finished" ? next : `resume or ${next}`;
   const key = inner < 26 ? c.gray(`A ${does}`) : `${c.gray("[")}${c.white("A")}${c.gray("]")}${c.gray(` ${does}`)}`;
   const lines = [fit(c.cyan(`◆ autopilot ${p.feature}`) + c.darkGray(` · ${p.id}`), inner), fit(state, inner), c.gray(fit(why, inner)), spread("", key, inner)];
   return box(lines, width, { border: c.cyan }, PASS_CARD_HEIGHT);
@@ -158,9 +160,10 @@ export function renderAutopilot(
     current ? (can.runFirst ? "⏎ run (d there discards it, then m/p/d here)" : "⏎ run") : "",
     can.stop ? "x stop" : "",
     can.resume ? "r resume" : "",
-    can.takeOver ? "m merge  p PR  d discard" : "",
-    // one open pass at a time: a new one only once this one is taken over or discarded
-    passes.some((p) => !p.closed) ? "" : "s new pass",
+    can.takeOver ? (sel && merged(sel) === 0 ? "d discard" : "m merge  p PR  d discard") : "",
+    // one open pass at a time: a new one only once this one is taken over or discarded, or if it
+    // merged nothing and its run is off the board (the new one discards it then)
+    passes.some((p) => !p.closed && (!emptyPass(p) || (p.current !== undefined && onBoard(p.current)))) ? "" : "s new pass",
     "esc back",
   ].filter(Boolean);
   out.push(fit(c.gray(` ${keys.join("  ")}`), width));

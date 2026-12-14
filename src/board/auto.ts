@@ -86,6 +86,8 @@ export interface AutoPreview {
   /** Planned as if each ticket merges (a failure stops the pass earlier) */
   order: { id: string; number: string; title: string }[];
   skipped: { id: string; number: string; title: string; reason: string }[];
+  /** The open pass that merged no ticket: starting discards it first (see emptyPass) */
+  replaces?: { id: string; branch: string };
 }
 
 /** What can be done with a pass once it started */
@@ -189,6 +191,14 @@ export function formatPass(p: AutoPass): string[] {
   return lines;
 }
 
+/**
+ * A pass that is open but merged no ticket and is not running: its branch holds nothing, so it
+ * cannot conflict with a new pass, which discards it instead of waiting for it to be taken over.
+ */
+export function emptyPass(p: AutoPass): boolean {
+  return !p.closed && p.status !== "running" && !p.tickets.some((t) => t.result === "merged");
+}
+
 /** The plan of a pass in words, for the confirmation before it starts */
 export function describePlan(plan: AutoPreview): string[] {
   const skipped = plan.skipped.map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
@@ -196,6 +206,7 @@ export function describePlan(plan: AutoPreview): string[] {
     `Autopilot over ${plan.feature}, one ticket after another (if each succeeds):`,
     ...plan.order.map((t) => `  ${t.number} ${t.title}`),
     ...(skipped.length ? ["Not run:", ...skipped] : []),
+    ...(plan.replaces ? [`Pass ${plan.replaces.id} merged no ticket: it is discarded first (its branch ${plan.replaces.branch} is deleted).`] : []),
     `Each run that succeeds (checks, review) is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
     `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
   ];
@@ -317,7 +328,8 @@ export class AutoPilot {
    */
   async start(feature: string, options: AutoStartOptions = {}): Promise<AutoPass> {
     if (this.closed) throw new Error("The board is stopping");
-    const { maxTickets, hours, workflowPath, from } = await this.check(feature, options);
+    const { maxTickets, hours, workflowPath, from, replaces } = await this.check(feature, options);
+    if (replaces) await this.discard(replaces.id);
 
     const start = this.now();
     const stem = `auto/${refPart(feature)}-${today(start)}`;
@@ -346,24 +358,43 @@ export class AutoPilot {
 
   /** What a pass over the feature would do now, without starting it */
   async preview(feature: string, options: AutoStartOptions = {}): Promise<AutoPreview> {
-    const { maxTickets, hours, from, tickets } = await this.check(feature, options);
+    const { maxTickets, hours, from, tickets, replaces } = await this.check(feature, options);
     const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets, await this.held());
     const brief = (t: Ticket) => ({ id: t.id, number: t.number, title: t.title });
-    return { feature, from, maxTickets, hours, order: order.map(brief), skipped: skipped.map((s) => ({ ...brief(s.ticket), reason: s.reason })) };
+    return {
+      feature,
+      from,
+      maxTickets,
+      hours,
+      order: order.map(brief),
+      skipped: skipped.map((s) => ({ ...brief(s.ticket), reason: s.reason })),
+      ...(replaces ? { replaces: { id: replaces.id, branch: replaces.branch } } : {}),
+    };
   }
 
-  /** The limits, the workflow and the branch a pass over the feature starts from; throws what stands in the way */
+  /**
+   * The limits, the workflow and the branch a pass over the feature starts from, and the empty
+   * pass it discards first (see emptyPass); throws what stands in the way
+   */
   private async check(
     feature: string,
     options: AutoStartOptions,
-  ): Promise<{ maxTickets: number; hours: number; workflowPath: string; from: string; tickets: Ticket[] }> {
+  ): Promise<{ maxTickets: number; hours: number; workflowPath: string; from: string; tickets: Ticket[]; replaces?: AutoPass }> {
     if (!this.manager.usesGit) throw new Error("The autopilot needs a git repo");
     const active = this.active;
     if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
     // one open pass at a time: a second collection branch made from the same base would conflict
-    // with the first one where both change the same files, found only when the second is taken over
+    // with the first one where both change the same files, found only when the second is taken over.
+    // One that merged nothing holds nothing to conflict with: the new pass discards it, but not while
+    // its run is still on the board, as that run may hold work the person wants to keep
     const open = this.list().find((p) => !p.closed);
-    if (open) {
+    const run = open?.current ? this.manager.get(open.current)?.state : undefined;
+    if (open && emptyPass(open) && run) {
+      throw new Error(
+        `Pass ${open.id} (${open.feature}) merged no ticket, but its run ${run.id} (${run.title}) is still on the board (${run.status}): resume the pass (r, board_auto_resume) or discard the run (d on its card, board_discard) first; a new pass then discards the empty one`,
+      );
+    }
+    if (open && !emptyPass(open)) {
       const resume = open.status === "finished" ? "" : ", resume it (r, board_auto_resume)";
       throw new Error(
         `Pass ${open.id} (${open.feature}) is ${open.status}, not taken over yet: take it over (m or p in the autopilot overview, board_auto_merge or board_auto_deliver)${resume} or discard it (d, board_auto_discard) first`,
@@ -381,7 +412,7 @@ export class AutoPilot {
     const workflow = this.manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW && !w.load.diagnostics.some((d) => d.level === "error"));
     if (!workflow) throw new Error(`Workflow ${TICKET_WORKFLOW} not found or invalid`);
     const from = await gitOps.currentBranch(this.manager.repo);
-    return { maxTickets, hours, workflowPath: workflow.path, from, tickets };
+    return { maxTickets, hours, workflowPath: workflow.path, from, tickets, ...(open ? { replaces: open } : {}) };
   }
 
   /**
