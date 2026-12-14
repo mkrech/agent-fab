@@ -15,6 +15,7 @@ From a checkout of this repo: `npm install`, then `node bin/agent-fab.ts` instea
 ```bash
 npm test                    # node --test: parser, engine, workflows, scripts and merges with real git, backlog, update, control socket, extension, TUI views
 npm run typecheck           # tsc
+npm run lint                # Biome, a few rules only (biome.json): floating promises, unused imports and variables, let without a type
 npm run build               # tsc into dist/, for the published package (npm pack and npm publish run it)
 node scripts/snapshot.ts    # render the TUI headless with demo data as text
 node scripts/pi-smoke.ts    # verify the real pi RPC connection (few tokens), further pi arguments possible

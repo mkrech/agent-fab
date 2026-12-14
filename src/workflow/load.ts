@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
-import { DotParseError, parseDot } from "../dot/parse.ts";
+import { type DotGraph, DotParseError, parseDot } from "../dot/parse.ts";
 import { parseCondition } from "./condition.ts";
 import { type Workflow, type WorkflowNode, bool, buildWorkflow, str } from "./model.ts";
 import { IMPORT_ATTRS, importWorkflow, inlineSubflow } from "./subflow.ts";
@@ -46,7 +46,7 @@ function resolveRef(ref: string, baseDir: string): string {
  * this one (for cycles).
  */
 export function loadWorkflowSource(source: string, sourcePath?: string, chain: string[] = []): LoadResult {
-  let graph;
+  let graph: DotGraph;
   try {
     graph = parseDot(source);
   } catch (err) {

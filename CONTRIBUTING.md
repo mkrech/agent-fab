@@ -21,10 +21,11 @@ pi install "$PWD"                # the pi extension from this checkout
 
 ```bash
 npm run typecheck
+npm run lint
 npm test
 ```
 
-CI runs both, plus `npm run build`, on Node 22.18 and 24 for every pull request. For changes to the board, `node scripts/snapshot.ts` renders the TUI headless with demo data, so you can check the layout as text. Changes to the pi connection can be checked against a real pi with `node scripts/pi-smoke.ts` (few tokens) and `node scripts/e2e.ts` (a quick workflow in a throwaway repo).
+`npm run lint` runs [Biome](https://biomejs.dev) with a few rules only (see `biome.json`): promises that are neither awaited nor marked with `void`, unused imports and variables, and `let` without a type; there is no formatter. CI runs all three, plus `npm run build`, on Node 22.18 and 24 for every pull request. For changes to the board, `node scripts/snapshot.ts` renders the TUI headless with demo data, so you can check the layout as text. Changes to the pi connection can be checked against a real pi with `node scripts/pi-smoke.ts` (few tokens) and `node scripts/e2e.ts` (a quick workflow in a throwaway repo).
 
 How the code is laid out: [docs/development.md](docs/development.md). Where agent-fab deliberately differs from Fabro: [docs/decisions.md](docs/decisions.md).
 
