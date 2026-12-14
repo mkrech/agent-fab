@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.10.3] - 2026-12-14
 
 - Changed: a new autopilot pass starts only once the last one is taken over (merged or delivered) or discarded: two collection branches made from the same branch could conflict where both change the same files, found only when the second is taken over. `A` and `board_auto_start` say which pass is open and what to do with it
 
