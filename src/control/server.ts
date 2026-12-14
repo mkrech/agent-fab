@@ -1,6 +1,7 @@
 // Control server: serves a RunManager on a Unix socket (see protocol.ts). Runs inside the agent-fab
 // process next to the TUI; both act on the same manager, so the board shows every change at once.
 
+import type { AutoPass, AutoPilot, AutoStartOptions } from "../board/auto.ts";
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
@@ -37,12 +38,22 @@ export interface ControlServer {
   close(): Promise<void>;
 }
 
+/** Parameters of auto_start (feature, limits) and auto_stop / auto_resume (pass) */
+interface AutoParams {
+  feature?: unknown;
+  maxTickets?: unknown;
+  hours?: unknown;
+  pass?: unknown;
+}
+
 export interface ControlServerOptions {
   demo?: boolean;
   /** Socket path; default socketPath(manager.repo) */
   path?: string;
   /** The board's backlog; without it backlog returns no tickets and start_ticket is refused */
   backlog?: Backlog;
+  /** The ticket autopilot (the daemon's); without it the auto_ requests are refused */
+  auto?: AutoPilot;
   /**
    * Served by the daemon (agent-fab serve): also serve the board to TUIs (subscribe_board,
    * watch_log, call) and accept shutdown, which calls this
@@ -291,6 +302,37 @@ export async function startControlServer(manager: RunManager, options: ControlSe
             ({ run, ticket }) => send(socket, { id, result: { run, ticket: summarizeTicket(ticket, manager.list(), undefined) } }),
             (err: Error) => send(socket, { id, error: { message: err.message } }),
           );
+          return;
+        }
+        case "auto_list":
+          return send(socket, { id, result: options.auto?.list() ?? [] });
+        case "auto_start":
+        case "auto_stop":
+        case "auto_resume": {
+          const auto = options.auto;
+          if (!auto) throw new Error("This board has no autopilot (only the daemon has one)");
+          const params = (msg.params ?? {}) as AutoParams;
+          const run = (): Promise<AutoPass> => {
+            if (msg.method === "auto_start") {
+              if (typeof params.feature !== "string" || !params.feature.trim()) throw new Error("auto_start needs params.feature");
+              const limits: AutoStartOptions = {};
+              for (const key of ["maxTickets", "hours"] as const) {
+                const value = params[key];
+                if (value === undefined) continue;
+                if (typeof value !== "number") throw new Error(`auto_start: ${key} must be a number`);
+                limits[key] = value;
+              }
+              return auto.start(params.feature.trim(), limits);
+            }
+            if (typeof params.pass !== "string") throw new Error(`${String(msg.method)} needs params.pass`);
+            return msg.method === "auto_stop" ? auto.stop(params.pass) : auto.resume(params.pass);
+          };
+          void Promise.resolve()
+            .then(run)
+            .then(
+              (pass) => send(socket, { id, result: pass }),
+              (err: Error) => send(socket, { id, error: { message: err.message } }),
+            );
           return;
         }
         case "create_ticket": {

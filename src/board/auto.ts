@@ -1,0 +1,460 @@
+// The ticket autopilot. A pass works through the ready tickets of one feature (a folder under
+// .scratch), one after another, in number order: each ticket runs implement-ticket on a collection
+// branch auto/<feature>-<date>, and a run that succeeds (checks green, review approved, ticket
+// resolved) is merged into that branch, so the next ticket builds on it. The repo's checkout and
+// its branch are not touched; what the pass did is taken over (or not) by hand afterwards.
+//
+// The pass halts at the first run that fails, is cancelled or cannot be merged, and skips nothing
+// it could have done: tickets that are not ready-for-agent, not committed or blocked by such a
+// ticket are skipped and listed. A run that asks a question waits for the person, as any run does.
+// It ends after maxTickets merged tickets or once its time is up (a running ticket may finish).
+// One pass runs at a time; its state is saved in .board/auto/<id>.json.
+
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { RunState } from "../engine/types.ts";
+import * as gitOps from "../exec/git.ts";
+import { TICKET_WORKFLOW, type Ticket, isDone, loadTickets, runForTicket } from "./backlog.ts";
+import { BOARD_DIR, type RunManager } from "./manager.ts";
+
+export const AUTO_DIR = "auto";
+export const DEFAULT_MAX_TICKETS = 10;
+export const DEFAULT_HOURS = 8;
+
+export type AutoStatus =
+  /** A ticket's run is active, or the next one is about to start */
+  | "running"
+  /** Stopped at a problem: a run failed or could not be merged; auto_resume once it is solved */
+  | "halted"
+  /** Nothing left to do: no ready ticket, or a limit reached */
+  | "finished"
+  /** Stopped by the person (its active run was cancelled) */
+  | "stopped"
+  /** The daemon stopped while the pass ran */
+  | "interrupted";
+
+export interface AutoTicket {
+  /** "<feature>/<NN>" */
+  id: string;
+  number: string;
+  title: string;
+  path: string;
+  result: "running" | "merged" | "skipped" | "failed";
+  run?: string;
+  /** Why skipped or failed */
+  reason?: string;
+  /** The merge commit on the collection branch */
+  commit?: string;
+}
+
+export interface AutoPass {
+  id: string;
+  feature: string;
+  /** The collection branch, auto/<feature>-<date> */
+  branch: string;
+  /** The branch it was created from (checked out in the repo at the start) */
+  from: string;
+  workflowPath: string;
+  maxTickets: number;
+  /** No ticket starts after this (ms) */
+  deadline: number;
+  startedAt: number;
+  endedAt?: number;
+  status: AutoStatus;
+  /** Why it halted, finished, stopped or was interrupted */
+  reason?: string;
+  /** The run of the ticket in progress */
+  current?: string;
+  /** Tickets started, merged, skipped or failed, in the order the pass met them */
+  tickets: AutoTicket[];
+}
+
+export interface AutoStartOptions {
+  maxTickets?: number;
+  hours?: number;
+}
+
+/**
+ * The next ticket of a feature to run, by number: open, ready-for-agent, committed, without a run
+ * of its own, and every blocker done in the checkout or merged in this pass. Returns the tickets
+ * it passed over on the way, with why.
+ */
+export function chooseNextTicket(
+  all: readonly Ticket[],
+  feature: string,
+  merged: ReadonlySet<string>,
+  runs: readonly RunState[],
+): { next?: Ticket; skipped: { ticket: Ticket; reason: string }[] } {
+  const tickets = all.filter((t) => t.feature === feature).sort((a, b) => Number(a.number) - Number(b.number) || a.number.localeCompare(b.number));
+  const skipped: { ticket: Ticket; reason: string }[] = [];
+  const skippedNumbers = new Set<string>();
+  for (const t of tickets) {
+    if (isDone(t) || merged.has(t.id)) continue;
+    const skip = (reason: string) => {
+      skipped.push({ ticket: t, reason });
+      skippedNumbers.add(t.number);
+    };
+    if (t.state === "waiting") {
+      skip(t.status ? `Status ${t.status}, not ready-for-agent` : "no Status, not ready-for-agent");
+      continue;
+    }
+    if (t.uncommitted) {
+      skip("not committed: runs see only committed files");
+      continue;
+    }
+    const open = t.openBlockers.filter((n) => !merged.has(`${feature}/${n}`));
+    if (open.length > 0) {
+      const passed = open.filter((n) => skippedNumbers.has(n));
+      skip(passed.length > 0 ? `blocked by ${open.join(", ")} (skipped)` : `blocked by ${open.join(", ")}`);
+      continue;
+    }
+    const run = runForTicket(t, runs);
+    if (run) {
+      skip(`has run ${run.id} (${run.status}) of its own`);
+      continue;
+    }
+    return { next: t, skipped };
+  }
+  return { skipped };
+}
+
+/** A branch name part from a feature folder name */
+const refPart = (name: string) => name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").replace(/\.\.+/g, ".") || "feature";
+
+const today = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+export interface AutoPilotOptions {
+  /** Clock (tests) */
+  now?: () => number;
+  /** Read the backlog (tests); default loadTickets of the repo */
+  tickets?: () => Promise<Ticket[]>;
+  log?: (message: string) => void;
+}
+
+/** The passes of a repo, driven by the runs' state changes in its RunManager */
+export class AutoPilot {
+  private readonly passes = new Map<string, AutoPass>();
+  private stepping = false;
+  private again = false;
+  private closed = false;
+  private readonly listeners = new Set<() => void>();
+  private readonly now: () => number;
+  private readonly manager: RunManager;
+  private readonly options: AutoPilotOptions;
+
+  constructor(manager: RunManager, options: AutoPilotOptions = {}) {
+    this.manager = manager;
+    this.options = options;
+    this.now = options.now ?? Date.now;
+  }
+
+  private get dir(): string {
+    return join(this.manager.repo, BOARD_DIR, AUTO_DIR);
+  }
+
+  /** Read the saved passes; one that was running when the daemon stopped is now interrupted */
+  load(): void {
+    if (!existsSync(this.dir)) return;
+    for (const file of readdirSync(this.dir).filter((f) => f.endsWith(".json"))) {
+      try {
+        const pass = JSON.parse(readFileSync(join(this.dir, file), "utf8")) as AutoPass;
+        if (!pass.id || !Array.isArray(pass.tickets)) continue;
+        if (pass.status === "running") {
+          pass.status = "interrupted";
+          pass.reason = "the daemon stopped while the pass ran";
+          pass.endedAt = this.now();
+          this.save(pass);
+        }
+        this.passes.set(pass.id, pass);
+      } catch {
+        // a broken file is left alone
+      }
+    }
+  }
+
+  /** All passes, newest first */
+  list(): AutoPass[] {
+    return [...this.passes.values()].sort((a, b) => b.startedAt - a.startedAt);
+  }
+
+  get(id: string): AutoPass | undefined {
+    return this.passes.get(id);
+  }
+
+  /** The running pass, if any */
+  get active(): AutoPass | undefined {
+    return this.list().find((p) => p.status === "running");
+  }
+
+  /** Called on every change of a pass */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Start a pass over a feature's tickets: create the collection branch from the checked-out
+   * branch and start the first ready ticket.
+   */
+  async start(feature: string, options: AutoStartOptions = {}): Promise<AutoPass> {
+    if (this.closed) throw new Error("The board is stopping");
+    if (!this.manager.usesGit) throw new Error("The autopilot needs a git repo");
+    const active = this.active;
+    if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
+    const maxTickets = options.maxTickets ?? DEFAULT_MAX_TICKETS;
+    const hours = options.hours ?? DEFAULT_HOURS;
+    if (!Number.isInteger(maxTickets) || maxTickets < 1) throw new Error("maxTickets must be a whole number of at least 1");
+    if (!Number.isFinite(hours) || hours <= 0) throw new Error("hours must be more than 0");
+    const tickets = await this.tickets();
+    const features = [...new Set(tickets.map((t) => t.feature))];
+    if (!features.includes(feature)) {
+      throw new Error(`No feature "${feature}" in the backlog${features.length ? ` (features: ${features.join(", ")})` : ""}`);
+    }
+    const workflow = this.manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW && !w.load.diagnostics.some((d) => d.level === "error"));
+    if (!workflow) throw new Error(`Workflow ${TICKET_WORKFLOW} not found or invalid`);
+    const from = await gitOps.currentBranch(this.manager.repo);
+
+    const start = this.now();
+    const stem = `auto/${refPart(feature)}-${today(start)}`;
+    let branch = stem;
+    for (let n = 2; await gitOps.branchExists(this.manager.repo, branch); n++) branch = `${stem}-${n}`;
+    await gitOps.git(this.manager.repo, ["branch", "--no-track", branch, from]);
+
+    const pass: AutoPass = {
+      id: randomBytes(3).toString("hex"),
+      feature,
+      branch,
+      from,
+      workflowPath: workflow.path,
+      maxTickets,
+      deadline: start + hours * 3_600_000,
+      startedAt: start,
+      status: "running",
+      tickets: [],
+    };
+    this.passes.set(pass.id, pass);
+    this.changed(pass);
+    this.log(`pass ${pass.id}: ${feature} on ${branch} (from ${from}), at most ${maxTickets} ticket(s), ${hours} h`);
+    await this.step();
+    return pass;
+  }
+
+  /** Stop a running pass; its active run is cancelled and stays on the board */
+  async stop(id: string): Promise<AutoPass> {
+    const pass = this.require(id);
+    if (pass.status !== "running") throw new Error(`Pass ${id} is ${pass.status}, not running`);
+    this.end(pass, "stopped", "stopped by you");
+    const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
+    if (run && (run.status === "running" || run.status === "waiting")) await this.manager.cancel(run.id);
+    return pass;
+  }
+
+  /**
+   * Continue a pass that halted, stopped or was interrupted: its run continues if it was
+   * interrupted or cancelled; a failed one is retried only after it was resumed or discarded.
+   */
+  async resume(id: string): Promise<AutoPass> {
+    if (this.closed) throw new Error("The board is stopping");
+    const pass = this.require(id);
+    if (pass.status === "running") throw new Error(`Pass ${id} is running already`);
+    if (pass.status === "finished") throw new Error(`Pass ${id} is finished: start a new one`);
+    const active = this.active;
+    if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
+    if (!(await gitOps.branchExists(this.manager.repo, pass.branch))) throw new Error(`The branch ${pass.branch} no longer exists`);
+    const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
+    if (run && (run.status === "interrupted" || run.status === "cancelled")) this.manager.resume(run.id);
+    pass.status = "running";
+    delete pass.reason;
+    delete pass.endedAt;
+    this.changed(pass);
+    this.log(`pass ${pass.id}: resumed`);
+    await this.step();
+    return pass;
+  }
+
+  /** Something changed on the board: let the running pass take its next step */
+  poke(): void {
+    if (this.active) void this.step();
+  }
+
+  /** The daemon stops: a running pass is interrupted, and nothing starts any more */
+  shutdown(): void {
+    this.closed = true;
+    for (const pass of this.passes.values()) if (pass.status === "running") this.end(pass, "interrupted", "the daemon stopped while the pass ran");
+  }
+
+  // ---------------------------------------------------------------- one step
+
+  /** Act on the running pass's state: wait, merge, halt, finish or start the next ticket */
+  private async step(): Promise<void> {
+    if (this.stepping) {
+      this.again = true;
+      return;
+    }
+    this.stepping = true;
+    try {
+      do {
+        this.again = false;
+        const pass = this.active;
+        if (pass && !this.closed) await this.advance(pass);
+      } while (this.again);
+    } finally {
+      this.stepping = false;
+    }
+  }
+
+  private async advance(pass: AutoPass): Promise<void> {
+    if (pass.current) {
+      const done = await this.settle(pass, pass.current);
+      if (!done) return;
+    }
+    if (pass.status !== "running") return;
+    const merged = pass.tickets.filter((t) => t.result === "merged");
+    if (merged.length >= pass.maxTickets) return this.end(pass, "finished", `${pass.maxTickets} ticket(s) merged, the limit`);
+    if (this.now() >= pass.deadline) return this.end(pass, "finished", "its time is up");
+
+    let tickets: Ticket[];
+    try {
+      tickets = await this.tickets();
+    } catch (err) {
+      if (this.stillRunning(pass)) this.end(pass, "halted", `Could not read the backlog: ${(err as Error).message}`);
+      return;
+    }
+    // stopped (or the daemon stopping) while the backlog was read: start nothing
+    if (!this.stillRunning(pass)) return;
+    const { next, skipped } = chooseNextTicket(tickets, pass.feature, new Set(merged.map((t) => t.id)), this.manager.list());
+    for (const { ticket, reason } of skipped) this.record(pass, ticket, { result: "skipped", reason });
+    if (!next) return this.end(pass, "finished", "no ready ticket left");
+
+    const title = `${next.number}: ${next.title}`;
+    try {
+      const run = await this.manager.createRun(pass.workflowPath, title, { task: title, ticket: next.path }, { base: pass.branch });
+      pass.current = run.id;
+      this.record(pass, next, { result: "running", run: run.id });
+      this.log(`pass ${pass.id}: ticket ${next.id} runs as ${run.id}`);
+      // stopped while the run was being created: it is cancelled like a run stop finds active
+      if (!this.stillRunning(pass)) await this.manager.cancel(run.id).catch(() => {});
+    } catch (err) {
+      if (!this.stillRunning(pass)) return;
+      this.record(pass, next, { result: "failed", reason: `could not start: ${(err as Error).message}` });
+      this.end(pass, "halted", `Ticket ${next.number} could not start: ${(err as Error).message}`);
+    }
+  }
+
+  /** The current run: wait while it is active, merge it when it succeeded, halt otherwise. True: go on */
+  private async settle(pass: AutoPass, runId: string): Promise<boolean> {
+    const entry = pass.tickets.find((t) => t.run === runId);
+    const run = this.manager.get(runId)?.state;
+    if (!run) {
+      // discarded or merged by hand, from the board or a tool
+      const closed = this.closedAs(runId);
+      if (entry) {
+        if (closed === "merged") this.update(pass, entry, { result: "merged", reason: "merged by hand" });
+        else this.update(pass, entry, { result: "failed", reason: `run ${runId} was ${closed ?? "removed"}` });
+      }
+      delete pass.current;
+      this.changed(pass);
+      return true;
+    }
+    if (run.status === "running" || run.status === "waiting") return false;
+    if (run.status !== "succeeded") {
+      if (entry) this.update(pass, entry, { result: "failed", reason: `run ${runId} ${run.status}` });
+      // a failed run cannot be resumed: discarding it lets the pass run the ticket afresh;
+      // an interrupted or cancelled one continues when the pass is resumed
+      const next = run.status === "failed" ? "discard it (d), then resume the pass to run the ticket again" : "resume the pass to continue it";
+      this.end(pass, "halted", `Run ${runId} (${run.title}) ${run.status}: ${next}`);
+      return false;
+    }
+    const blocker = this.manager.mergeBlocker(runId);
+    if (blocker) {
+      this.end(pass, "halted", `Run ${runId} (${run.title}) cannot be merged: ${blocker}`);
+      return false;
+    }
+    try {
+      await this.manager.merge(runId);
+    } catch (err) {
+      this.end(pass, "halted", `Merging run ${runId} (${run.title}) into ${pass.branch} failed: ${(err as Error).message}`);
+      return false;
+    }
+    const commit = (await gitOps.git(this.manager.repo, ["rev-parse", `refs/heads/${pass.branch}`]).catch(() => "")).trim();
+    if (entry) this.update(pass, entry, { result: "merged", ...(commit ? { commit } : {}) });
+    delete pass.current;
+    this.changed(pass);
+    this.log(`pass ${pass.id}: merged ${runId} into ${pass.branch}`);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- bookkeeping
+
+  private tickets(): Promise<Ticket[]> {
+    return this.options.tickets ? this.options.tickets() : loadTickets(this.manager.repo);
+  }
+
+  /** How a run that left the board was closed, from its saved file */
+  private closedAs(runId: string): string | undefined {
+    try {
+      const saved = JSON.parse(readFileSync(join(this.manager.repo, BOARD_DIR, "runs", `${runId}.json`), "utf8")) as RunState;
+      return saved.closed ?? (saved.merged ? "merged" : undefined);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Add or update the entry of a ticket */
+  private record(pass: AutoPass, ticket: Ticket, change: Partial<AutoTicket>): void {
+    const entry = pass.tickets.find((t) => t.id === ticket.id);
+    if (entry) return this.update(pass, entry, change);
+    pass.tickets.push({ id: ticket.id, number: ticket.number, title: ticket.title, path: ticket.path, result: "running", ...change });
+    this.changed(pass);
+  }
+
+  private update(pass: AutoPass, entry: AutoTicket, change: Partial<AutoTicket>): void {
+    const before = JSON.stringify(entry);
+    if (change.result !== "skipped" && change.result !== "failed") delete entry.reason;
+    Object.assign(entry, change);
+    // the skipped tickets are recorded again on every step: save only what changed
+    if (JSON.stringify(entry) !== before) this.changed(pass);
+  }
+
+  /** End a running pass; one that ended meanwhile (stopped while a step awaited) keeps how it ended */
+  private end(pass: AutoPass, status: Exclude<AutoStatus, "running">, reason: string): void {
+    if (pass.status !== "running") return;
+    pass.status = status;
+    pass.reason = reason;
+    pass.endedAt = this.now();
+    this.changed(pass);
+    this.log(`pass ${pass.id}: ${status}, ${reason}`);
+  }
+
+  private stillRunning(pass: AutoPass): boolean {
+    return pass.status === "running" && !this.closed;
+  }
+
+  private require(id: string): AutoPass {
+    const pass = this.passes.get(id);
+    if (!pass) throw new Error(`No pass ${id}`);
+    return pass;
+  }
+
+  private changed(pass: AutoPass): void {
+    this.save(pass);
+    for (const listener of this.listeners) listener();
+  }
+
+  private save(pass: AutoPass): void {
+    try {
+      this.manager.ensureBoardDirs();
+      mkdirSync(this.dir, { recursive: true });
+      const file = join(this.dir, `${pass.id}.json`);
+      writeFileSync(`${file}.tmp`, `${JSON.stringify(pass, null, 2)}\n`);
+      renameSync(`${file}.tmp`, file);
+    } catch (err) {
+      this.log(`pass ${pass.id}: could not save: ${(err as Error).message}`);
+    }
+  }
+
+  private log(message: string): void {
+    this.options.log?.(message);
+  }
+}

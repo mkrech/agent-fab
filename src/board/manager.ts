@@ -309,7 +309,8 @@ export class RunManager implements Board {
     this.notify();
   }
 
-  private ensureBoardDirs(): void {
+  /** Create .board/runs and .board/sessions, and keep the board's state out of git */
+  ensureBoardDirs(): void {
     mkdirSync(join(this.boardDir, "runs"), { recursive: true });
     mkdirSync(join(this.boardDir, "sessions"), { recursive: true });
     this.ensureExcludes();
@@ -323,7 +324,7 @@ export class RunManager implements Board {
       if (!exclude) return;
       mkdirSync(dirname(exclude), { recursive: true });
       const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-      const wanted = ["/.board/runs/", "/.board/sessions/", "/.board/lock", "/.board/lock.takeover", "/.board/daemon.log"];
+      const wanted = ["/.board/runs/", "/.board/sessions/", "/.board/auto/", "/.board/lock", "/.board/lock.takeover", "/.board/daemon.log"];
       // a worktree directory inside the repo must not show up as untracked in the main checkout
       const dir = this.worktreeDir;
       if (dir) {
