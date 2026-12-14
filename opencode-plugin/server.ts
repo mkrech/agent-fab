@@ -6,6 +6,8 @@
 //   board_merge          tool: merge a finished run into its base branch, after the user allows it
 //   board_discard        tool: discard a finished run (or finish a delivered one), after the user allows it
 //   board_cancel         tool: cancel an active run, keeping its worktree, after the user allows it
+//   board_diff           tool: a run's changes against its base branch
+//   board_log            tool: a run's stages, last agent response and command output
 // Boards are found through their control sockets (src/control/), so any agent-fab started anywhere on
 // this machine is reachable. When opencode runs in a repo set up for agent-fab (it has .board/) whose
 // daemon is not running, the tools start it first (AGENT_FAB_AUTOSTART=0 turns that off).

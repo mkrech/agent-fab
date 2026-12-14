@@ -1,6 +1,7 @@
 // board_merge, board_discard and board_cancel of the pi extension (and with them the opencode plugin,
 // which offers the same BOARD_TOOLS): they act through the repo's daemon after the user confirms,
-// and refuse what the board's keys refuse. A real daemon on a git repo, fake pi.
+// and refuse what the board's keys refuse. board_diff, board_log and board_status only read.
+// A real daemon on a git repo, fake pi.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,7 +11,8 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
 import { RunManager } from "../src/board/manager.ts";
-import { socketPath } from "../src/control/protocol.ts";
+import { formatRun } from "../src/control/board-tools.ts";
+import { type RunSummary, socketPath } from "../src/control/protocol.ts";
 import { startControlServer } from "../src/control/server.ts";
 import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
@@ -173,6 +175,8 @@ describe("board_merge", () => {
     assert.match(stale, /is not merged: main has \d+ new commit\(s\) since it started\. .*update it on the board with u/);
     assert.deepEqual(notAsked, []);
     assert.ok(existsSync(beta.worktree));
+    // board_status shows it from now on
+    assert.match(await call("board_status", {}), new RegExp(`#${beta.id} .*\\n(.*\\n)*?     ⚠ main moved \\(\\+\\d+\\): update it on the board with u before merging`));
     await call("board_discard", { run: beta.id });
   });
 
@@ -248,6 +252,85 @@ describe("board_cancel", () => {
   });
 });
 
+describe("board_diff, board_log and board_status", () => {
+  it("show a run's changes, stages and last output, and what stands in the way of merging it", { timeout: 30_000 }, async () => {
+    const run = await startRun("epsilon");
+    // the board counts the diff after the run finished
+    await waitFor(() => manager.get(run.id)?.state.diff?.files === 1);
+
+    assert.equal(await call("board_diff", { run: run.id, stat: true }), `agent-fab app · #${run.id} epsilon against main: 1 file(s), +1 −0`);
+    const diff = await call("board_diff", { run: run.id });
+    assert.match(diff, new RegExp(`^agent-fab app · #${run.id} epsilon against main \\(1 file\\(s\\), \\+1 −0\\)\\n\\n`));
+    assert.match(diff, /epsilon\.txt/);
+    assert.match(diff, /^\+epsilon$/m);
+
+    // a large diff is cut; uncommitted changes to the run's files count too
+    writeFileSync(join(run.worktree, "epsilon.txt"), "x".repeat(100).concat("\n").repeat(400));
+    const big = await call("board_diff", { run: run.id });
+    assert.match(big, /\(cut: the first 20000 of \d+ characters; stat=true gives the size only, or look at the worktree /);
+    assert.ok(big.length < 20_500);
+
+    const log = await call("board_log", { run: run.id });
+    assert.match(log, new RegExp(`^agent-fab app\\n  #${run.id} \\[Merge\\] epsilon — Mini › exit \\(succeeded\\)`));
+    assert.match(log, /     goal: epsilon\n     workflow: .*mini\.dot\n     time: \d+s active, finished \d{4}-\d\d-\d\d \d\d:\d\d UTC · cost \$0\.00, 0 tokens/);
+    assert.match(log, new RegExp(`     branch: ${run.branch} \\(from main\\) in ${run.worktree}`));
+    assert.match(log, /Stages \(3\):\n  ✓ start — start, visit 1, \d+s.*\n  ✓ implement — agent, visit 1, \d+s.*\n  ✓ exit — exit/);
+    assert.match(log, /Last agent response \(implement\):\ndone/);
+    assert.match(await call("board_log", { run: run.id, stages: 1 }), /Stages \(the last 1 of 3\):\n  ✓ exit/);
+
+    // one run in board_status: branch, diff, base once checked, and where to look further
+    await manager.needsUpdate(run.id);
+    const one = await call("board_status", { run: run.id });
+    assert.match(one, new RegExp(`     branch: ${run.branch} \\(from main\\) in ${run.worktree}`));
+    assert.match(one, /     diff: 1 file\(s\), \+1 −0\n     up to date with main\n     board_log shows its stages and last output, board_diff its changes/);
+
+    // a worktree removed by hand: board_status says so, board_diff has nothing to show
+    rmSync(run.worktree, { recursive: true, force: true });
+    assert.match(await call("board_status", { run: run.id }), new RegExp(`⚠ the worktree ${run.worktree} is gone: discard the run \\(board_discard\\)`));
+    assert.match(await call("board_diff", { run: run.id }), /\(worktree no longer exists\)/);
+    await call("board_discard", { run: run.id });
+  });
+
+  it("names why a finished run cannot be merged", { timeout: 30_000 }, async () => {
+    const run = await startRun("held blocked");
+    await call("board_cancel", { run: run.id });
+    await waitFor(() => status(run.id) === "cancelled");
+    assert.match(
+      await call("board_status", {}),
+      new RegExp(`#${run.id} \\[Merge\\] held blocked .*\\(cancelled\\)\\n(.*\\n)*?     cannot merge: Only successfully finished runs or runs with a published version can be merged`),
+    );
+    await assert.rejects(call("board_log", { run: "nope42" }), /No run #nope42 on the running boards/);
+    await call("board_discard", { run: run.id });
+  });
+});
+
+describe("formatRun", () => {
+  const run = (over: Partial<RunSummary>): RunSummary => ({
+    id: "a1b2c3",
+    title: "t",
+    repoName: "app",
+    workflow: "Mini",
+    status: "succeeded",
+    column: "merge",
+    cost: 0,
+    tokens: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    base: { branch: "main", behind: 0, conflicts: [] },
+    ...over,
+  });
+  const text = (over: Partial<RunSummary>) => formatRun(run(over), false).join("\n");
+
+  it("shows the base check only where the board's card does: finished runs merged locally", () => {
+    assert.match(text({}), /up to date with main/);
+    assert.match(text({ base: { branch: "main", behind: 2, conflicts: ["a.ts"] } }), /⚠ main moved \(\+2\), conflicts in a\.ts: update it/);
+    // being delivered, or delivered as a request: an older check says nothing
+    assert.doesNotMatch(text({ status: "running", column: "verify", base: { branch: "main", behind: 2, conflicts: [] } }), /main/);
+    assert.doesNotMatch(text({ prUrl: "https://github.com/o/r/pull/1" }), /up to date/);
+    assert.doesNotMatch(text({ base: undefined }), /up to date|moved/);
+  });
+});
+
 describe("board actions on a board without a daemon", () => {
   it("say to use the board itself", async () => {
     const other = join(root, "nodaemon", "app");
@@ -257,7 +340,12 @@ describe("board actions on a board without a daemon", () => {
     try {
       const s = await m.createRun(workflow, "solo", { task: "solo" });
       await waitFor(() => m.get(s.id)?.state.status === "succeeded");
-      await assert.rejects(call("board_discard", { run: s.id, board: "nodaemon/app" }), /runs without a daemon \(agent-fab --no-daemon\): merge, discard and cancel its runs on the board itself/);
+      await assert.rejects(call("board_discard", { run: s.id, board: "nodaemon/app" }), /runs without a daemon \(agent-fab --no-daemon\): do this on the board itself/);
+      await assert.rejects(call("board_diff", { run: s.id, board: "nodaemon/app" }), /runs without a daemon/);
+      // its log needs no daemon; the demo has no worktrees to look for
+      const log = await call("board_log", { run: s.id, board: "nodaemon/app" });
+      assert.match(log, /Stages \(3\):/);
+      assert.doesNotMatch(log, /worktree .* is gone/);
     } finally {
       await m.shutdown();
       await server.close();

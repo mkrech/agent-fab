@@ -12,13 +12,15 @@ pi update --extensions          # later, after a new agent-fab release (pi updat
 | footer | `◆ <repo>: 2 running · 1 waiting` for the running boards |
 | notification | every new question: `agent-fab <repo> #<run> waits: Accept plan? (<title>)` |
 | `/board [repo]` | one line per run of the running boards, waiting runs first with their question, then the [backlog](backlog.md) (● = startable) |
-| tool `board_status` | the same for the model, with the backlog; with `run` the full context of a question (e.g. the plan), with `ticket` one ticket in full |
+| tool `board_status` | the same for the model, with the backlog; per run its changes (files, ±lines), whether its base branch moved, why it cannot be merged yet and whether its worktree is gone; with `run` also its branch and worktree and the full context of a question (e.g. the plan), with `ticket` one ticket in full |
 | tool `board_answer` | answer a run's open question: `choice` (shortcut or option text) and/or `text` (free text, or a note along with the choice); pi asks you to confirm first |
 | tool `board_start_ticket` | start a run for a ready ticket (`calc/03`, `03` or its path), like `s` on the board; pi asks you to confirm first |
 | tool `board_create_ticket` | add a ticket to the backlog, like `n` on the board: title, what to build, acceptance criteria, blockers (numbers), feature; agent-fab writes the format, takes the next number and commits only that file; pi asks you to confirm first |
 | tool `board_merge` | merge a finished run into its base branch, like `m` on the board; the confirmation names what is merged (the branch with its ±lines, or the last published version), the worktree and branch that are removed. A run whose base branch moved is not merged: update it with `u` on the board first |
 | tool `board_discard` | discard a finished run, like `d`: worktree and branch are deleted, nothing is merged; with `as=delivered` it finishes a run delivered as a pull/merge request that was merged; pi asks you to confirm first |
 | tool `board_cancel` | cancel a running or waiting run, like `x`; the worktree is kept, resume the run with `r` on the board; pi asks you to confirm first |
+| tool `board_diff` | a run's changes against its base branch, like `D` on the board (cut after 20k characters); `stat=true` gives only files and ±lines |
+| tool `board_log` | how a run went, like its detail view on the board: every stage with outcome, duration, model and route, time, cost and versions, the last agent response and the last command output; `stages=N` shows only the last N stages |
 
 Boards are named after their repo; repos with the same name get as many parent directories as it takes (`work/app`, `private/app`), demo boards are `demo`, `demo 2`, … The tools' `board` parameter takes that name, the repo name or the path. A run id that exists on two boards is not answered until you name the board.
 

@@ -18,8 +18,8 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { DONE_STATUSES, runForTicket, type Ticket } from "../board/backlog.ts";
 import { columnFor, type Column } from "../board/columns.ts";
-import { prUrlOf } from "../engine/state.ts";
-import type { LogEntry, PendingQuestion, RunState } from "../engine/types.ts";
+import { mergeStateBlocker, prUrlOf } from "../engine/state.ts";
+import type { LogEntry, PendingQuestion, RunState, StageRecord } from "../engine/types.ts";
 import type { ModelCheckState } from "../board/manager.ts";
 import { fabEnv } from "../env.ts";
 
@@ -120,8 +120,15 @@ export interface RunSummary {
   tokens: number;
   diff?: { files: number; added: number; removed: number };
   prUrl?: string;
-  /** Base branch moved since the run started: commits it lacks and files that would conflict */
+  /**
+   * How the run branch stands against its base, once the board checked it (finished runs): commits
+   * of the base it lacks and files that would conflict; behind 0 means up to date
+   */
   base?: { branch: string; behind: number; conflicts: string[] };
+  /** Why m cannot merge the run, for runs in the Merge column (older daemons leave it out) */
+  mergeBlocker?: string;
+  /** The run's worktree is no longer on disk (removed by hand, or by git worktree prune) */
+  worktreeGone?: boolean;
   /** The run's branch and worktree, and the branch it merges into (older daemons leave them out) */
   branch?: string;
   baseBranch?: string;
@@ -132,7 +139,49 @@ export interface RunSummary {
   updatedAt: number;
 }
 
-export function summarizeRun(s: RunState): RunSummary {
+/** Longest agent response and command output a RunDetails carries (their ends) */
+const MAX_LOG_TEXT = 8000;
+
+const tail = (text: string) => (text.length > MAX_LOG_TEXT ? `… (cut, ${text.length} characters in all)\n${text.slice(-MAX_LOG_TEXT)}` : text);
+
+/** A run in full for board_log: its stages, the last agent response and the last command output (ends) */
+export interface RunDetails {
+  run: RunSummary;
+  goal: string;
+  workflowPath: string;
+  history: StageRecord[];
+  lastResponse?: { nodeId: string; text: string };
+  commandOutput?: string;
+  /** Net runtime so far, without pauses */
+  activeMs: number;
+  budgetMs?: number;
+  resumes?: number;
+  versions?: { n: number; tag: string }[];
+  finishedAt?: number;
+}
+
+export function runDetails(s: RunState, worktreeExists?: boolean, now = Date.now()): RunDetails {
+  const details: RunDetails = {
+    run: summarizeRun(s, worktreeExists),
+    goal: s.goal,
+    workflowPath: s.workflowPath,
+    history: s.history,
+    // as elapsedOf in the runner, which this module does not load
+    activeMs: (s.activeMs ?? 0) + (s.activeSince !== undefined && s.finishedAt === undefined ? Math.max(0, now - s.activeSince) : 0),
+  };
+  const llm = s.history.findLast((st) => (st.type === "agent" || st.type === "prompt") && typeof s.context[`response.${st.nodeId}`] === "string");
+  if (llm) details.lastResponse = { nodeId: llm.nodeId, text: tail(s.context[`response.${llm.nodeId}`] as string) };
+  const out = s.context["command.output"];
+  if (typeof out === "string" && out !== "") details.commandOutput = tail(out);
+  if (s.budgetMs !== undefined) details.budgetMs = s.budgetMs;
+  if (s.resumes) details.resumes = s.resumes;
+  if (s.versions?.length) details.versions = s.versions.map((v) => ({ n: v.n, tag: v.tag }));
+  if (s.finishedAt !== undefined) details.finishedAt = s.finishedAt;
+  return details;
+}
+
+/** worktreeExists: whether the run's worktree is on disk (left out: not checked, e.g. the demo) */
+export function summarizeRun(s: RunState, worktreeExists?: boolean): RunSummary {
   const summary: RunSummary = {
     id: s.id,
     title: s.title,
@@ -155,7 +204,12 @@ export function summarizeRun(s: RunState): RunSummary {
   if (s.diff) summary.diff = { ...s.diff };
   const pr = prUrlOf(s);
   if (pr) summary.prUrl = pr;
-  if (s.baseStatus && s.baseStatus.behind > 0) summary.base = { branch: s.baseBranch, behind: s.baseStatus.behind, conflicts: [...s.baseStatus.conflicts] };
+  if (s.baseStatus) summary.base = { branch: s.baseBranch, behind: s.baseStatus.behind, conflicts: [...s.baseStatus.conflicts] };
+  if (summary.column === "merge") {
+    const blocker = mergeStateBlocker(s);
+    if (blocker) summary.mergeBlocker = blocker;
+  }
+  if (worktreeExists === false) summary.worktreeGone = true;
   const q = s.pending;
   if (q) {
     summary.question = {
