@@ -1028,7 +1028,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       "Use board_auto_start only when the user asks to work through a feature's tickets unattended (e.g. overnight); never start it on your own.",
       "Pass maxTickets and hours only when the user names a limit.",
       "If it says a pass is not taken over yet, tell the user and let them decide: never merge, deliver or discard that pass on your own to make room.",
-      "An open pass that merged no ticket does not stand in the way: the new pass discards it, and the plan the user confirms says so.",
+      "An open pass that merged no ticket does not stand in the way: the new pass discards it, and the plan the user confirms says so. If its run is still on the board, ask the user whether to discard that run or resume the pass; never discard the run on your own.",
     ],
     parameters: Type.Object({
       feature: Type.String({ description: "Feature folder under .scratch, e.g. calc" }),

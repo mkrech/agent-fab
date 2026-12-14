@@ -14,7 +14,7 @@ import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { autopilotBadge, heldByPass, openPass, orderBacklog, passKeys, renderAutopilot } from "./autopilot-view.ts";
-import { type AutoAction, type AutoPass, describePlan, heldTickets } from "../board/auto.ts";
+import { type AutoAction, type AutoPass, describePlan, emptyPass, heldTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
 import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
 import { ConfirmDialog, type Dialog, InputDialog, NewRunDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
@@ -803,7 +803,10 @@ export class BoardApp implements Component, Focusable {
     else if (!pass) return;
     else if (data === "x" && can.stop) this.confirmPass(pass, "stop");
     else if (data === "r" && can.resume) this.confirmPass(pass, "resume");
-    else if (data === "m" && can.takeOver) this.confirmPass(pass, "merge");
+    // merged nothing: there is nothing to merge or deliver (the footer offers only d)
+    else if ((data === "m" || data === "p") && can.takeOver && emptyPass(pass)) {
+      this.notify(`Pass ${pass.id} merged no ticket: nothing to take over; d discards it, s starts a new one`, "error");
+    } else if (data === "m" && can.takeOver) this.confirmPass(pass, "merge");
     else if (data === "p" && can.takeOver) this.confirmPass(pass, "deliver");
     else if (data === "d" && can.takeOver) this.confirmPass(pass, "discard");
     else if ((data === "m" || data === "p" || data === "d") && can.runFirst && run) {
