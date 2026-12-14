@@ -276,6 +276,8 @@ describe("the autopilot on the board", () => {
       app.handleInput("y");
       await until(() => daemon.auto.get(pass.id)!.closed === "merged", "the merge");
       await until(() => /merged into main/.test(screen(app)), "the overview after the merge");
+      await until(() => screen(app).includes(`✓ Pass ${pass.id} merged into main`), "the message");
+      assert.equal(backlog.get("ui/01")?.status, "resolved", "read again before the message, not up to 2 s later");
       assert.equal(readFileSync(join(repo, "done-01.txt"), "utf8"), "done\n");
       assert.doesNotMatch(screen(app), /m merge/, "taken over: nothing left to do with it");
     } finally {

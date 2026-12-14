@@ -838,6 +838,9 @@ export class BoardApp implements Component, Focusable {
         if (action === "deliver") this.notify(`Pass ${pass.id}: pushing ${pass.branch} and opening the request …`);
         void this.attempt(async () => {
           const after = await autopilot.act(action, pass.id);
+          // taken over: its tickets are no longer held; read them now (resolved after a merge,
+          // open again after a discard) instead of showing them as open for up to two seconds
+          if (action !== "stop" && action !== "resume") await this.backlog.refresh().catch(() => undefined);
           this.notify(`Pass ${pass.id} ${done}${after.prUrl && action === "deliver" ? ` as ${after.prUrl}` : ""}`);
         });
       },
