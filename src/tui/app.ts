@@ -48,7 +48,6 @@ export interface AppOptions {
   layout?: "list" | "board";
 }
 
-
 /** Whether the list shows zebra lines: on unless .board/config.json says "zebra": false (an invalid file shows them) */
 function zebraOn(repo: string): boolean {
   try {
@@ -57,6 +56,7 @@ function zebraOn(repo: string): boolean {
     return true;
   }
 }
+
 export class BoardApp implements Component, Focusable {
   focused = false;
   private readonly manager: Board;
