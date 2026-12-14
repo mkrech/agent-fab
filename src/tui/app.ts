@@ -1,5 +1,6 @@
-// The TUI application: one component that draws board, detail, watch or diff depending on the view
-// and overlays dialogs. Rendered with pi-tui on the alternate screen.
+// The TUI application: one component that draws the list (or the kanban board behind v), detail,
+// watch or diff depending on the view and overlays dialogs. Rendered with pi-tui on the alternate
+// screen.
 
 import { Input, type Component, type Focusable, type Terminal, type TUI, matchesKey } from "@earendil-works/pi-tui";
 import { homedir } from "node:os";
@@ -11,6 +12,7 @@ import type { RunState } from "../engine/types.ts";
 import { DEFAULT_FEATURE, createTicket, parseBlockers, splitList, ticketFeatures } from "../board/new-ticket.ts";
 import { loadWorkflowFile } from "../workflow/load.ts";
 import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
+import { type ListRow, buildRows, featureId, findRow, listKeys, nextWanting, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { autopilotBadge, heldByPass, openPass, orderBacklog, passKeys, renderAutopilot } from "./autopilot-view.ts";
@@ -41,6 +43,8 @@ export interface AppOptions {
   onStop?: () => void;
   /** Tickets for the backlog column; default: the ticket files under .scratch in the manager's repo */
   backlog?: Backlog;
+  /** The main view: the list (default) or the kanban board; v switches */
+  layout?: "list" | "board";
 }
 
 export class BoardApp implements Component, Focusable {
@@ -52,8 +56,14 @@ export class BoardApp implements Component, Focusable {
   private readonly onQuit: () => void;
   private readonly onStop: (() => void) | undefined;
   private readonly backlog: Backlog;
-  /** t: every done ticket in the backlog, not only the recent ones */
+  /** t: every done ticket in the backlog, not only the recent ones; in the list: each feature's done tickets */
   private allDone = false;
+  /** The main view; v switches between the list and the kanban board */
+  private layout: "list" | "board";
+  /** Features folded or unfolded by hand in the list (space) */
+  private readonly folds = new Map<string, boolean>();
+  /** Position of the selected line in the list, so the neighbour takes over when that line leaves */
+  private listIndex = 0;
   private view: View = { kind: "board" };
   private dialog: Dialog | undefined;
   private selectedId: string | undefined;
@@ -75,6 +85,7 @@ export class BoardApp implements Component, Focusable {
     this.onQuit = options.onQuit;
     this.onStop = options.onStop;
     this.backlog = options.backlog ?? new Backlog(this.manager.repo, { noGit: this.demo });
+    this.layout = options.layout ?? "list";
     this.steerInput.focused = true;
     // ?.: headless terminals (snapshot script, tests) have neither
     this.status = new BoardStatusReporter({
@@ -116,10 +127,54 @@ export class BoardApp implements Component, Focusable {
     return orderBacklog(this.backlog.board({ allDone: this.allDone }), heldByPass(this.passes()));
   }
 
-  /** The selected ticket, if the selection is in the backlog */
+  /** The selected ticket: in the backlog column, or on the list's selected line */
   private selectedTicket(): Ticket | undefined {
+    if (this.layout === "list") {
+      const row = this.currentLine();
+      return row?.kind === "ticket" ? row.ticket : undefined;
+    }
     if (BOARD_COLUMNS[this.selectedColumn]?.id !== "backlog" || !this.selectedId) return undefined;
     return this.backlog.get(this.selectedId);
+  }
+
+  /** The feature of the selection: of the selected ticket, or of the list's selected line */
+  private selectedFeature(): string | undefined {
+    return this.layout === "list" ? rowFeature(this.currentLine()) : this.selectedTicket()?.feature;
+  }
+
+  // ---------------------------------------------------------------- Selection in the list
+
+  private rows(): ListRow[] {
+    return buildRows({ tickets: this.backlog.all(), runs: this.manager.list(), passes: this.passes(), allDone: this.allDone, filter: this.filter, folds: this.folds });
+  }
+
+  /**
+   * Keep the list's selection on a line: the same line (a run selected elsewhere finds the line it
+   * is on), else the line now at its position. Until a line was selected the first one is, without
+   * holding on to it: runs show before the tickets are read, and the top should stay the top.
+   */
+  private syncListSelection(rows: readonly ListRow[]): number {
+    let index = findRow(rows, this.selectedId);
+    if (index === -1 && rows.length > 0) {
+      index = Math.min(this.selectedId === undefined ? 0 : this.listIndex, rows.length - 1);
+      if (!selectable(rows[index]!)) index = stepRow(rows, index, index === rows.length - 1 ? -1 : 1);
+    }
+    const row = rows[index];
+    if (this.selectedId !== undefined) this.selectedId = row?.id;
+    this.listIndex = Math.max(0, index);
+    return row ? index : -1;
+  }
+
+  private currentLine(): ListRow | undefined {
+    const rows = this.rows();
+    return rows[this.syncListSelection(rows)];
+  }
+
+  private selectListRow(rows: readonly ListRow[], index: number): void {
+    const row = rows[index];
+    if (!row) return;
+    this.selectedId = row.id;
+    this.listIndex = index;
   }
 
   private get selection(): Selection {
@@ -147,8 +202,9 @@ export class BoardApp implements Component, Focusable {
     this.selection = moveRow(cards, syncSelection(cards, this.selection), dir);
   }
 
-  /** Run of the board's selection; undefined in the backlog, where the selection is a ticket */
+  /** Run of the selection; undefined in the backlog, where the selection is a ticket; in the list: the line's run */
   private selectedRunId(): string | undefined {
+    if (this.layout === "list") return rowRun(this.currentLine())?.id;
     return BOARD_COLUMNS[this.selectedColumn]?.id === "backlog" ? undefined : this.selectedId;
   }
 
@@ -165,7 +221,7 @@ export class BoardApp implements Component, Focusable {
    */
   private openNewTicket(): void {
     const features = ticketFeatures(this.manager.repo);
-    const feature = this.selectedTicket()?.feature ?? features[0] ?? DEFAULT_FEATURE;
+    const feature = this.selectedFeature() ?? features[0] ?? DEFAULT_FEATURE;
     const dialog: NewTicketDialog = new NewTicketDialog(
       features,
       feature,
@@ -677,19 +733,18 @@ export class BoardApp implements Component, Focusable {
 
   private handleBoardInput(data: string): void {
     if (this.filterActive) {
-      if (matchesKey(data, "escape")) {
-        this.filterActive = false;
-        this.filter = "";
-      } else if (matchesKey(data, "enter")) {
-        this.filterActive = false;
-      } else if (matchesKey(data, "backspace")) {
-        this.filter = this.filter.slice(0, -1);
-      } else if (data.length === 1 && data >= " ") {
-        this.filter += data;
-      }
-      this.syncSelection();
+      this.handleFilterInput(data);
       return;
     }
+    if (data === "v") {
+      this.switchLayout();
+      return;
+    }
+    if (this.layout === "list") {
+      this.handleListInput(data);
+      return;
+    }
+    if (this.handleGlobalKey(data)) return;
     if (matchesKey(data, "left") || data === "h") this.moveColumn(-1);
     else if (matchesKey(data, "right") || data === "l") this.moveColumn(1);
     else if (matchesKey(data, "up") || data === "k") this.moveRow(-1);
@@ -699,19 +754,89 @@ export class BoardApp implements Component, Focusable {
       if (ticket) this.openTicket(ticket);
       else this.openDetail(this.selectedRunId());
     } else if (data === "s" && this.selectedTicket()) this.startTicket(this.selectedTicket());
-    else if (data === "n") this.openNewTicket();
+    else this.handleCommonRunKeys(data, this.selectedRunId());
+  }
+
+  /** v: the list or the kanban board; the selected ticket or run stays selected where it can */
+  private switchLayout(): void {
+    this.layout = this.layout === "list" ? "board" : "list";
+    if (this.layout === "board") this.syncSelection();
+  }
+
+  /** Keys that work the same in the list and on the board; true if handled */
+  private handleGlobalKey(data: string): boolean {
+    if (data === "n") this.openNewTicket();
     else if (data === "N") this.openNewRun();
-    else if (data === "t") {
-      this.allDone = !this.allDone;
-      this.syncSelection();
-    }
+    else if (data === "t") this.allDone = !this.allDone;
     else if (data === "c") void this.recheckModels();
     else if (data === "A") this.openAutopilot();
     else if (data === "/") this.filterActive = true;
     else if (matchesKey(data, "escape")) this.filter = "";
     else if (data === "q") this.confirmQuit();
     else if (data === "Q" && this.onStop) this.confirmStop(this.onStop);
-    else this.handleCommonRunKeys(data, this.selectedRunId());
+    else return false;
+    if (this.layout === "board") this.syncSelection();
+    return true;
+  }
+
+  private handleListInput(data: string): void {
+    const rows = this.rows();
+    const index = this.syncListSelection(rows);
+    const row = rows[index];
+    if (matchesKey(data, "up") || data === "k") this.selectListRow(rows, stepRow(rows, index, -1));
+    else if (matchesKey(data, "down") || data === "j") this.selectListRow(rows, stepRow(rows, index, 1));
+    else if (matchesKey(data, "tab")) this.selectListRow(rows, nextWanting(rows, index));
+    else if (data === " " && rowFeature(row)) this.toggleFold(rowFeature(row)!, rows);
+    else if (row?.kind === "feature" && this.handleFeatureKey(data, row)) return;
+    else if (row?.kind === "done" && matchesKey(data, "enter")) this.allDone = !this.allDone;
+    else if (row?.kind === "ticket" && !row.run && matchesKey(data, "enter")) this.openTicket(row.ticket);
+    else if (row?.kind === "ticket" && data === "i") this.openTicket(row.ticket);
+    else if (row?.kind === "ticket" && !row.run && data === "s") this.startTicket(row.ticket);
+    else if (matchesKey(data, "enter")) this.openDetail(rowRun(row)?.id);
+    else if (this.handleGlobalKey(data)) return;
+    else this.handleCommonRunKeys(data, rowRun(row)?.id);
+  }
+
+  /** space: fold or unfold a feature; folding moves the selection to its head line */
+  private toggleFold(feature: string, rows: readonly ListRow[]): void {
+    const head = rows.find((r) => r.kind === "feature" && r.feature === feature);
+    const folded = head?.kind === "feature" ? head.folded : false;
+    this.folds.set(feature, !folded);
+    if (!folded) this.selectedId = featureId(feature);
+  }
+
+  /** Keys on a feature's head line: its autopilot pass, or a new one over the feature; true if handled */
+  private handleFeatureKey(data: string, row: Extract<ListRow, { kind: "feature" }>): boolean {
+    const pass = row.pass;
+    if (matchesKey(data, "enter")) {
+      if (pass) {
+        const at = this.passes().findIndex((p) => p.id === pass.id);
+        this.view = { kind: "autopilot", selected: Math.max(0, at), scroll: 0 };
+      } else this.toggleFold(row.feature, this.rows());
+      return true;
+    }
+    if (data === "s") {
+      this.startAutopilot(row.feature);
+      return true;
+    }
+    if (!pass) return false;
+    const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
+    return this.passKey(data, pass, run);
+  }
+
+  /** Typing the search (/): esc clears it, enter keeps it */
+  private handleFilterInput(data: string): void {
+    if (matchesKey(data, "escape")) {
+      this.filterActive = false;
+      this.filter = "";
+    } else if (matchesKey(data, "enter")) {
+      this.filterActive = false;
+    } else if (matchesKey(data, "backspace")) {
+      this.filter = this.filter.slice(0, -1);
+    } else if (data.length === 1 && data >= " ") {
+      this.filter += data;
+    }
+    if (this.layout === "board") this.syncSelection();
   }
 
   // ---------------------------------------------------------------- Autopilot
@@ -736,10 +861,10 @@ export class BoardApp implements Component, Focusable {
     else this.startAutopilot();
   }
 
-  /** The feature a new pass goes over: the selected ticket's, else the only one with ready tickets */
+  /** The feature a new pass goes over: the selected one's, else the only one with ready tickets */
   private autopilotFeature(): string | undefined {
-    const selected = this.selectedTicket();
-    if (selected) return selected.feature;
+    const selected = this.selectedFeature();
+    if (selected) return selected;
     const held = heldTickets(this.passes());
     const ready = [...new Set(this.backlog.all().filter((t) => t.state === "ready" && !t.uncommitted && !held.has(t.id)).map((t) => t.feature))];
     if (ready.length === 1) return ready[0];
@@ -750,11 +875,15 @@ export class BoardApp implements Component, Focusable {
     return undefined;
   }
 
-  /** Show the plan of a pass over the feature, start it on yes */
-  private startAutopilot(): void {
+  /** Show the plan of a pass over the feature (default: the selection's), start it on yes */
+  private startAutopilot(over?: string): void {
     const autopilot = this.manager.autopilot;
-    const feature = autopilot && this.autopilotFeature();
-    if (!autopilot || !feature) return;
+    if (!autopilot) {
+      this.notify("The autopilot runs in the repo's daemon; this board has none (demo or --no-daemon)", "error");
+      return;
+    }
+    const feature = over ?? this.autopilotFeature();
+    if (!feature) return;
     void this.attempt(async () => {
       const plan = await autopilot.preview(feature);
       if (plan.order.length === 0) {
@@ -769,7 +898,9 @@ export class BoardApp implements Component, Focusable {
           this.dialog = undefined;
           void this.attempt(async () => {
             const pass = await autopilot.start(feature);
-            this.view = { kind: "autopilot", selected: 0, scroll: 0 };
+            // the list shows the pass on its feature's head line; the board has the overview
+            if (this.layout === "list") this.selectedId = featureId(feature);
+            else this.view = { kind: "autopilot", selected: 0, scroll: 0 };
             this.notify(`Autopilot pass ${pass.id} over ${feature} started on ${pass.branch}`);
           });
         },
@@ -789,7 +920,6 @@ export class BoardApp implements Component, Focusable {
     const passes = this.passes();
     const pass = passes[view.selected];
     const run = pass?.current && !pass.closed ? this.manager.get(pass.current)?.state : undefined;
-    const can = passKeys(pass, run !== undefined);
     const page = Math.max(1, this.terminal.rows - 4);
     const step = scrollKey(data);
     if (matchesKey(data, "left") || data === "h") view.selected = Math.max(0, view.selected - 1);
@@ -800,24 +930,37 @@ export class BoardApp implements Component, Focusable {
     else if (matchesKey(data, "enter") && run) this.openDetail(run.id);
     // offered only without an open pass; otherwise the daemon says which one is open and what to do
     else if (data === "s") this.startAutopilot();
-    else if (!pass) return;
-    else if (data === "x" && can.stop) this.confirmPass(pass, "stop");
+    else if (pass) this.passKey(data, pass, run);
+  }
+
+  /** x, r, m, p, d on a pass (overview, or its feature's line in the list); true if the key is one of them */
+  private passKey(data: string, pass: AutoPass, run: RunState | undefined): boolean {
+    const can = passKeys(pass, run !== undefined);
+    if (data === "x" && can.stop) this.confirmPass(pass, "stop");
     else if (data === "r" && can.resume) this.confirmPass(pass, "resume");
     // merged nothing: there is nothing to merge or deliver (the footer offers only d)
-    else if ((data === "m" || data === "p") && can.takeOver && emptyPass(pass)) {
+    else if ((data === "m" || data === "p") && (can.takeOver || can.runFirst) && emptyPass(pass)) {
       this.notify(`Pass ${pass.id} merged no ticket: nothing to take over; d discards it, s starts a new one`, "error");
     } else if (data === "m" && can.takeOver) this.confirmPass(pass, "merge");
     else if (data === "p" && can.takeOver) this.confirmPass(pass, "deliver");
-    else if (data === "d" && can.takeOver) this.confirmPass(pass, "discard");
-    else if ((data === "m" || data === "p" || data === "d") && can.runFirst && run) {
-      this.notify(`Run ${run.id} of the pass is still on the board (${run.status}): ⏎ opens it, d there discards it; then m, p or d here`, "error");
-    }
+    // its run is still there: d discards both, after saying so
+    else if (data === "d" && (can.takeOver || can.runFirst)) this.confirmPass(pass, "discard", run);
+    else if ((data === "m" || data === "p") && can.runFirst && run) {
+      this.notify(`Run ${run.id} of the pass is still there (${run.status}): merge or discard it first (⏎ opens it); then m or p here`, "error");
+    } else return ["x", "r", "m", "p", "d"].includes(data);
+    return true;
   }
 
-  private confirmPass(pass: AutoPass, action: AutoAction): void {
+  /** Confirm and do a pass action; discard with `run` (the pass's run, still there) discards that run first */
+  private confirmPass(pass: AutoPass, action: AutoAction, run?: RunState): void {
     const autopilot = this.manager.autopilot;
     if (!autopilot) return;
+    if (run && (run.status === "running" || run.status === "waiting")) {
+      this.notify(`Run ${run.id} of the pass is still active: cancel it with x first`, "error");
+      return;
+    }
     const merged = pass.tickets.filter((t) => t.result === "merged").length;
+    const alsoRun = action === "discard" && run ? `Run ${run.id} (${run.title}, ${run.status}) goes too: its worktree ${run.worktree} and branch ${run.branch} are deleted. ` : "";
     const what: Record<typeof action, [string, string, string]> = {
       stop: ["Stop autopilot", `Stop pass ${pass.id} over ${pass.feature}? Its active run is cancelled and stays on the board; r resumes the pass later.`, "stopped"],
       resume: ["Resume autopilot", `Resume pass ${pass.id} over ${pass.feature}${pass.reason ? ` (${pass.reason})` : ""}?`, "resumed"],
@@ -831,7 +974,7 @@ export class BoardApp implements Component, Focusable {
         `Push ${pass.branch} (${merged} ticket(s)) and open a pull/merge request into ${pass.from}, listing its tickets? The local branch is deleted then; merge the request on the forge.`,
         "delivered",
       ],
-      discard: ["Discard autopilot branch", `Delete ${pass.branch} with its ${merged} merged ticket(s), without merging? The tickets stay open.`, "discarded"],
+      discard: ["Discard autopilot branch", `${alsoRun}Delete ${pass.branch} with its ${merged} merged ticket(s), without merging? The tickets stay open.`, "discarded"],
     };
     const [title, message, done] = what[action];
     this.dialog = new ConfirmDialog(
@@ -841,6 +984,7 @@ export class BoardApp implements Component, Focusable {
         this.dialog = undefined;
         if (action === "deliver") this.notify(`Pass ${pass.id}: pushing ${pass.branch} and opening the request …`);
         void this.attempt(async () => {
+          if (alsoRun && run) await this.manager.discard(run.id);
           const after = await autopilot.act(action, pass.id);
           // taken over: its tickets are no longer held; read them now (resolved after a merge,
           // open again after a discard) instead of showing them as open for up to two seconds
@@ -977,6 +1121,10 @@ export class BoardApp implements Component, Focusable {
       case "board": {
         // tickets are files: read them again every few seconds, redraw when they changed
         this.backlog.refreshIfStale(() => this.tui.requestRender());
+        if (this.layout === "list") {
+          lines = this.renderListView(width, height, now);
+          break;
+        }
         this.syncSelection();
         const model: BoardModel = {
           runs: this.manager.list(),
@@ -1062,6 +1210,29 @@ export class BoardApp implements Component, Focusable {
 
     if (this.dialog) lines = overlay(lines, this.dialog.render(width, height), width);
     return lines.slice(0, height);
+  }
+
+  private renderListView(width: number, height: number, now: number): string[] {
+    const rows = this.rows();
+    const selected = this.syncListSelection(rows);
+    const onBoard = (id: string) => this.manager.get(id) !== undefined;
+    return renderList(
+      {
+        runs: this.manager.list(),
+        repoLabel: this.demo ? "simulated runs, no pi, no tokens" : this.manager.repo.replace(homedir(), "~"),
+        demo: this.demo,
+        models: this.manager.models,
+        filter: this.filter,
+        filterActive: this.filterActive,
+        autopilot: autopilotBadge(this.passes()),
+        rows,
+        selected,
+        now,
+        keys: listKeys(rows[selected], { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard }),
+      },
+      width,
+      height,
+    );
   }
 
   private unvisitedCache = new Map<string, string[]>();

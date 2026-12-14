@@ -97,6 +97,7 @@ describe("board selection in the app", () => {
       tui: { requestRender() {} } as unknown as import("@earendil-works/pi-tui").TUI,
       terminal: { rows: 40, columns: 160 } as unknown as import("@earendil-works/pi-tui").Terminal,
       demo: false,
+      layout: "board",
       onQuit: () => {},
     });
     const selected = () => {

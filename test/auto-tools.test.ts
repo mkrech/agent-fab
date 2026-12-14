@@ -219,9 +219,9 @@ describe("the autopilot on the board", () => {
     const board = await RemoteBoard.connect(socketPath(repo, sockets));
     const backlog = new Backlog(repo);
     await backlog.refresh();
-    const app = new BoardApp({ manager: board, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, onQuit: () => {}, onStop: () => {} });
+    const app = new BoardApp({ manager: board, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, layout: "board", onQuit: () => {}, onStop: () => {} });
     try {
-      assert.match(screen(app), /A autopilot {2}q detach/);
+      assert.match(screen(app), /A autopilot {2}v list {2}q detach/);
       assert.doesNotMatch(screen(app).split("\n")[1]!, /autopilot/, "no open pass: nothing in the header");
 
       // api 01, misc 01 (discarded before) and ui 01 are ready; without a selected ticket A does not guess
@@ -328,7 +328,7 @@ describe("the autopilot on the board", () => {
     Object.defineProperty(manager, "get", { value: (id: string) => (id === "abc" && runOnBoard ? { state: { id, status: runOnBoard }, log: [] } : undefined) });
     const make = (autopilot: unknown) => {
       if (autopilot) Object.defineProperty(manager, "autopilot", { value: autopilot, configurable: true });
-      return new BoardApp({ manager, backlog: new Backlog("/nonexistent", { noGit: true }), tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, onQuit: () => {} });
+      return new BoardApp({ manager, backlog: new Backlog("/nonexistent", { noGit: true }), tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, layout: "board", onQuit: () => {} });
     };
     const bare = make(undefined);
     assert.doesNotMatch(screen(bare), /A autopilot/);
@@ -361,10 +361,10 @@ describe("the autopilot on the board", () => {
     (app as unknown as { message?: unknown }).message = undefined;
     passes = [{ ...running, status: "stopped", reason: "stopped by the user", current: "abc" }];
     runOnBoard = "cancelled";
-    assert.match(screen(app), /⏎ run \(d there discards it, then m\/p\/d here\) {2}r resume {2}esc back/, "no take-over while its run is on the board");
+    assert.match(screen(app), /⏎ run {2}r resume {2}d discard pass and #abc {2}esc back/, "no take-over while its run is on the board, d drops both");
     app.handleInput("d");
-    assert.match(screen(app), /✗ Run abc of the pass is still on the board \(cancelled\): ⏎ opens it, d there discards it; then m, p or d here/);
-    (app as unknown as { message?: unknown }).message = undefined;
+    assert.match(dialog(app), /Run abc \(.*cancelled\) goes too: its worktree .* are deleted\. Delete auto\/calc-x with its 0 merged ticket\(s\)/);
+    app.handleInput("n");
     runOnBoard = undefined;
     assert.match(screen(app), /r resume {2}d discard {2}s new pass {2}esc back/, "merged nothing: no take-over, a new pass discards it");
     app.handleInput("m");

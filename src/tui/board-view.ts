@@ -1,4 +1,6 @@
-// Board: the backlog (tickets) and the four run columns with cards, header line, footer line.
+// Board: the backlog (tickets) and the four run columns with cards, header line, footer line. The
+// list (list-view.ts) is the main view; this kanban board stays behind v for now and gets no new
+// features.
 
 import { deliveredTicket, isDone, runForTicket, type Ticket } from "../board/backlog.ts";
 import { BOARD_COLUMNS, type BoardColumn, COLUMNS, type Column, columnFor, sortRuns } from "../board/columns.ts";
@@ -202,23 +204,28 @@ export function visibleColumnRange(width: number, selectedColumn: number, total 
   return [start, start + count];
 }
 
-export function renderBoard(model: BoardModel, width: number, height: number): string[] {
-  const cards = groupCards(model.runs, model.tickets ?? [], model.filter);
-  const allTickets = model.allTickets ?? model.tickets ?? [];
+/** What the two header lines show, on the board and in the list (see list-view.ts) */
+export type HeaderModel = Pick<BoardModel, "runs" | "repoLabel" | "demo" | "models" | "filter" | "filterActive" | "autopilot">;
+
+/** The header: repo, model check, running and waiting runs, cost; then the search and the open pass */
+export function renderHeader(model: HeaderModel, width: number): string[] {
   const all = model.runs;
   const running = all.filter((r) => r.status === "running").length;
   const waiting = all.filter((r) => r.status === "waiting").length;
-
-  const out: string[] = [];
   const title = `${c.bold(c.lightBlue(" ◆ agent-fab"))}  ${c.gray(model.repoLabel)}${model.demo ? c.orange("  DEMO") : ""}${modelBadge(model.models)}`;
   const stats = c.gray(`${running} running · `) + (waiting > 0 ? c.orange(`${waiting} waiting`) : c.gray("0 waiting")) + c.gray(` · ${formatTotalCost(all)} `);
-  out.push(spread(title, stats, width));
   const filterLine = model.filterActive
     ? `${c.white(" / ")}${model.filter}${c.inverse(" ")}`
     : model.filter
       ? c.gray(` / ${model.filter}  `) + c.darkGray("(Esc clears)")
       : c.darkGray(" / search");
-  out.push(model.autopilot ? spread(filterLine, model.autopilot, width) : fit(filterLine, width));
+  return [spread(title, stats, width), model.autopilot ? spread(filterLine, model.autopilot, width) : fit(filterLine, width)];
+}
+
+export function renderBoard(model: BoardModel, width: number, height: number): string[] {
+  const cards = groupCards(model.runs, model.tickets ?? [], model.filter);
+  const allTickets = model.allTickets ?? model.tickets ?? [];
+  const out: string[] = renderHeader(model, width);
 
   const [startCol, endCol] = visibleColumnRange(width, model.selectedColumn);
   const shown = BOARD_COLUMNS.slice(startCol, endCol);
@@ -285,7 +292,7 @@ export function renderBoard(model: BoardModel, width: number, height: number): s
 
   const scrollHint = shown.length < BOARD_COLUMNS.length ? c.darkGray(` [${startCol + 1}-${endCol}/${BOARD_COLUMNS.length}]`) : "";
   const inBacklog = BOARD_COLUMNS[model.selectedColumn]?.id === "backlog";
-  const quit = `${model.hasAutopilot ? "A autopilot  " : ""}${model.daemon ? "q detach  Q stop" : "q quit"}`;
+  const quit = `${model.hasAutopilot ? "A autopilot  " : ""}v list  ${model.daemon ? "q detach  Q stop" : "q quit"}`;
   const keys = inBacklog
     ? ` ←→ column  ↑↓ ticket  ⏎ show ticket  s start run  n new ticket  N new run  t ${model.allDone ? "recent" : "all"} done  / search  ${quit}`
     : ` ←→ column  ↑↓ card  ⏎ details  n new ticket  N new run  w watch  s steer  a answer  m merge  u update  p PR  r resume  f finish  b budget  d discard  x abort  c check models  / search  ${quit}`;

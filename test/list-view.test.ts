@@ -1,0 +1,270 @@
+// The list, the board's main view: one block per feature, a line per ticket with its run, the
+// autopilot pass on the feature's head line, and keys that act on the selected line.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { stripTerminalSequences, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import type { AutoPass } from "../src/board/auto.ts";
+import type { Backlog, Ticket } from "../src/board/backlog.ts";
+import type { Board } from "../src/board/board.ts";
+import type { RunState } from "../src/engine/types.ts";
+import { BoardApp } from "../src/tui/app.ts";
+import { buildRows, type ListInput, type ListRow, listKeys, nextWanting, renderList, rowWindow } from "../src/tui/list-view.ts";
+
+function ticket(feature: string, number: string, title: string, over: Partial<Ticket> = {}): Ticket {
+  return {
+    id: `${feature}/${number}`,
+    feature,
+    number,
+    title,
+    status: "ready-for-agent",
+    blockedBy: [],
+    openBlockers: [],
+    state: "ready",
+    criteria: { done: 0, total: 0 },
+    path: `.scratch/${feature}/issues/${number}-x.md`,
+    text: "",
+    uncommitted: false,
+    warnings: [],
+    ...over,
+  };
+}
+
+const done = (feature: string, number: string, title: string) => ticket(feature, number, title, { status: "resolved", doneAt: Number(number) });
+
+function run(id: string, status: RunState["status"], over: Partial<RunState> = {}): RunState {
+  return {
+    id,
+    title: `run ${id}`,
+    status,
+    repoName: "r",
+    workflowName: "implement-ticket",
+    workflowPath: "",
+    worktree: `/tmp/wt-${id}`,
+    branch: `run-${id}`,
+    baseBranch: "main",
+    inputs: {},
+    history: [],
+    visits: {},
+    context: {},
+    stats: { tokens: 0, cost: 0 },
+    createdAt: 0,
+    updatedAt: 0,
+    finishedAt: status === "running" || status === "waiting" ? undefined : 30_000,
+    currentNode: "implement",
+    ...over,
+  } as unknown as RunState;
+}
+
+function pass(over: Partial<AutoPass> = {}): AutoPass {
+  return {
+    id: "p1",
+    feature: "aoc",
+    branch: "auto/aoc-x",
+    from: "main",
+    workflowPath: "",
+    maxTickets: 4,
+    deadline: Date.now() + 3_600_000,
+    startedAt: 0,
+    status: "running",
+    tickets: [],
+    ...over,
+  };
+}
+
+const input = (over: Partial<ListInput>): ListInput => ({ tickets: [], runs: [], passes: [], allDone: false, filter: "", folds: new Map(), ...over });
+const ids = (rows: readonly ListRow[]) =>
+  rows.map((r) => (r.kind === "ticket" ? `${r.id}${r.run ? ` #${r.run.id}` : ""}${r.held ? " held" : ""}${r.plan ? ` ${r.plan}` : ""}` : r.id));
+const plain = (lines: string[]) => lines.map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
+
+describe("buildRows", () => {
+  const aoc = [
+    ticket("aoc", "01", "One"),
+    ticket("aoc", "02", "Two"),
+    ticket("aoc", "03", "Three", { state: "blocked", openBlockers: ["02"] }),
+    ticket("aoc", "04", "Four"),
+    ticket("aoc", "05", "Five"),
+    done("aoc", "00", "Zero"),
+  ];
+
+  it("puts a pass's merged tickets first, marks its run and what it plans next, and folds the done ones", () => {
+    const p = pass({
+      maxTickets: 4,
+      current: "r2",
+      tickets: [
+        { id: "aoc/01", number: "01", title: "One", path: "", result: "merged", run: "r1" },
+        { id: "aoc/02", number: "02", title: "Two", path: "", result: "running", run: "r2" },
+      ],
+    });
+    const runs = [run("r2", "running", { inputs: { ticket: aoc[1]!.path } })];
+    const rows = buildRows(input({ tickets: [...aoc, done("old", "01", "Old")], runs, passes: [p] }));
+    assert.deepEqual(ids(rows), [
+      "feature:aoc",
+      "aoc/01 held",
+      "aoc/02 #r2",
+      // 03 waits for 02, which runs now: planned once 02 merges; two places left of four
+      "aoc/03 next",
+      "aoc/04 planned",
+      "aoc/05",
+      "done:aoc",
+      // nothing open: folded, after the active ones
+      "feature:old",
+    ]);
+    const head = rows[0] as Extract<ListRow, { kind: "feature" }>;
+    assert.equal(head.pass?.id, "p1");
+    assert.deepEqual([head.open, head.done], [5, 1]);
+    assert.equal((rows.at(-1) as Extract<ListRow, { kind: "feature" }>).folded, true);
+  });
+
+  it("shows done tickets with t, keeps a run without its ticket apart, filters, and unfolds by hand", () => {
+    const loose = run("x1", "waiting");
+    const rows = buildRows(input({ tickets: aoc, runs: [loose], allDone: true }));
+    assert.deepEqual(ids(rows).slice(-4), ["done:aoc", "aoc/00", "runs:", "x1"]);
+    assert.deepEqual(ids(buildRows(input({ tickets: aoc, runs: [loose], filter: "four" }))), ["feature:aoc", "aoc/04"]);
+    const old = [done("old", "01", "Old")];
+    assert.deepEqual(ids(buildRows(input({ tickets: old }))), ["feature:old"]);
+    assert.deepEqual(ids(buildRows(input({ tickets: old, folds: new Map([["old", false]]) }))), ["feature:old", "done:old"]);
+  });
+
+  it("keeps a done ticket whose run waits for a decision among the open ones", () => {
+    const delivered = run("d1", "succeeded", { inputs: { ticket: ".scratch/aoc/issues/00-x.md" } });
+    const rows = buildRows(input({ tickets: aoc, runs: [delivered] }));
+    assert.ok(ids(rows).includes("aoc/00 #d1"));
+  });
+});
+
+describe("renderList", () => {
+  it("draws the head line with its pass, a line per ticket, and the keys for the selected line", () => {
+    const tickets = [ticket("aoc", "13", "Knights of the Dinner Table"), ticket("aoc", "14", "Reindeer Olympics")];
+    const stopped = pass({ status: "stopped", reason: "stopped by you", current: "r13" });
+    const runs = [run("r13", "cancelled", { inputs: { ticket: tickets[0]!.path } })];
+    const rows = buildRows(input({ tickets, runs, passes: [stopped] }));
+    const ctx = { hasAutopilot: true, daemon: true, onBoard: (id: string) => id === "r13" };
+    const screen = (selected: number) =>
+      plain(
+        renderList(
+          { runs, repoLabel: "~/aoc", demo: false, filter: "", filterActive: false, rows, selected, now: 30_000, keys: listKeys(rows[selected], ctx) },
+          120,
+          12,
+        ),
+      );
+    const head = screen(0);
+    assert.match(head, /▶▾ aoc {2}2 open · 0 done +⏸ autopilot p1 · stopped by you · 0 merged/);
+    assert.match(head, / {3}■ 13 {2}Knights of the Dinner Table +■ cancelled +30s #r13/);
+    assert.match(head, / {3}○ 14 {2}Reindeer Olympics +ready/);
+    assert.match(head, /r resume pass {2}d discard pass and #r13 {2}⏎ pass log {2}space fold {2}tab next for you/);
+    assert.doesNotMatch(head, /s new pass/, "its run is still there");
+    assert.match(screen(1), / r resume #r13 {2}⏎ run {2}d discard #r13 {2}i ticket {2}tab/);
+    assert.match(screen(2), / ⏎ ticket {2}s start {2}tab/);
+  });
+
+  it("scrolls so the selected line shows, with how many more above and below", () => {
+    assert.deepEqual(rowWindow(5, 4, 10), [0, 5]);
+    assert.deepEqual(rowWindow(30, 0, 10), [0, 9], "the last line says ↓ n more");
+    assert.deepEqual(rowWindow(30, 15, 10), [8, 16]);
+    assert.deepEqual(rowWindow(30, 29, 10), [21, 30]);
+  });
+
+  it("tab goes to the next line that waits for you, round the end, also to a folded feature that has one", () => {
+    const tickets = [ticket("a", "01", "One"), ticket("a", "02", "Two")];
+    const runs = [run("w", "waiting", { inputs: { ticket: tickets[1]!.path } })];
+    const rows = buildRows(input({ tickets, runs }));
+    assert.equal(nextWanting(rows, 0), 2);
+    assert.equal(nextWanting(rows, 2), 2, "only itself");
+    const folded = buildRows(input({ tickets, runs, folds: new Map([["a", true]]) }));
+    assert.deepEqual(ids(folded), ["feature:a"]);
+    assert.equal(nextWanting(folded, 0), 0);
+    assert.match(plain(renderList({ runs, repoLabel: "r", demo: false, filter: "", filterActive: false, rows: folded, selected: 0, now: 0, keys: "" }, 100, 6)), /▶▸ a {2}2 open · 0 done · 1 waiting/);
+  });
+});
+
+describe("the list in the app", () => {
+  function setup() {
+    const tickets = [ticket("aoc", "13", "Knights"), ticket("aoc", "14", "Reindeer"), ticket("calc", "01", "Add")];
+    const runs = [run("r13", "cancelled", { inputs: { ticket: tickets[0]!.path } })];
+    const stopped = pass({ status: "stopped", reason: "stopped by you", current: "r13" });
+    const calls: string[] = [];
+    let passes: AutoPass[] = [stopped];
+    const manager = {
+      repo: "/tmp/r",
+      list: () => runs,
+      get: (id: string) => {
+        const state = runs.find((r) => r.id === id);
+        return state ? { state, log: [] } : undefined;
+      },
+      listWorkflows: () => [],
+      discard: async (id: string) => {
+        calls.push(`discard ${id}`);
+        runs.splice(runs.findIndex((r) => r.id === id), 1);
+      },
+      autopilot: {
+        passes: () => passes,
+        preview: async (feature: string) => {
+          calls.push(`preview ${feature}`);
+          return { feature, from: "main", maxTickets: 10, hours: 8, order: [{ id: "calc/01", number: "01", title: "Add" }], skipped: [] };
+        },
+        start: async () => assert.fail("not asked"),
+        act: async (action: string, id: string) => {
+          calls.push(`${action} ${id}`);
+          passes = [{ ...stopped, closed: "discarded" }];
+          return passes[0]!;
+        },
+      },
+    } as unknown as Board;
+    const backlog = { all: () => tickets, get: (id: string) => tickets.find((t) => t.id === id), refreshIfStale() {}, refresh: async () => {}, board: () => tickets } as unknown as Backlog;
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 30, columns: 120 } as unknown as Terminal, demo: false, onQuit: () => {} });
+    const screen = () => plain(app.render(120));
+    return { app, screen, calls };
+  }
+
+  it("starts as the list, moves over lines, opens a ticket, and v shows the board", () => {
+    const { app, screen } = setup();
+    assert.match(screen(), /▶▾ aoc/);
+    assert.equal((app as unknown as { selectedId?: string }).selectedId, undefined, "the top, not held on to: lines may come above it");
+    app.handleInput("j");
+    app.handleInput("j");
+    assert.match(screen(), /▶ {2}○ 14 {2}Reindeer/);
+    app.handleInput("\r");
+    assert.match(screen(), /Reindeer/);
+    assert.equal((app as unknown as { view: { kind: string } }).view.kind, "ticket");
+    app.handleInput("\x1b");
+    assert.match(screen(), /▶ {2}○ 14 {2}Reindeer/, "back on the same line");
+    app.handleInput("v");
+    assert.match(screen(), /● Backlog/);
+    assert.match(screen(), /v list/);
+    app.handleInput("v");
+    assert.match(screen(), /▶ {2}○ 14 {2}Reindeer/);
+  });
+
+  it("folds a feature with space, and s on a feature's line shows the autopilot plan over it", async () => {
+    const { app, screen, calls } = setup();
+    for (let i = 0; i < 3; i++) app.handleInput("j");
+    assert.match(screen(), /▶▾ calc/);
+    assert.match(screen(), /01 {2}Add/);
+    app.handleInput(" ");
+    assert.match(screen(), /▶▸ calc/);
+    assert.doesNotMatch(screen(), /01 {2}Add/);
+    app.handleInput("s");
+    for (let i = 0; i < 50 && !calls.includes("preview calc"); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(calls, ["preview calc"]);
+  });
+
+  it("d on a stopped pass whose run is still there discards both, after naming both", async () => {
+    const { app, screen, calls } = setup();
+    assert.match(screen(), /d discard pass and #r13/);
+    app.handleInput("d");
+    assert.match(screen(), /Run r13 \(run r13, cancelled\) goes too/);
+    app.handleInput("y");
+    for (let i = 0; i < 50 && calls.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(calls, ["discard r13", "discard p1"]);
+    assert.doesNotMatch(screen(), /autopilot p1/);
+  });
+
+  it("d on a ticket's line discards its run, not the pass", () => {
+    const { app, screen } = setup();
+    app.handleInput("j");
+    assert.match(screen(), /d discard #r13/);
+    app.handleInput("d");
+    assert.match(screen(), /Discard run r13\?/);
+  });
+});

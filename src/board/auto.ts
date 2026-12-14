@@ -151,7 +151,8 @@ export function chooseNextTicket(
 
 /**
  * The tickets a pass would run, in order, assuming each one merges, up to maxTickets; and those
- * it would pass over, with why (as they stand after the planned ones).
+ * it would pass over, with why (as they stand after the planned ones). `inPass`: tickets a running
+ * pass merged already, which count as done for the ones they block.
  */
 export function planPass(
   all: readonly Ticket[],
@@ -159,8 +160,9 @@ export function planPass(
   runs: readonly RunState[],
   maxTickets: number,
   held: ReadonlyMap<string, string> = new Map(),
+  inPass: Iterable<string> = [],
 ): { order: Ticket[]; skipped: { ticket: Ticket; reason: string }[] } {
-  const merged = new Set<string>();
+  const merged = new Set<string>(inPass);
   const order: Ticket[] = [];
   for (;;) {
     const { next, skipped } = chooseNextTicket(all, feature, merged, runs, held);

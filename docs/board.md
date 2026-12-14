@@ -1,16 +1,45 @@
 # The board
 
-Keys, updating runs with their base branch, resuming after a restart, and the status for the terminal.
+The list and its keys, updating runs with their base branch, resuming after a restart, and the status for the terminal.
+
+## The list
+
+The board shows one block per feature, with a line per ticket, and the ticket's run on the same line:
+
+```
+ ▾ aoc2015   13 open · 12 done          ⏸ autopilot 0e7e4b · stopped by you · 0 merged
+ ▶ ■ 13  Knights of the Dinner Table      ■ cancelled                       27s #0da007
+   ○ 14  Reindeer Olympics                ready
+   ✓      12 done                                                                t show
+ ▾ runs without ticket  1
+   ?      Migrate to React Router v7      ? Accept plan?                     6s #5c6862
+```
+
+- **A feature's head line** counts its open and done tickets and shows its open [autopilot](autopilot.md) pass. Features with nothing open come last and are folded (`▸`). `space` folds or unfolds one.
+- **A ticket's line** has a mark, its number and title, and what it is doing or why it stopped.
+  - With a run: `⟳` running (with its stage), `?` waiting for you, `●` ready to merge, `✗` failed, `■` cancelled, `⚠` interrupted.
+  - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet, `›` and `·` what a running pass takes next.
+  - The open pass's merged tickets come first, in the order it merged them, then the others by number.
+- **Done tickets** are one line per feature, `✓ n done`. `t` (or `⏎` on that line) lists them below it.
+- **Runs without a ticket** (`N`) are in a block of their own at the end.
+
+Keys act on the selected line, and the footer names what they act on: `d discard #0da007` on a ticket's line drops its run, `d discard pass and #0da007` on the feature's line drops the pass together with that run, after a confirmation that names both. `tab` goes to the next line that waits for you: a run that asks or finished, or a pass that ended.
+
+`v` shows the kanban board instead: the backlog and the columns Working, Pending, Verify and Merge, with the run's cards moving through them. It stays for now and gets no new features; parallel runs within a feature usually conflict once the first is merged (see [Updating a run](#updating-a-run)), so working through a feature line by line fits most work better.
 
 ## Controls
 
 | Key | Effect |
 |---|---|
-| `←→` `↑↓` (or `hjkl`) | select column and card (the first column is the [backlog](backlog.md)) |
+| `↑↓` (or `jk`) | select a line in the list; on the kanban board (`v`) also `←→` (or `hl`) for the column and card (the first column is the [backlog](backlog.md)) |
+| `tab` | in the list: the next line that waits for you |
+| `space` | in the list: fold or unfold the selected line's feature |
+| `v` | the kanban board instead of the list, and back |
+| `i` | in the list, on a ticket with a run: the ticket (`⏎` shows the run) |
 | `n` | new ticket in the [backlog](backlog.md): title, what to build, criteria (separated by `;`), blocked by, feature; `⏎` creates and commits it, `ctrl+s` also starts it |
 | `N` | new run without a ticket: choose workflow (`←→`), enter task and further fields (e.g. `spec` for `create-plan`, `plan` for `implement-plan`); `esc` cancels |
-| `s` on a ticket | start a run for it (see [Backlog](backlog.md)) |
-| `⏎` | details: execution path, stage outputs, gate answers (✎ = with note); on a ticket in the backlog: the ticket |
+| `s` on a ticket | start a run for it (see [Backlog](backlog.md)); in the list on a feature's head line: the autopilot over that feature |
+| `⏎` | details: execution path, stage outputs, gate answers (✎ = with note); on a ticket without a run: the ticket; on a feature's head line in the list: its pass's overview, or fold it |
 | `w` / `s` | watch: live stream from pi. Input is sent with `⏎` as steer, toggled with `tab` as follow-up |
 | `a` | answer an open question (human gate or dialog of a pi extension), optionally with a note via `tab` |
 | `D` | diff of the run against the base |
@@ -18,13 +47,13 @@ Keys, updating runs with their base branch, resuming after a restart, and the st
 | `u` | update a finished run with its base branch: merge the base in, an agent resolves conflicts, checks and review run again, see [Updating a run](#updating-a-run) |
 | `p` | deliver a successfully finished run as a pull/merge request instead of `m`: push, open the request, wait for CI ⇄ fix CI; also tries a failed delivery again. See [Pull requests](pull-requests.md) |
 | `d` | discard a finished run (deletes worktree and branch); on a delivered run whose ticket is resolved: finish it (`✓ delivered`, see [Pull requests](pull-requests.md)) |
-| `t` in the backlog | show all done tickets, or only the last 20 again |
+| `t` | in the list: each feature's done tickets, or not; in the backlog: all done tickets, or only the last 20 again |
 | `x` | cancel a running run (worktree is kept) |
 | `/` | filter cards and tickets |
 | `r` | resume an interrupted or cancelled run at the current node |
 | `f` | finish: stop after the running version (soft stop; `x` cancels immediately) |
 | `b` | change the time budget, absolute (`45m`) or relative (`+15m`) |
-| `A` | the [autopilot](autopilot.md): with no open pass, start one over the selected ticket's feature (or the only feature with ready tickets) after showing its plan; otherwise its overview, where `x` stops a pass, `r` resumes it, `m` merges its collection branch, `p` delivers it as a PR/MR, `d` discards it, `⏎` shows its current run and `s` starts a new one |
+| `A` | the [autopilot](autopilot.md): with no open pass, start one over the selected feature (or the only feature with ready tickets) after showing its plan; otherwise its overview, where `x` stops a pass, `r` resumes it, `m` merges its collection branch, `p` delivers it as a PR/MR, `d` discards it (with its run, if that is still there), `⏎` shows its current run and `s` starts a new one. In the list the same keys work on the feature's head line |
 | `c` | check the workflows' models again (after renewing a login; the board checks them once when it starts) |
 | `q` | close the board; the runs keep going in the repo's daemon (see [Runs in the background](#runs-in-the-background)) |
 | `Q` | stop the daemon; active runs are cancelled after confirmation and shown as "interrupted" on the next start |
