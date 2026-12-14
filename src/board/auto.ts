@@ -68,6 +68,20 @@ export interface AutoPass {
   current?: string;
   /** Tickets started, merged, skipped or failed, in the order the pass met them */
   tickets: AutoTicket[];
+  /** Taken over: the collection branch was merged into `from`, or deleted; then it is gone */
+  closed?: "merged" | "discarded";
+}
+
+/** What a pass would do, before it starts: the tickets in the order they would run, and the others */
+export interface AutoPreview {
+  feature: string;
+  /** The branch the collection branch would be made from */
+  from: string;
+  maxTickets: number;
+  hours: number;
+  /** Planned as if each ticket merges (a failure stops the pass earlier) */
+  order: { id: string; number: string; title: string }[];
+  skipped: { id: string; number: string; title: string; reason: string }[];
 }
 
 export interface AutoStartOptions {
@@ -117,6 +131,26 @@ export function chooseNextTicket(
     return { next: t, skipped };
   }
   return { skipped };
+}
+
+/**
+ * The tickets a pass would run, in order, assuming each one merges, up to maxTickets; and those
+ * it would pass over, with why (as they stand after the planned ones).
+ */
+export function planPass(
+  all: readonly Ticket[],
+  feature: string,
+  runs: readonly RunState[],
+  maxTickets: number,
+): { order: Ticket[]; skipped: { ticket: Ticket; reason: string }[] } {
+  const merged = new Set<string>();
+  const order: Ticket[] = [];
+  for (;;) {
+    const { next, skipped } = chooseNextTicket(all, feature, merged, runs);
+    if (!next || order.length >= maxTickets) return { order, skipped };
+    order.push(next);
+    merged.add(next.id);
+  }
 }
 
 /** A branch name part from a feature folder name */
@@ -199,6 +233,46 @@ export class AutoPilot {
    */
   async start(feature: string, options: AutoStartOptions = {}): Promise<AutoPass> {
     if (this.closed) throw new Error("The board is stopping");
+    const { maxTickets, hours, workflowPath, from } = await this.check(feature, options);
+
+    const start = this.now();
+    const stem = `auto/${refPart(feature)}-${today(start)}`;
+    let branch = stem;
+    for (let n = 2; await gitOps.branchExists(this.manager.repo, branch); n++) branch = `${stem}-${n}`;
+    await gitOps.git(this.manager.repo, ["branch", "--no-track", branch, from]);
+
+    const pass: AutoPass = {
+      id: randomBytes(3).toString("hex"),
+      feature,
+      branch,
+      from,
+      workflowPath,
+      maxTickets,
+      deadline: start + hours * 3_600_000,
+      startedAt: start,
+      status: "running",
+      tickets: [],
+    };
+    this.passes.set(pass.id, pass);
+    this.changed(pass);
+    this.log(`pass ${pass.id}: ${feature} on ${branch} (from ${from}), at most ${maxTickets} ticket(s), ${hours} h`);
+    await this.step();
+    return pass;
+  }
+
+  /** What a pass over the feature would do now, without starting it */
+  async preview(feature: string, options: AutoStartOptions = {}): Promise<AutoPreview> {
+    const { maxTickets, hours, from, tickets } = await this.check(feature, options);
+    const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets);
+    const brief = (t: Ticket) => ({ id: t.id, number: t.number, title: t.title });
+    return { feature, from, maxTickets, hours, order: order.map(brief), skipped: skipped.map((s) => ({ ...brief(s.ticket), reason: s.reason })) };
+  }
+
+  /** The limits, the workflow and the branch a pass over the feature starts from; throws what stands in the way */
+  private async check(
+    feature: string,
+    options: AutoStartOptions,
+  ): Promise<{ maxTickets: number; hours: number; workflowPath: string; from: string; tickets: Ticket[] }> {
     if (!this.manager.usesGit) throw new Error("The autopilot needs a git repo");
     const active = this.active;
     if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
@@ -214,29 +288,51 @@ export class AutoPilot {
     const workflow = this.manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW && !w.load.diagnostics.some((d) => d.level === "error"));
     if (!workflow) throw new Error(`Workflow ${TICKET_WORKFLOW} not found or invalid`);
     const from = await gitOps.currentBranch(this.manager.repo);
+    return { maxTickets, hours, workflowPath: workflow.path, from, tickets };
+  }
 
-    const start = this.now();
-    const stem = `auto/${refPart(feature)}-${today(start)}`;
-    let branch = stem;
-    for (let n = 2; await gitOps.branchExists(this.manager.repo, branch); n++) branch = `${stem}-${n}`;
-    await gitOps.git(this.manager.repo, ["branch", "--no-track", branch, from]);
-
-    const pass: AutoPass = {
-      id: randomBytes(3).toString("hex"),
-      feature,
-      branch,
-      from,
-      workflowPath: workflow.path,
-      maxTickets,
-      deadline: start + hours * 3_600_000,
-      startedAt: start,
-      status: "running",
-      tickets: [],
-    };
-    this.passes.set(pass.id, pass);
+  /**
+   * Take a pass's work over: merge its collection branch into the branch it was made from
+   * (--no-ff, in the checkout if that branch is checked out there), then delete it.
+   */
+  async merge(id: string): Promise<AutoPass> {
+    const pass = await this.closable(id);
+    const merged = pass.tickets.filter((t) => t.result === "merged").length;
+    if (merged === 0) throw new Error(`Pass ${id} merged no ticket into ${pass.branch}: nothing to take over; discard it instead`);
+    const message = `agent-fab: autopilot ${pass.feature} (${merged} ticket(s), pass ${pass.id})`;
+    const head = await gitOps.currentBranch(this.manager.repo).catch(() => undefined);
+    if (head === pass.from) await gitOps.mergeRun(this.manager.repo, pass.branch, pass.from, message);
+    else await gitOps.mergeIntoBranch(this.manager.repo, pass.branch, pass.from, message);
+    await gitOps.git(this.manager.repo, ["branch", "-D", pass.branch]);
+    pass.closed = "merged";
     this.changed(pass);
-    this.log(`pass ${pass.id}: ${feature} on ${branch} (from ${from}), at most ${maxTickets} ticket(s), ${hours} h`);
-    await this.step();
+    this.log(`pass ${pass.id}: merged ${pass.branch} into ${pass.from}`);
+    // the base of the other finished runs moved
+    void this.manager.refreshBaseStatus();
+    return pass;
+  }
+
+  /** Drop a pass's work: delete its collection branch; nothing is merged */
+  async discard(id: string): Promise<AutoPass> {
+    const pass = await this.closable(id, false);
+    if (await gitOps.branchExists(this.manager.repo, pass.branch)) await gitOps.git(this.manager.repo, ["branch", "-D", pass.branch]);
+    pass.closed = "discarded";
+    this.changed(pass);
+    this.log(`pass ${pass.id}: discarded ${pass.branch}`);
+    return pass;
+  }
+
+  /** A pass whose branch can be taken over or dropped: not running, not closed, its run off the board */
+  private async closable(id: string, needBranch = true): Promise<AutoPass> {
+    const pass = this.require(id);
+    if (pass.closed) throw new Error(`Pass ${id} was ${pass.closed} already`);
+    if (pass.status === "running") throw new Error(`Pass ${id} is running: stop it first`);
+    const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
+    if (run) throw new Error(`Run ${run.id} (${run.title}) of pass ${id} is still on the board (${run.status}): discard it (d) first`);
+    if (needBranch && !(await gitOps.branchExists(this.manager.repo, pass.branch))) throw new Error(`The branch ${pass.branch} no longer exists`);
+    // git cannot delete a branch a worktree has checked out: refuse before merging anything
+    const where = (await gitOps.checkedOutBranches(this.manager.repo)).get(pass.branch);
+    if (where) throw new Error(`${pass.branch} is checked out in ${where}: check out another branch there first; nothing was changed`);
     return pass;
   }
 
@@ -258,6 +354,7 @@ export class AutoPilot {
     if (this.closed) throw new Error("The board is stopping");
     const pass = this.require(id);
     if (pass.status === "running") throw new Error(`Pass ${id} is running already`);
+    if (pass.closed) throw new Error(`Pass ${id} was ${pass.closed}: start a new one`);
     if (pass.status === "finished") throw new Error(`Pass ${id} is finished: start a new one`);
     const active = this.active;
     if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);

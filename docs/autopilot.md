@@ -1,0 +1,40 @@
+# Autopilot
+
+The autopilot works through the ready tickets of one feature (a folder under `.scratch/`, see [Backlog](backlog.md)) while you are away, for example overnight, and leaves the result on a branch of its own. Nothing reaches your branch until you take it over.
+
+So far it is started and taken over from pi or opencode (tools below); the board shows the runs of a pass like any other runs. A key on the board follows.
+
+## A pass
+
+1. **Start:** `board_auto_start` with the feature, e.g. "work through the calc tickets overnight". The tool shows the tickets in the order they would run and the ones it would not run, and asks you first.
+2. **Collection branch:** agent-fab creates `auto/<feature>-<date>` (`-2`, `-3` for further passes that day) from the branch checked out in the repo. Your checkout and that branch stay as they are.
+3. **One ticket after another:** the next ready ticket runs `implement-ticket` with the collection branch as its base, as a run on the board. Tickets never run in parallel: each one starts from the branch with the tickets before it merged, so it builds on them.
+4. **Merge:** a run that succeeds (checks green, review approved, ticket resolved) is merged into the collection branch (`--no-ff`), and the next ticket starts.
+5. **Halt:** at the first run that fails, is cancelled or cannot be merged, the pass halts. The run stays on the board to look at.
+6. **Questions:** a run that asks a question (a gate) waits for your answer, as any run does; the pass waits with it. agent-fab answers nothing itself.
+7. **Limits:** a pass ends after 10 merged tickets or 8 hours (`maxTickets`, `hours`). After that no ticket starts; one that is running may finish.
+
+Which ticket is next: the lowest number of the feature that is open, `ready-for-agent`, committed, has no run of its own, and whose blockers are done in your branch or merged in this pass. The others are skipped and listed with why: not ready-for-agent, not committed, blocked by a skipped ticket, or with a run of its own. A pass ends as finished when no ready ticket is left.
+
+One pass runs at a time per repo. Its state is in `.board/auto/<id>.json` (kept out of git). While a pass runs, the daemon does not stop for idleness, and on macOS it keeps the Mac from sleeping (`caffeinate -i`; closing the lid still sleeps it; `AGENT_FAB_CAFFEINATE=0` turns this off).
+
+## In the morning
+
+`board_status` (and `agent-fab status`) shows the pass: how many tickets were merged on which branch, why it ended, and one line per ticket (merged, skipped with why, failed, running).
+
+- **Halted at a failed run:** look at it (`board_log`, `board_diff`, or the board), discard it (`d` or `board_discard`), then `board_auto_resume`: the ticket runs again. Without discarding, the pass halts at the same run again.
+- **Stopped or interrupted** (`board_auto_stop`, or the daemon stopped): `board_auto_resume` continues the run where it was.
+- **Take it over:** `board_auto_merge` merges the collection branch into the branch it was made from (`--no-ff`; in your checkout if that branch is checked out there, which must then be clean) and deletes it. The pass's last run must be off the board first. To look first: `git log main..auto/<feature>-<date>`, or check the branch out (and another branch again before taking it over: a checked-out collection branch is refused).
+- **Drop it:** `board_auto_discard` deletes the collection branch; its tickets stay open.
+
+## Tools
+
+| | |
+|---|---|
+| `board_auto_start` | start a pass over a feature (`feature`, optional `maxTickets`, `hours`); shows the plan and asks first |
+| `board_auto_stop` | stop the running pass; its active run is cancelled and stays on the board |
+| `board_auto_resume` | continue a halted, stopped or interrupted pass |
+| `board_auto_merge` | merge a pass's collection branch into its branch and delete it |
+| `board_auto_discard` | delete a pass's collection branch without merging |
+
+Each asks you first, in pi with a dialog, in opencode with a permission prompt. `pass` names a pass by the id `board_status` shows; without it, the tool takes the only pass it applies to.

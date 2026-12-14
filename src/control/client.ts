@@ -2,6 +2,7 @@
 // extension; has no dependencies besides Node.
 
 import { readdirSync, unlinkSync } from "node:fs";
+import type { AutoPass, AutoPreview, AutoStartOptions } from "../board/auto.ts";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { type AnswerParams, type BoardCall, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunDetails, type RunSummary, type RunsEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
@@ -126,6 +127,38 @@ export class BoardClient {
   /** Write a new backlog ticket and commit it, as n on the board does */
   createTicket(params: CreateTicketParams): Promise<CreateTicketResult> {
     return this.request("create_ticket", params, 15_000);
+  }
+
+  /** The autopilot's passes, newest first ([] from a board without autopilot or a daemon before 0.10) */
+  async autoList(): Promise<AutoPass[]> {
+    return this.request<AutoPass[]>("auto_list").catch(() => []);
+  }
+
+  /** What a pass over the feature would run, without starting it */
+  autoPreview(feature: string, limits: AutoStartOptions = {}): Promise<AutoPreview> {
+    return this.autoRequest("auto_preview", { feature, ...limits }, 15_000);
+  }
+
+  /** Start a pass over the feature's ready tickets */
+  autoStart(feature: string, limits: AutoStartOptions = {}): Promise<AutoPass> {
+    return this.autoRequest("auto_start", { feature, ...limits }, 30_000);
+  }
+
+  /** Stop, resume, merge or discard a pass */
+  autoAction(action: "stop" | "resume" | "merge" | "discard", pass: string): Promise<AutoPass> {
+    return this.autoRequest(`auto_${action}`, { pass }, 5 * 60_000);
+  }
+
+  /** An auto_ request; a daemon from before the autopilot says it does not know it */
+  private async autoRequest<T>(method: string, params: unknown, timeoutMs: number): Promise<T> {
+    try {
+      return await this.request<T>(method, params, timeoutMs);
+    } catch (err) {
+      if ((err as Error).message === `Unknown method: ${method}`) {
+        throw new Error("This board's daemon runs an agent-fab without the autopilot: agent-fab stop (once no run is active), then agent-fab, to start the current one");
+      }
+      throw err;
+    }
   }
 
   /**

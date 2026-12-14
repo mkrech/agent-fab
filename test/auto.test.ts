@@ -213,6 +213,7 @@ describe("AutoPilot", () => {
     assert.equal(pass.status, "running");
     const run = manager.get(pass.current!)!.state;
     await assert.rejects(pilot.start("feat"), new RegExp(`Pass ${pass.id} \\(feat\\) is running; stop it first`));
+    await assert.rejects(pilot.preview("feat"), /is running; stop it first/, "the plan would not start anyway");
     await pilot.stop(pass.id);
     release();
     for (const start = Date.now(); run.status === "running"; await new Promise((r) => setTimeout(r, 20))) {
@@ -226,6 +227,56 @@ describe("AutoPilot", () => {
     const resumed = await settled(pilot, await pilot.resume(pass.id));
     assert.equal(resumed.status, "finished");
     assert.deepEqual(results(resumed), ["01 merged"]);
+  });
+
+  it("previews the plan, and takes a pass over only once it stopped and its run is off the board", async () => {
+    const repo = makeRepo({
+      ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
+      ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "01"),
+      ".scratch/feat/issues/03-c.md": ticket("03", "C", "ready-for-agent", "02"),
+    });
+    const agent: Agent = { failing: new Set([".scratch/feat/issues/02-b.md"]) };
+    const { manager, pilot } = pilotFor(repo, agent);
+    const preview = await pilot.preview("feat", { maxTickets: 2 });
+    assert.deepEqual(
+      { from: preview.from, order: preview.order.map((t) => t.number), skipped: preview.skipped.map((t) => `${t.number}: ${t.reason}`) },
+      { from: "main", order: ["01", "02"], skipped: [] },
+      "planned as if each merges, up to the limit",
+    );
+
+    let pass = await settled(pilot, await pilot.start("feat"));
+    assert.equal(pass.status, "halted");
+    await assert.rejects(pilot.merge(pass.id), new RegExp(`Run ${pass.current} \\(02: B\\) of pass ${pass.id} is still on the board \\(failed\\): discard it \\(d\\) first`));
+    await manager.discard(pass.current!);
+    // a look at the branch in a worktree of its own: git could not delete it after the merge
+    const look = join(root, `look${n}`);
+    git(repo, "worktree", "add", "-q", look, pass.branch);
+    const before = git(repo, "rev-parse", "main");
+    await assert.rejects(pilot.merge(pass.id), new RegExp(`${pass.branch} is checked out in .*look${n}: check out another branch there first; nothing was changed`));
+    await assert.rejects(pilot.discard(pass.id), /is checked out in .*: check out another branch there first/);
+    assert.equal(git(repo, "rev-parse", "main"), before);
+    git(repo, "worktree", "remove", look);
+    // main moved meanwhile and is no longer checked out: the merge goes without the checkout
+    writeFileSync(join(repo, "other.txt"), "x\n");
+    git(repo, "add", "other.txt");
+    git(repo, "commit", "-qm", "other");
+    git(repo, "checkout", "-q", "-b", "elsewhere");
+    pass = await pilot.merge(pass.id);
+    assert.equal(pass.closed, "merged");
+    assert.equal(git(repo, "show", "main:done-01.txt"), "01");
+    assert.equal(git(repo, "show", "main:other.txt"), "x");
+    assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "elsewhere");
+    await assert.rejects(pilot.resume(pass.id), /was merged: start a new one/);
+    await assert.rejects(pilot.discard(pass.id), /was merged already/);
+
+    // a pass that merged nothing can only be discarded
+    git(repo, "checkout", "-q", "main");
+    agent.failing.add(".scratch/feat/issues/02-b.md");
+    const none = await settled(pilot, await pilot.start("feat"));
+    assert.equal(none.status, "halted");
+    await manager.discard(none.current!);
+    await assert.rejects(pilot.merge(none.id), /merged no ticket into auto\/feat-[\d-]+: nothing to take over; discard it instead/);
+    assert.equal((await pilot.discard(none.id)).closed, "discarded");
   });
 
   it("starts no run when the pass is stopped while it reads the backlog", async () => {

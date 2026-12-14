@@ -5,7 +5,8 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 ## [Unreleased]
 
 - Changed: `m` (and `board_merge`) merges a run into its base branch also when another branch is checked out in the repo, with the same merge commit and without touching the checkout; before, it refused. A base checked out in another worktree is still refused
-- Added: the ticket autopilot in the daemon: a pass runs one feature's ready tickets one after another on a collection branch `auto/<feature>-<date>`, merges each that succeeded there, halts at the first failure, and ends after a number of tickets or hours (socket requests `auto_start`, `auto_stop`, `auto_resume`, `auto_list`; the board and the tools follow)
+- Added: the ticket autopilot in the daemon: a pass runs one feature's ready tickets one after another on a collection branch `auto/<feature>-<date>`, merges each that succeeded there, halts at the first failure, and ends after a number of tickets or hours (socket requests `auto_preview`, `auto_start`, `auto_stop`, `auto_resume`, `auto_merge`, `auto_discard`, `auto_list`). (see `docs/autopilot.md`)
+- Added: the autopilot tools `board_auto_start` (shows the planned tickets and asks first), `board_auto_stop`, `board_auto_resume`, `board_auto_merge` (merge the collection branch into the branch it was made from) and `board_auto_discard` in pi and opencode; `board_status`, `/board` and `agent-fab status` show the passes. On macOS the daemon keeps the Mac awake while a pass runs (`caffeinate -i`, off with `AGENT_FAB_CAFFEINATE=0`)
 
 ## [0.9.0] - 2026-12-14
 

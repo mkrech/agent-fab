@@ -10,6 +10,7 @@ import type { Board } from "../src/board/board.ts";
 import { LockError } from "../src/board/lock.ts";
 import { BOARD_DIR, RunManager } from "../src/board/manager.ts";
 import { PROJECT_STACKS, type ProjectStack, type Prompter, setupRepo } from "../src/board/setup.ts";
+import { formatPass, shownPasses } from "../src/control/board-tools.ts";
 import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
@@ -336,6 +337,9 @@ async function statusCommand(repo: string): Promise<number> {
     if (info.version !== VERSION) console.log(`  this agent-fab is ${VERSION}: agent-fab stop, then agent-fab, to run it`);
     if (runs.length === 0) console.log("  no runs");
     for (const r of runs) console.log(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.question ? `  (waits: ${r.question.title})` : ""}`);
+    const passes = shownPasses(await client.autoList());
+    if (passes.length > 0) console.log("  autopilot:");
+    for (const p of passes) for (const line of formatPass(p)) console.log(`  ${line}`);
     return 0;
   } finally {
     client.close();

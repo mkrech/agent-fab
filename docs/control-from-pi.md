@@ -23,6 +23,7 @@ pi update --extensions          # later, after a new agent-fab release (pi updat
 | tool `board_resume` | resume an interrupted or cancelled run where it stopped, like `r`; pi asks you to confirm first |
 | tool `board_steer` | send the agent of a running run a message, like the watch view: `mode=steer` (default) right away, `followUp` after its current turn; pi asks you to confirm first |
 | tool `board_deliver` | deliver a finished run as a pull/merge request, like `p`: push, open the request, wait for CI (an agent fixes a red one); pi asks you to confirm first |
+| tools `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_discard` | the [autopilot](autopilot.md): work through a feature's tickets one after another on a collection branch, then take it over or drop it; pi asks you to confirm first |
 | tool `board_diff` | a run's changes against its base branch, like `D` on the board (cut after 20k characters); `stat=true` gives only files and ±lines |
 | tool `board_log` | how a run went, like its detail view on the board: every stage with outcome, duration, model and route, time, cost and versions, the last agent response and the last command output; `stages=N` shows only the last N stages |
 
