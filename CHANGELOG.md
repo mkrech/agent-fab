@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.9.0] - 2026-12-14
 
 - Added: an agent per repo: `agent` in `.board/config.json` (e.g. `{ "agent": "opencode" }`) picks the agent of nodes without their own, after `--agent` and `AGENT_FAB_AGENT`, before pi. `agent-fab init` asks for it and writes the file; the daemon reads it when it starts, `agent-fab status` shows the daemon's agent, and the board warns when the running daemon kept another one. An unknown agent or a broken `config.json` stops the board with a message
 
