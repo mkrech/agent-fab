@@ -318,8 +318,11 @@ export class AutoPilot {
     try {
       tickets = await this.tickets();
     } catch (err) {
-      return this.end(pass, "halted", `Could not read the backlog: ${(err as Error).message}`);
+      if (this.stillRunning(pass)) this.end(pass, "halted", `Could not read the backlog: ${(err as Error).message}`);
+      return;
     }
+    // stopped (or the daemon stopping) while the backlog was read: start nothing
+    if (!this.stillRunning(pass)) return;
     const { next, skipped } = chooseNextTicket(tickets, pass.feature, new Set(merged.map((t) => t.id)), this.manager.list());
     for (const { ticket, reason } of skipped) this.record(pass, ticket, { result: "skipped", reason });
     if (!next) return this.end(pass, "finished", "no ready ticket left");
@@ -330,7 +333,10 @@ export class AutoPilot {
       pass.current = run.id;
       this.record(pass, next, { result: "running", run: run.id });
       this.log(`pass ${pass.id}: ticket ${next.id} runs as ${run.id}`);
+      // stopped while the run was being created: it is cancelled like a run stop finds active
+      if (!this.stillRunning(pass)) await this.manager.cancel(run.id).catch(() => {});
     } catch (err) {
+      if (!this.stillRunning(pass)) return;
       this.record(pass, next, { result: "failed", reason: `could not start: ${(err as Error).message}` });
       this.end(pass, "halted", `Ticket ${next.number} could not start: ${(err as Error).message}`);
     }
@@ -404,17 +410,25 @@ export class AutoPilot {
   }
 
   private update(pass: AutoPass, entry: AutoTicket, change: Partial<AutoTicket>): void {
+    const before = JSON.stringify(entry);
     if (change.result !== "skipped" && change.result !== "failed") delete entry.reason;
     Object.assign(entry, change);
-    this.changed(pass);
+    // the skipped tickets are recorded again on every step: save only what changed
+    if (JSON.stringify(entry) !== before) this.changed(pass);
   }
 
+  /** End a running pass; one that ended meanwhile (stopped while a step awaited) keeps how it ended */
   private end(pass: AutoPass, status: Exclude<AutoStatus, "running">, reason: string): void {
+    if (pass.status !== "running") return;
     pass.status = status;
     pass.reason = reason;
     pass.endedAt = this.now();
     this.changed(pass);
     this.log(`pass ${pass.id}: ${status}, ${reason}`);
+  }
+
+  private stillRunning(pass: AutoPass): boolean {
+    return pass.status === "running" && !this.closed;
   }
 
   private require(id: string): AutoPass {
@@ -430,6 +444,7 @@ export class AutoPilot {
 
   private save(pass: AutoPass): void {
     try {
+      this.manager.ensureBoardDirs();
       mkdirSync(this.dir, { recursive: true });
       const file = join(this.dir, `${pass.id}.json`);
       writeFileSync(`${file}.tmp`, `${JSON.stringify(pass, null, 2)}\n`);

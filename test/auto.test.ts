@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { type AutoPass, AutoPilot, chooseNextTicket } from "../src/board/auto.ts";
-import type { Ticket } from "../src/board/backlog.ts";
+import { type Ticket, loadTickets } from "../src/board/backlog.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
@@ -144,6 +144,7 @@ describe("AutoPilot", () => {
     assert.equal(git(repo, "rev-parse", "main"), main, "main does not move");
     assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "main");
     assert.ok(!existsSync(join(repo, "done-01.txt")), "the checkout is untouched");
+    assert.equal(git(repo, "status", "--porcelain"), "", "the pass's state in .board/auto stays out of git");
     const saved = JSON.parse(readFileSync(join(repo, ".board", "auto", `${pass.id}.json`), "utf8")) as AutoPass;
     assert.equal(saved.status, "finished");
 
@@ -225,6 +226,33 @@ describe("AutoPilot", () => {
     const resumed = await settled(pilot, await pilot.resume(pass.id));
     assert.equal(resumed.status, "finished");
     assert.deepEqual(results(resumed), ["01 merged"]);
+  });
+
+  it("starts no run when the pass is stopped while it reads the backlog", async () => {
+    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const manager = new RunManager({ repo, executors: executors({ failing: new Set() }) });
+    managers.push(manager);
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const pilot = new AutoPilot(manager, {
+      // the first read (in start) answers at once, the one of the step waits for the test
+      tickets: async () => {
+        const all = await loadTickets(repo);
+        if (++reads > 1) await gate;
+        return all;
+      },
+    });
+    const starting = pilot.start("feat");
+    for (const start = Date.now(); !pilot.active; await new Promise((r) => setTimeout(r, 10))) {
+      if (Date.now() - start > 10_000) throw new Error("no pass");
+    }
+    await pilot.stop(pilot.active.id);
+    release();
+    const pass = await starting;
+    assert.equal(pass.status, "stopped");
+    assert.equal(pass.current, undefined);
+    assert.deepEqual(manager.list(), [], "no run was started");
   });
 
   it("marks a pass that ran when the daemon stopped as interrupted", async () => {
