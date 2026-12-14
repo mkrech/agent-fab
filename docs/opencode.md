@@ -13,6 +13,8 @@ You need opencode 2.x, signed in to a provider (`opencode auth login`).
 agent-fab --agent opencode ~/calc        # opencode for every node without its own agent (or AGENT_FAB_AGENT=opencode)
 ```
 
+For a repo that always runs with opencode, put it in the repo instead: `agent-fab init` asks for the agent and writes `.board/config.json` with `{ "agent": "opencode" }` (or write it yourself and commit it). `--agent` and `AGENT_FAB_AGENT` still win over it.
+
 Or per workflow and node, with `agent=opencode` on the graph or a node (see [Agent per run or node](workflows.md#agent-per-run-or-node)). agent-fab starts `opencode acp` in the run's worktree for each session (another command: `AGENT_FAB_OPENCODE`), so the worktree's `opencode.json` applies: model, agents, MCP servers, permissions. Since runs see only committed files, commit `opencode.json`, or set opencode up user-wide.
 
 Models are named as opencode names them (`opencode models` lists them). Without a model in the workflow, opencode's own default model runs:

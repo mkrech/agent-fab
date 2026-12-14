@@ -28,7 +28,7 @@ function scripted(...answers: Array<boolean | string>): Prompter & { asked: stri
   };
 }
 
-async function setup(dir: string, options: { yes?: boolean; prompt?: Prompter; interactive?: boolean; stack?: "node" | "python" | "plain" } = {}) {
+async function setup(dir: string, options: { yes?: boolean; prompt?: Prompter; interactive?: boolean; stack?: "node" | "python" | "plain"; agent?: string } = {}) {
   const lines: string[] = [];
   const code = await setupRepo({ dir, log: (l) => lines.push(l), interactive: options.interactive ?? Boolean(options.prompt), ...options });
   return { code, out: lines.join("\n") };
@@ -37,14 +37,16 @@ async function setup(dir: string, options: { yes?: boolean; prompt?: Prompter; i
 describe("agent-fab init (guided setup)", () => {
   it("creates a repo with a skeleton in an empty directory, shows check.sh and commits .board/", async () => {
     const dir = join(root, "calc");
-    const prompt = scripted(true, "python", true);
+    const prompt = scripted(true, "python", "opencode", true);
     const r = await setup(dir, { prompt });
     assert.equal(r.code, 0, r.out);
-    assert.equal(prompt.asked.length, 3);
+    assert.equal(prompt.asked.length, 4);
     assert.match(prompt.asked[0]!, /No git repository/);
+    assert.match(prompt.asked[2]!, /Coding agent for this repo's runs/);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, ".board", "config.json"), "utf8")), { agent: "opencode" });
     assert.match(readFileSync(join(dir, "pyproject.toml"), "utf8"), /name = "calc"/);
     assert.ok(existsSync(join(dir, ".board", "workflows", "feature.dot")));
-    assert.match(r.out, /3\. \.board\/check\.sh/);
+    assert.match(r.out, /4\. \.board\/check\.sh/);
     assert.match(r.out, /unittest/, "the content of check.sh is shown");
     assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\ninit");
     assert.equal(git(dir, "status", "--porcelain"), "");
@@ -61,10 +63,10 @@ describe("agent-fab init (guided setup)", () => {
     writeFileSync(join(dir, "a.txt"), "changed\n");
     writeFileSync(join(dir, "b.txt"), "new\n");
     git(dir, "add", "b.txt");
-    const prompt = scripted(true);
+    const prompt = scripted("pi", true);
     const r = await setup(dir, { prompt });
     assert.equal(r.code, 0, r.out);
-    assert.match(prompt.asked[0]!, /Commit \.board\//);
+    assert.match(prompt.asked[1]!, /Commit \.board\//);
     assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\nfirst");
     assert.ok(git(dir, "show", "--name-only", "--format=", "HEAD").split("\n").every((f) => f.startsWith(".board/")));
     // a.txt stays changed but unstaged, b.txt stays staged: neither went into the commit
@@ -76,6 +78,7 @@ describe("agent-fab init (guided setup)", () => {
     const r = await setup(dir, { prompt: scripted() });
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /nothing new in \.board\//);
+    assert.match(r.out, /\.board\/config\.json: kept \(exists already, agent pi\)/);
   });
 
   it("leaves .board/ uncommitted when the person says no", async () => {
@@ -83,7 +86,7 @@ describe("agent-fab init (guided setup)", () => {
     mkdirSync(dir);
     git(dir, "init", "-q", "-b", "main");
     git(dir, ...author, "commit", "-q", "--allow-empty", "-m", "first");
-    const r = await setup(dir, { prompt: scripted(false) });
+    const r = await setup(dir, { prompt: scripted("pi", false) });
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /not committed/);
     assert.equal(git(dir, "log", "--format=%s"), "first");
@@ -115,6 +118,20 @@ describe("agent-fab init (guided setup)", () => {
     const r = await setup(dir, { yes: true, stack: "node" });
     assert.equal(r.code, 0, r.out);
     assert.match(readFileSync(join(dir, "package.json"), "utf8"), /"test": "node --test"/);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, ".board", "config.json"), "utf8")), { agent: "pi" });
+  });
+
+  it("--yes takes the agent of --agent or AGENT_FAB_AGENT, and stops at a broken config.json", async () => {
+    const dir = join(root, "agent-yes");
+    const r = await setup(dir, { yes: true, agent: "opencode" });
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, ".board", "config.json"), "utf8")), { agent: "opencode" });
+    assert.equal(git(dir, "show", "--name-only", "--format=", "HEAD", "--", ".board/config.json"), ".board/config.json", "committed with .board/");
+
+    writeFileSync(join(dir, ".board", "config.json"), "{ agent: opencode }");
+    const broken = await setup(dir, { yes: true });
+    assert.equal(broken.code, 1);
+    assert.match(broken.out, /config\.json is not valid JSON: .*fix or delete it/);
   });
 
   it("without a terminal and without --yes: creates no repo", async () => {

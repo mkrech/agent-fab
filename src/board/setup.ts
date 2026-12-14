@@ -3,8 +3,9 @@
 // 1. Is there a git repo? If not, create one (with a project skeleton for an empty directory),
 //    and make sure it has a first commit.
 // 2. Copy the bundled workflows to .board/workflows/ and write a template .board/check.sh.
-// 3. Show check.sh, which decides whether a run's checks pass.
-// 4. Commit .board/ (only .board/, other changes in the repo stay as they are).
+// 3. Ask for the repo's agent and write it to .board/config.json (kept when it exists).
+// 4. Show check.sh, which decides whether a run's checks pass.
+// 5. Commit .board/ (only .board/, other changes in the repo stay as they are).
 //
 // Every question has a default. With `yes` the defaults are taken without asking; without a
 // terminal and without `yes`, agent-fab neither creates a repo nor commits, as before.
@@ -12,7 +13,9 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { checkTemplate, detectStack } from "./check-template.ts";
+import { CONFIG_FILE, readBoardConfig, writeBoardConfig } from "./config.ts";
 import { BUNDLED_WORKFLOWS } from "./manager.ts";
+import { BUILTIN_AGENTS } from "../exec/agents.ts";
 import { git, hasCommits } from "../exec/git.ts";
 
 export type ProjectStack = "node" | "python" | "plain";
@@ -33,6 +36,8 @@ export interface SetupOptions {
   interactive?: boolean;
   prompt?: Prompter;
   log?: (line: string) => void;
+  /** Proposed agent (--agent or AGENT_FAB_AGENT); default pi */
+  agent?: string;
 }
 
 /** Answers every question with its default: for --yes */
@@ -169,15 +174,34 @@ export async function setupRepo(options: SetupOptions): Promise<number> {
   log("2. agent-fab files");
   installBoardFiles(repo, log);
 
-  // ---- 3. check.sh
+  // ---- 3. agent
+  log("3. Agent");
+  let config: { agent?: string } | undefined;
+  try {
+    config = readBoardConfig(repo);
+  } catch (err) {
+    log(`  ${(err as Error).message}: fix or delete it, then run agent-fab init again.`);
+    return 1;
+  }
+  if (existsSync(join(repo, CONFIG_FILE))) {
+    log(`  ${CONFIG_FILE}: kept (exists already${config.agent ? `, agent ${config.agent}` : ""})`);
+  } else {
+    const agents = BUILTIN_AGENTS.map((a) => a.id);
+    const proposed = options.agent && agents.includes(options.agent) ? options.agent : "pi";
+    const agent = canAsk ? await prompt.choose("Coding agent for this repo's runs (--agent and AGENT_FAB_AGENT still win)", agents, proposed) : proposed;
+    writeBoardConfig(repo, { agent });
+    log(`  ${CONFIG_FILE}: created (agent ${agent}; change it there, the daemon reads it when it starts)`);
+  }
+
+  // ---- 4. check.sh
   const checkFile = join(repo, ".board", "check.sh");
-  log("3. .board/check.sh: every run's checks call it; it fails without tests. Adapt it to your project:");
+  log("4. .board/check.sh: every run's checks call it; it fails without tests. Adapt it to your project:");
   log("  ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄");
   for (const line of readFileSync(checkFile, "utf8").trimEnd().split("\n")) log(`  ${line}`);
   log("  ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄");
 
-  // ---- 4. commit .board/
-  log("4. Commit");
+  // ---- 5. commit .board/
+  log("5. Commit");
   await git(repo, ["add", "--", ".board"]);
   const staged = (await git(repo, ["diff", "--cached", "--name-only", "--", ".board"])).trim() !== "";
   if (!staged) {

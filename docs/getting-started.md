@@ -31,17 +31,22 @@ agent-fab ~/calc                   # open the board
 2. agent-fab files
   .board/workflows/: 31 file(s) created
   .board/check.sh: created (template for python)
-3. .board/check.sh: every run's checks call it; it fails without tests. Adapt it to your project:
+3. Agent
+  ? Coding agent for this repo's runs (--agent and AGENT_FAB_AGENT still win)
+    1) pi (default)  2) opencode: 1
+  .board/config.json: created (agent pi; change it there, the daemon reads it when it starts)
+4. .board/check.sh: every run's checks call it; it fails without tests. Adapt it to your project:
   …
-4. Commit
+5. Commit
   ? Commit .board/ now? Runs only see committed files. [Y/n]
   committed .board/ (only .board/, nothing else in the repo).
 ```
 
 1. **Git repository**: uses the repo it finds, or offers to create one (`git init`, branch `main`). An empty directory gets a project skeleton (`node`, `python` or `plain`), a directory with files gets them as the first commit, and a repo without commits gets its first one.
 2. **agent-fab files**: copies the example workflows to `.board/workflows/` and writes a template `.board/check.sh` for the detected stack (Node, Python, Rust, Go). Files that exist are kept, so running `init` again only adds what is missing.
-3. **check.sh**: shows the template. Every run's checks call it, and it fails without tests, so adapt it to your project.
-4. **Commit**: commits `.board/` and nothing else; other changes in the repo stay as they are.
+3. **Agent**: asks which coding agent runs the repo's stages, `pi` or `opencode`, and writes it to `.board/config.json` (see [Agent per run or node](workflows.md#agent-per-run-or-node)). An existing `config.json` is kept.
+4. **check.sh**: shows the template. Every run's checks call it, and it fails without tests, so adapt it to your project.
+5. **Commit**: commits `.board/` and nothing else; other changes in the repo stay as they are.
 
 `agent-fab init --yes` takes every default without asking, `--node`, `--python` or `--plain` choose the skeleton, e.g. `agent-fab init --yes --python ~/calc`. Without a terminal and without `--yes`, `init` only copies the files into an existing repo.
 
