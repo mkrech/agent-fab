@@ -160,9 +160,11 @@ describe("autopilot tools", () => {
     assert.match(readFileSync(join(repo, ".scratch/calc/issues/01-add.md"), "utf8"), /Status:\*\* ready-for-agent/);
     await assert.rejects(call("board_start_ticket", { ticket: "calc/01" }), new RegExp(`Ticket 01 is ${held.replace(/[()/]/g, "\\$&")}`));
     assert.match(await call("board_status", {}), new RegExp(`ticket calc/01 Add \\(ready-for-agent\\) — ${held.replace(/[()/.]/g, "\\$&")}\\n`), "board_status says why");
-    const again = await call("board_auto_start", { feature: "calc" });
-    assert.match(again, /^Nothing for the autopilot in calc on app: no ready ticket\./);
-    assert.ok(again.includes(`01 Add: ${held}`) && again.includes(`02 Sub: ${held}`), again);
+    // and no second pass starts until this one is taken over, over any feature
+    await assert.rejects(
+      call("board_auto_start", { feature: "misc" }),
+      new RegExp(`Pass ${pass.id} \\(calc\\) is finished, not taken over yet: take it over \\(m or p in the autopilot overview, board_auto_merge or board_auto_deliver\\) or discard it`),
+    );
 
     const mergeAsked: string[] = [];
     assert.match(await call("board_auto_merge", {}, confirming(false, mergeAsked)), /^The user declined: pass \w+ is unchanged\.$/);
@@ -250,7 +252,7 @@ describe("the autopilot on the board", () => {
       assert.match(overview, new RegExp(`Autopilot\\n─+\\n {3}pass ${pass.id} ui: finished, 1 merged on ${pass.branch}`));
       assert.match(overview, /01 Dark: merged/);
       assert.match(overview, new RegExp(`to look first: git log main\\.\\.${pass.branch}`));
-      assert.match(overview, /m merge {2}p PR {2}d discard {2}s new pass {2}esc back/);
+      assert.match(overview, /m merge {2}p PR {2}d discard {2}esc back/, "no new pass until this one is taken over");
       assert.doesNotMatch(overview, /x stop|r resume/);
 
       app.handleInput("\x1b");
@@ -337,12 +339,12 @@ describe("the autopilot on the board", () => {
     (app as unknown as { message?: unknown }).message = undefined;
     passes = [{ ...running, status: "stopped", reason: "stopped by the user", current: "abc" }];
     runOnBoard = "cancelled";
-    assert.match(screen(app), /⏎ run \(d there discards it, then m\/p\/d here\) {2}r resume {2}s new pass {2}esc back/, "no take-over while its run is on the board");
+    assert.match(screen(app), /⏎ run \(d there discards it, then m\/p\/d here\) {2}r resume {2}esc back/, "no take-over while its run is on the board");
     app.handleInput("d");
     assert.match(screen(app), /✗ Run abc of the pass is still on the board \(cancelled\): ⏎ opens it, d there discards it; then m, p or d here/);
     (app as unknown as { message?: unknown }).message = undefined;
     runOnBoard = undefined;
-    assert.match(screen(app), /r resume {2}m merge {2}p PR {2}d discard {2}s new pass/);
+    assert.match(screen(app), /r resume {2}m merge {2}p PR {2}d discard {2}esc back/);
     assert.doesNotMatch(screen(app), /⏎ run/, "its run is gone");
     app.handleInput("r");
     assert.match(dialog(app), /Resume pass p1 over calc \(stopped by the user\)\?/);

@@ -123,7 +123,8 @@ export function renderAutopilot(
     can.stop ? "x stop" : "",
     can.resume ? "r resume" : "",
     can.takeOver ? "m merge  p PR  d discard" : "",
-    passes.some((p) => !p.closed && p.status === "running") ? "" : "s new pass",
+    // one open pass at a time: a new one only once this one is taken over or discarded
+    passes.some((p) => !p.closed) ? "" : "s new pass",
     "esc back",
   ].filter(Boolean);
   out.push(fit(c.gray(` ${keys.join("  ")}`), width));

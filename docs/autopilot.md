@@ -7,7 +7,7 @@ Start and take it over with `A` on the board, or from pi or opencode (tools belo
 ## A pass
 
 1. **Start:** `A` on the board, over the feature of the selected ticket (or the only feature with ready tickets), or `board_auto_start` with the feature, e.g. "work through the calc tickets overnight". Both show the tickets in the order they would run and the ones they would not run, and ask you first.
-2. **Collection branch:** agent-fab creates `auto/<feature>-<date>` (`-2`, `-3` for further passes that day) from the branch checked out in the repo. Your checkout and that branch stay as they are.
+2. **Collection branch:** agent-fab creates `auto/<feature>-<date>` (`-2`, `-3` if that name is taken) from the branch checked out in the repo. Your checkout and that branch stay as they are.
 3. **One ticket after another:** the next ready ticket runs `implement-ticket` with the collection branch as its base, as a run on the board. Tickets never run in parallel: each one starts from the branch with the tickets before it merged, so it builds on them.
 4. **Merge:** a run that succeeds (checks green, review approved, ticket resolved) is merged into the collection branch (`--no-ff`), and the next ticket starts. The run leaves the board then. In your checkout the ticket stays open until you take the pass over; the board moves it below a line `── autopilot <pass> ──` between the open and the done tickets, on a flat card with `◆ merged` (header `Backlog 23 ◆2`), and neither `s`, `board_start_ticket` nor a new pass starts it again. Merged into your branch (`m`), it moves below `── done ──`; discarded (`d`), it is open again.
 5. **Halt:** at the first run that fails, is cancelled or cannot be merged, the pass halts. The run stays on the board to look at.
@@ -16,7 +16,7 @@ Start and take it over with `A` on the board, or from pi or opencode (tools belo
 
 Which ticket is next: the lowest number of the feature that is open, `ready-for-agent`, committed, has no run of its own, and whose blockers are done in your branch or merged in this pass. The others are skipped and listed with why: not ready-for-agent, not committed, blocked by a skipped ticket, or with a run of its own. A pass ends as finished when no ready ticket is left.
 
-One pass runs at a time per repo. Its state is in `.board/auto/<id>.json` (kept out of git). While a pass runs, the daemon does not stop for idleness, and on macOS it keeps the Mac from sleeping (`caffeinate -i`; closing the lid still sleeps it; `AGENT_FAB_CAFFEINATE=0` turns this off).
+One pass is open at a time per repo: a new one starts only once the last one is taken over (merged or delivered) or discarded, so that two collection branches made from the same branch cannot conflict where both change the same files. Until then `A` and `board_auto_start` say which pass is open and what to do with it. Its state is in `.board/auto/<id>.json` (kept out of git). While a pass runs, the daemon does not stop for idleness, and on macOS it keeps the Mac from sleeping (`caffeinate -i`; closing the lid still sleeps it; `AGENT_FAB_CAFFEINATE=0` turns this off).
 
 ## In the morning
 
