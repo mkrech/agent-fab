@@ -243,6 +243,71 @@ export async function mergeRun(repo: string, branch: string, base: string, messa
   }
 }
 
+/** Branches checked out in the repo's worktrees (the main checkout included), with the worktree's path */
+export async function checkedOutBranches(repo: string): Promise<Map<string, string>> {
+  const out = await git(repo, ["worktree", "list", "--porcelain"]);
+  const branches = new Map<string, string>();
+  let path = "";
+  for (const line of out.split("\n")) {
+    if (line.startsWith("worktree ")) path = line.slice("worktree ".length);
+    else if (line.startsWith("branch refs/heads/")) branches.set(line.slice("branch refs/heads/".length), path);
+  }
+  return branches;
+}
+
+/**
+ * Merge `ref` into the branch `base` without checking it out: the same merge commit as
+ * `git merge --no-ff`, built with merge-tree and commit-tree, and base moved to it only if it has
+ * not moved meanwhile. For a base that no worktree has checked out (a checked-out one would be
+ * left behind its own branch); refuses conflicts, changing nothing. Returns the merge commit.
+ */
+export async function mergeIntoBranch(repo: string, ref: string, base: string, message: string): Promise<string> {
+  const where = (await checkedOutBranches(repo)).get(base);
+  if (where) {
+    throw new GitError(
+      `"${base}" is checked out in ${where}, which would fall behind its own branch. ` +
+        `Merge ${ref} there (git merge --no-ff ${ref}) or check out another branch there; nothing was merged`,
+    );
+  }
+  if (!(await branchExists(repo, base))) throw new GitError(`The base branch "${base}" does not exist (any more); nothing was merged`);
+  const old = (await git(repo, ["rev-parse", "--verify", "--end-of-options", `refs/heads/${base}^{commit}`])).trim();
+  const theirs = (await git(repo, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])).trim();
+  let tree: string;
+  try {
+    const { stdout } = await execFileAsync("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", old, theirs], { cwd: repo });
+    tree = stdout.trim();
+  } catch (err) {
+    // exit code 1 = conflicts; stdout: tree OID, then the conflicting files
+    const e = err as { code?: number; stdout?: string; stderr?: string; message: string };
+    if (e.code === 1 && typeof e.stdout === "string" && e.stdout.trim()) {
+      throw new MergeConflictError(ref, base, e.stdout.trim().split("\n").slice(1).filter(Boolean));
+    }
+    throw new GitError(`git merge-tree: ${(e.stderr || e.message).trim()}`);
+  }
+  const commit = (
+    await git(repo, ["-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "commit-tree", tree, "-p", old, "-p", theirs, "-m", message])
+  ).trim();
+  // with the old value, git refuses if base moved since rev-parse
+  try {
+    await git(repo, ["update-ref", "-m", `agent-fab: merge ${ref}`, `refs/heads/${base}`, commit, old]);
+  } catch (err) {
+    const now = await git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `refs/heads/${base}^{commit}`]).then((s) => s.trim(), () => "");
+    if (now !== old) throw new GitError(`"${base}" moved during the merge; nothing was merged, try again`);
+    throw err;
+  }
+  return commit;
+}
+
+/** Does the branch exist (refs/heads/<name>)? */
+export async function branchExists(repo: string, name: string): Promise<boolean> {
+  try {
+    await git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `refs/heads/${name}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function headCommit(cwd: string): Promise<string> {
   return (await git(cwd, ["rev-parse", "HEAD"])).trim();
 }
