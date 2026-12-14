@@ -321,6 +321,7 @@ export const BOARD_CALLS = [
   "createRun",
   "answer",
   "steer",
+  "canSteer",
   "cancel",
   "requestStop",
   "setBudget",

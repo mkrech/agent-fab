@@ -42,7 +42,7 @@ export function formatRun(r: RunSummary, full: boolean): string[] {
   const base = r.base && !r.prUrl && r.status !== "running" && r.status !== "waiting" ? r.base : undefined;
   if (base && base.behind > 0) {
     const conflicts = base.conflicts.length > 0 ? `, conflicts in ${base.conflicts.join(", ")}` : "";
-    lines.push(`     ⚠ ${base.branch} moved (+${base.behind})${conflicts}: update it on the board with u before merging`);
+    lines.push(`     ⚠ ${base.branch} moved (+${base.behind})${conflicts}: update it (board_update, u on the board) before merging`);
   } else if (base) lines.push(`     up to date with ${base.branch}`);
   if (r.mergeBlocker) lines.push(`     cannot merge: ${r.mergeBlocker}`);
   const q = r.question;
@@ -392,7 +392,7 @@ export async function mergeRun(params: { run: string; board?: string }, confirm:
     const conflicts = stale.conflicts.length > 0 ? `, and they conflict with it in ${stale.conflicts.join(", ")}` : "";
     return (
       `Run #${r.id} (${r.title}) is not merged: ${base} has ${stale.behind} new commit(s) since it started${conflicts}. ` +
-      "Its checks and review did not see them: update it on the board with u (checks and review run again), then merge."
+      "Its checks and review did not see them: update it first (board_update, or u on the board; checks and review run again), then merge."
     );
   }
   if (!confirm) throw new Error(`Merging a run ${NO_CONFIRM}`);
@@ -454,11 +454,103 @@ export async function cancelRun(params: { run: string; board?: string }, confirm
   const where = r.node ? ` at ${r.node}` : "";
   const ok = await confirm(
     "Cancel run?",
-    `${board.label}: #${r.id} ${r.title} (${r.status}${where})\nStop its agent now. The worktree and its changes are kept: resume the run on the board with r, or discard it.`,
+    `${board.label}: #${r.id} ${r.title} (${r.status}${where})\nStop its agent now. The worktree and its changes are kept: resume it later (board_resume, or r on the board), or discard it.`,
   );
   if (!ok) return `The user declined to cancel #${r.id}.`;
   await boardCall(board, "cancel", r.id);
   return `Cancelled #${r.id} (${r.title}) on ${board.label}; its worktree is kept.`;
+}
+
+// ---------------------------------------------------------------- Update, resume, steer, deliver
+
+/**
+ * Bring a finished run up to date with its base branch, as u on the board does, after the person
+ * confirms: the base is merged into the run's branch (an agent resolves conflicts), then its checks
+ * and review run again.
+ */
+export async function updateRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  const base = r.baseBranch ?? "its base branch";
+  const blocker = await boardCall<string | null>(board, "updateBlocker", r.id);
+  if (blocker) throw new Error(`Run #${r.id} cannot be updated: ${blocker}`);
+  if (!confirm) throw new Error(`Updating a run ${NO_CONFIRM}`);
+  // asked from git now: the run list only has the board's last check
+  const stale = await boardCall<{ behind: number; conflicts: string[] } | null>(board, "needsUpdate", r.id).catch(() => null);
+  const behind = stale
+    ? `${base} has ${stale.behind} new commit(s) since this run started${stale.conflicts.length > 0 ? `; they conflict with it in ${stale.conflicts.join(", ")}, an agent resolves that` : ""}.`
+    : `${base} has no new commits for this run: the update only runs its checks and review again.`;
+  const ok = await confirm(
+    "Update run?",
+    `${board.label}: #${r.id} ${r.title}\n${behind}\nMerge ${base} into ${r.branch ?? "the run's branch"}, then run checks and review again. The run goes back to Verify; merge it afterwards.`,
+  );
+  if (!ok) return `The user declined to update #${r.id}.`;
+  await boardCall(board, "update", r.id);
+  return `Updating #${r.id} (${r.title}) with ${base} on ${board.label}: it runs checks and review again. board_status shows where it stands; merge it with board_merge once it is done.`;
+}
+
+/**
+ * Resume an interrupted or cancelled run where it stopped, as r on the board does, after the person
+ * confirms: its agent works again, with the workflow as it is now.
+ */
+export async function resumeRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  const blocker = await boardCall<string | null>(board, "resumeBlocker", r.id);
+  if (blocker) throw new Error(`Run #${r.id} cannot be resumed: ${blocker}`);
+  if (!confirm) throw new Error(`Resuming a run ${NO_CONFIRM}`);
+  const where = r.node ? ` at ${r.node}` : "";
+  const ok = await confirm(
+    "Resume run?",
+    `${board.label}: #${r.id} ${r.title} (${r.status})\nContinue it${where}, in its worktree${r.worktree ? ` ${r.worktree}` : ""}. Its agent works again (and costs again); the workflow file is read anew, so changes to it apply from here on.`,
+  );
+  if (!ok) return `The user declined to resume #${r.id}.`;
+  await boardCall(board, "resume", r.id);
+  return `Resumed #${r.id} (${r.title})${where} on ${board.label}.`;
+}
+
+/**
+ * Send a running agent a message, as the watch view on the board does, after the person confirms:
+ * steer reaches it right away (it may change what it is doing), followUp once it finished its turn.
+ */
+export async function steerRun(params: { run: string; text: string; mode?: "steer" | "followUp"; board?: string }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  const mode = params.mode ?? "steer";
+  if (mode !== "steer" && mode !== "followUp") throw new Error(`mode is "steer" or "followUp", not "${String(mode)}"`);
+  const text = typeof params.text === "string" ? params.text.trim() : "";
+  if (text === "") throw new Error("board_steer needs the text to send");
+  if (r.status !== "running") throw new Error(`Run #${r.id} is not running (${r.status}): only a running agent can be steered${r.status === "waiting" ? "; it waits for an answer (board_answer)" : ""}`);
+  if (!confirm) throw new Error(`Steering a run ${NO_CONFIRM}`);
+  // boards before 0.8.5 do not serve canSteer: then steer itself says so after the confirmation
+  const steerable = await boardCall<boolean>(board, "canSteer", r.id).catch((err: Error) => {
+    if (/Unknown board call/.test(err.message)) return true;
+    throw err;
+  });
+  if (!steerable) throw new Error(`Run #${r.id} has no agent working right now (it is between stages, or runs a command): try again in a moment`);
+  const how = mode === "steer" ? "Send it to the agent now; it may change what it is doing" : "Send it to the agent once it finished its current turn";
+  const ok = await confirm(mode === "steer" ? "Steer run?" : "Follow up run?", `${board.label}: #${r.id} ${r.title} (running${r.node ? ` at ${r.node}` : ""})\n${how}:\n${text}`);
+  if (!ok) return `The user declined to send the message to #${r.id}.`;
+  const sent = await boardCall<boolean>(board, "steer", r.id, text, mode);
+  if (!sent) throw new Error(`Run #${r.id} has no agent working right now (it is between stages, or runs a command): try again in a moment`);
+  return `${mode === "steer" ? "Steered" : "Queued a follow-up for"} #${r.id} (${r.title}) on ${board.label}.`;
+}
+
+/**
+ * Deliver a finished run as a pull/merge request, as p on the board does, after the person
+ * confirms: its branch is pushed, the request opened, and agent-fab waits for CI (an agent fixes it
+ * when it is red).
+ */
+export async function deliverRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  const blocker = await boardCall<string | null>(board, "deliverBlocker", r.id);
+  if (blocker) throw new Error(`Run #${r.id} cannot be delivered: ${blocker}`);
+  if (!confirm) throw new Error(`Delivering a run ${NO_CONFIRM}`);
+  const base = r.baseBranch ?? "its base branch";
+  const ok = await confirm(
+    "Open pull request?",
+    `${board.label}: #${r.id} ${r.title}${diffNote(r)}\nPush ${r.branch ?? "the run's branch"} to origin and open a pull/merge request against ${base}. agent-fab then waits for CI; if it is red, an agent fixes it and pushes again. Needs gh or glab, logged in.`,
+  );
+  if (!ok) return `The user declined to deliver #${r.id}.`;
+  await boardCall(board, "deliver", r.id);
+  return `Delivering #${r.id} (${r.title}) on ${board.label}: pushing and opening the request. board_status shows its link once it is open.`;
 }
 
 // ---------------------------------------------------------------- Diff and log
@@ -753,5 +845,69 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       board: boardParam("needed when the run id exists on several boards"),
     }),
     run: (params) => runLog(params),
+  }),
+  tool({
+    name: "board_update",
+    label: "Board update",
+    description:
+      "Bring a finished agent-fab run up to date with its base branch, as u on the board does: the base is merged into the " +
+      "run's branch (an agent resolves conflicts), then its checks and review run again and it goes back to Verify. Needed " +
+      "before board_merge when the base branch moved. Asks the user first.",
+    snippet: "Bring a finished agent-fab run up to date with its base branch (asks the user first)",
+    guidelines: ["Use board_update only when the user asks to update a run or agrees to it after board_merge said the base moved; never on your own."],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params, _here, confirm) => updateRun(params, confirm),
+  }),
+  tool({
+    name: "board_resume",
+    label: "Board resume",
+    description:
+      "Resume an interrupted or cancelled agent-fab run where it stopped, as r on the board does: its agent works again in " +
+      "the run's worktree, with the workflow file as it is now. Asks the user first.",
+    snippet: "Resume an interrupted or cancelled agent-fab run (asks the user first)",
+    guidelines: ["Use board_resume only when the user asks to resume or continue a run; never on your own."],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params, _here, confirm) => resumeRun(params, confirm),
+  }),
+  tool({
+    name: "board_steer",
+    label: "Board steer",
+    description:
+      "Send the agent of a running agent-fab run a message, as the watch view on the board does: mode steer (default) " +
+      "reaches it right away and may change what it is doing, followUp once it finished its current turn. Only while an " +
+      "agent stage runs. Asks the user first.",
+    snippet: "Send a running agent-fab agent a message: steer now or follow up (asks the user first)",
+    guidelines: [
+      "Use board_steer only with a message the user asked to send; never steer a run on your own.",
+      "Pass the user's message to board_steer verbatim in text: the agent reads it as written.",
+      "A run waiting for an answer is answered with board_answer, not board_steer.",
+    ],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      text: Type.String({ description: "The message for the agent. Pass the user's words verbatim: same wording, case and language, no rephrasing" }),
+      mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followUp")], { description: "steer: now (default); followUp: after its current turn" })),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params, _here, confirm) => steerRun(params, confirm),
+  }),
+  tool({
+    name: "board_deliver",
+    label: "Board deliver",
+    description:
+      "Deliver a finished agent-fab run as a pull/merge request, as p on the board does: push its branch, open the request " +
+      "against its base branch (gh or glab), then wait for CI, where an agent fixes a red CI and pushes again. Asks the user first.",
+    snippet: "Deliver a finished agent-fab run as a pull/merge request (asks the user first)",
+    guidelines: ["Use board_deliver only when the user asks to open a pull/merge request for a run; never push or open requests on your own."],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+    run: (params, _here, confirm) => deliverRun(params, confirm),
   }),
 ];

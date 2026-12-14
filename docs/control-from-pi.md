@@ -16,9 +16,13 @@ pi update --extensions          # later, after a new agent-fab release (pi updat
 | tool `board_answer` | answer a run's open question: `choice` (shortcut or option text) and/or `text` (free text, or a note along with the choice); pi asks you to confirm first |
 | tool `board_start_ticket` | start a run for a ready ticket (`calc/03`, `03` or its path), like `s` on the board; pi asks you to confirm first |
 | tool `board_create_ticket` | add a ticket to the backlog, like `n` on the board: title, what to build, acceptance criteria, blockers (numbers), feature; agent-fab writes the format, takes the next number and commits only that file; pi asks you to confirm first |
-| tool `board_merge` | merge a finished run into its base branch, like `m` on the board; the confirmation names what is merged (the branch with its ±lines, or the last published version), the worktree and branch that are removed. A run whose base branch moved is not merged: update it with `u` on the board first |
+| tool `board_merge` | merge a finished run into its base branch, like `m` on the board; the confirmation names what is merged (the branch with its ±lines, or the last published version), the worktree and branch that are removed. A run whose base branch moved is not merged: update it first (`board_update`) |
 | tool `board_discard` | discard a finished run, like `d`: worktree and branch are deleted, nothing is merged; with `as=delivered` it finishes a run delivered as a pull/merge request that was merged; pi asks you to confirm first |
-| tool `board_cancel` | cancel a running or waiting run, like `x`; the worktree is kept, resume the run with `r` on the board; pi asks you to confirm first |
+| tool `board_cancel` | cancel a running or waiting run, like `x`; the worktree is kept, resume the run later with `board_resume`; pi asks you to confirm first |
+| tool `board_update` | bring a finished run up to date with its base branch, like `u`: the base is merged into the run's branch (an agent resolves conflicts), checks and review run again; pi asks you to confirm first |
+| tool `board_resume` | resume an interrupted or cancelled run where it stopped, like `r`; pi asks you to confirm first |
+| tool `board_steer` | send the agent of a running run a message, like the watch view: `mode=steer` (default) right away, `followUp` after its current turn; pi asks you to confirm first |
+| tool `board_deliver` | deliver a finished run as a pull/merge request, like `p`: push, open the request, wait for CI (an agent fixes a red one); pi asks you to confirm first |
 | tool `board_diff` | a run's changes against its base branch, like `D` on the board (cut after 20k characters); `stat=true` gives only files and ±lines |
 | tool `board_log` | how a run went, like its detail view on the board: every stage with outcome, duration, model and route, time, cost and versions, the last agent response and the last command output; `stages=N` shows only the last N stages |
 

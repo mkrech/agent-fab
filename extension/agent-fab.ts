@@ -1,6 +1,6 @@
 // pi extension (agent-fab.ts): control running agent-fab boards from a pi session.
 //   board_status, board_answer, board_start_ticket, board_create_ticket, board_merge, board_discard,
-//   board_cancel, board_diff, board_log
+//   board_cancel, board_diff, board_log, board_update, board_resume, board_steer, board_deliver
 //                       tools (src/control/board-tools.ts); all but the read-only board_status,
 //                       board_diff and board_log ask in pi first
 //   /board              command: the same overview as board_status, one line per run and ticket
