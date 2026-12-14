@@ -25,6 +25,7 @@ The board's header shows the open pass (`⟳` running, `⏸` halted or stopped, 
 - **Halted at a failed run:** look at it (`⏎` in the overview, or `board_log`, `board_diff`), discard it (`d` on the run or `board_discard`), then resume the pass (`r` in the overview or `board_auto_resume`): the ticket runs again. Without discarding, the pass halts at the same run again.
 - **Stopped or interrupted** (`x` in the overview, `board_auto_stop`, or the daemon stopped): `r` or `board_auto_resume` continues the run where it was.
 - **Take it over:** `m` in the overview or `board_auto_merge` merges the collection branch into the branch it was made from (`--no-ff`; in your checkout if that branch is checked out there, which must then be clean) and deletes it. The pass's last run must be off the board first. To look first: `git log main..auto/<feature>-<date>`, or check the branch out (and another branch again before taking it over: a checked-out collection branch is refused).
+- **Deliver it as a PR/MR:** `p` in the overview or `board_auto_deliver` pushes the collection branch to origin and opens a pull request (GitHub) or merge request (GitLab) into the branch it was made from, with its tickets as the description, then deletes the local branch. It uses the `pr-create.sh` of the [delivery](pull-requests.md) (the repo's own in `.board/workflows/scripts/forge/`, else the bundled one), so it needs the same: `gh` or `glab` logged in. (A copy from `agent-fab init` before 0.10.0 does not read `AGENT_FAB_PR_BODY`; the request then gets its short default description.) There is no CI wait or fix round: the request is yours to review and merge. While it is open (origin's branch is known here, `refs/remotes/origin/auto/…`), a new pass skips its tickets; once it is merged and pulled they are done, and once its branch is gone from origin and fetched with `--prune`, they run again.
 - **Drop it:** `d` in the overview or `board_auto_discard` deletes the collection branch; its tickets stay open.
 
 ## Tools in pi and opencode
@@ -35,6 +36,7 @@ The board's header shows the open pass (`⟳` running, `⏸` halted or stopped, 
 | `board_auto_stop` | stop the running pass; its active run is cancelled and stays on the board |
 | `board_auto_resume` | continue a halted, stopped or interrupted pass |
 | `board_auto_merge` | merge a pass's collection branch into its branch and delete it |
+| `board_auto_deliver` | push a pass's collection branch and open a PR/MR into its branch |
 | `board_auto_discard` | delete a pass's collection branch without merging |
 
 Each asks you first, in pi with a dialog, in opencode with a permission prompt. `pass` names a pass by the id `board_status` shows; without it, the tool takes the only pass it applies to.

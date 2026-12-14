@@ -93,10 +93,10 @@ export function renderAutopilot(
   const keys = [
     passes.length > 1 ? "←→ pass" : "",
     lines.length > body ? `↑↓ ${SCROLL_HINT} scroll` : "",
-    current ? (can.runFirst ? "⏎ run (d there discards it, then m/d here)" : "⏎ run") : "",
+    current ? (can.runFirst ? "⏎ run (d there discards it, then m/p/d here)" : "⏎ run") : "",
     can.stop ? "x stop" : "",
     can.resume ? "r resume" : "",
-    can.takeOver ? "m merge  d discard" : "",
+    can.takeOver ? "m merge  p PR  d discard" : "",
     passes.some((p) => !p.closed && p.status === "running") ? "" : "s new pass",
     "esc back",
   ].filter(Boolean);

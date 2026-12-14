@@ -62,7 +62,7 @@ From a checkout, give its path instead: `"plugins": ["/path/to/agent-fab"]`.
 | tool `board_resume` | resume an interrupted or cancelled run; opencode asks for permission first |
 | tool `board_steer` | send a running agent a message, now or as a follow-up; opencode asks for permission first |
 | tool `board_deliver` | deliver a finished run as a pull/merge request; opencode asks for permission first |
-| tools `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_discard` | the [autopilot](autopilot.md); opencode asks for permission first |
+| tools `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_deliver`, `board_auto_discard` | the [autopilot](autopilot.md); opencode asks for permission first |
 
 The tools are the same as in pi (see [Control from pi](control-from-pi.md) for boards, names and sockets). When opencode runs in a repo set up for agent-fab whose daemon is not running, the tools start it first.
 

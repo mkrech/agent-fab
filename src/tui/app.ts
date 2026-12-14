@@ -14,7 +14,7 @@ import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { autopilotBadge, passKeys, renderAutopilot } from "./autopilot-view.ts";
-import { type AutoPass, describePlan } from "../board/auto.ts";
+import { type AutoAction, type AutoPass, describePlan } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
 import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
 import { ConfirmDialog, type Dialog, InputDialog, NewRunDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
@@ -791,13 +791,14 @@ export class BoardApp implements Component, Focusable {
     else if (data === "x" && can.stop) this.confirmPass(pass, "stop");
     else if (data === "r" && can.resume) this.confirmPass(pass, "resume");
     else if (data === "m" && can.takeOver) this.confirmPass(pass, "merge");
+    else if (data === "p" && can.takeOver) this.confirmPass(pass, "deliver");
     else if (data === "d" && can.takeOver) this.confirmPass(pass, "discard");
-    else if ((data === "m" || data === "d") && can.runFirst && run) {
-      this.notify(`Run ${run.id} of the pass is still on the board (${run.status}): ⏎ opens it, d there discards it; then m or d here`, "error");
+    else if ((data === "m" || data === "p" || data === "d") && can.runFirst && run) {
+      this.notify(`Run ${run.id} of the pass is still on the board (${run.status}): ⏎ opens it, d there discards it; then m, p or d here`, "error");
     }
   }
 
-  private confirmPass(pass: AutoPass, action: "stop" | "resume" | "merge" | "discard"): void {
+  private confirmPass(pass: AutoPass, action: AutoAction): void {
     const autopilot = this.manager.autopilot;
     if (!autopilot) return;
     const merged = pass.tickets.filter((t) => t.result === "merged").length;
@@ -809,6 +810,11 @@ export class BoardApp implements Component, Focusable {
         `Merge ${pass.branch} (${merged} ticket(s)) into ${pass.from} (--no-ff) and delete it?`,
         `merged into ${pass.from}`,
       ],
+      deliver: [
+        "Deliver as PR",
+        `Push ${pass.branch} (${merged} ticket(s)) and open a pull/merge request into ${pass.from}, listing its tickets? The local branch is deleted then; merge the request on the forge.`,
+        "delivered",
+      ],
       discard: ["Discard autopilot branch", `Delete ${pass.branch} with its ${merged} merged ticket(s), without merging? The tickets stay open.`, "discarded"],
     };
     const [title, message, done] = what[action];
@@ -817,7 +823,11 @@ export class BoardApp implements Component, Focusable {
       message,
       () => {
         this.dialog = undefined;
-        void this.attempt(() => autopilot.act(action, pass.id), `Pass ${pass.id} ${done}`);
+        if (action === "deliver") this.notify(`Pass ${pass.id}: pushing ${pass.branch} and opening the request …`);
+        void this.attempt(async () => {
+          const after = await autopilot.act(action, pass.id);
+          this.notify(`Pass ${pass.id} ${done}${after.prUrl && action === "deliver" ? ` as ${after.prUrl}` : ""}`);
+        });
       },
       () => {
         this.dialog = undefined;

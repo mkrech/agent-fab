@@ -2,7 +2,7 @@
 // extension; has no dependencies besides Node.
 
 import { readdirSync, unlinkSync } from "node:fs";
-import type { AutoPass, AutoPreview, AutoStartOptions } from "../board/auto.ts";
+import type { AutoAction, AutoPass, AutoPreview, AutoStartOptions } from "../board/auto.ts";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { type AnswerParams, type BoardCall, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunDetails, type RunSummary, type RunsEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
@@ -144,9 +144,10 @@ export class BoardClient {
     return this.autoRequest("auto_start", { feature, ...limits }, 30_000);
   }
 
-  /** Stop, resume, merge or discard a pass */
-  autoAction(action: "stop" | "resume" | "merge" | "discard", pass: string): Promise<AutoPass> {
-    return this.autoRequest(`auto_${action}`, { pass }, 5 * 60_000);
+  /** Stop, resume, merge, deliver or discard a pass */
+  autoAction(action: AutoAction, pass: string): Promise<AutoPass> {
+    // deliver: the push and the request may take the 5 minutes the daemon gives them
+    return this.autoRequest(`auto_${action}`, { pass }, action === "deliver" ? 6 * 60_000 : 5 * 60_000);
   }
 
   /** An auto_ request; a daemon from before the autopilot says it does not know it */

@@ -108,6 +108,7 @@ before(async () => {
     ".scratch/calc/issues/03-docs.md": ticket("03", "Docs", "ready-for-human"),
     ".scratch/misc/issues/01-misc.md": ticket("01", "Misc"),
     ".scratch/ui/issues/01-dark.md": ticket("01", "Dark"),
+    ".scratch/api/issues/01-get.md": ticket("01", "Get"),
   };
   mkdirSync(repo, { recursive: true });
   git("init", "-q", "-b", "main");
@@ -210,11 +211,11 @@ describe("the autopilot on the board", () => {
       assert.match(screen(app), /A autopilot {2}q detach/);
       assert.doesNotMatch(screen(app).split("\n")[1]!, /autopilot/, "no open pass: nothing in the header");
 
-      // misc 01 (discarded before) and ui 01 are ready; without a selected ticket A does not guess
+      // api 01, misc 01 (discarded before) and ui 01 are ready; without a selected ticket A does not guess
       (app as unknown as { selectedId?: string }).selectedId = undefined;
       (app as unknown as { selectedColumn: number }).selectedColumn = 1;
       app.handleInput("A");
-      assert.match(screen(app), /Ready tickets in misc, ui: select a ticket of the feature in the backlog, then A/);
+      assert.match(screen(app), /Ready tickets in api, misc, ui: select a ticket of the feature in the backlog, then A/);
 
       (app as unknown as { selectedColumn: number }).selectedColumn = 0;
       for (let i = 0; i < 10 && (app as unknown as { selectedId?: string }).selectedId !== "ui/01"; i++) {
@@ -239,7 +240,7 @@ describe("the autopilot on the board", () => {
       assert.match(overview, new RegExp(`Autopilot\\n─+\\n {3}pass ${pass.id} ui: finished, 1 merged on ${pass.branch}`));
       assert.match(overview, /01 Dark: merged/);
       assert.match(overview, new RegExp(`to look first: git log main\\.\\.${pass.branch}`));
-      assert.match(overview, /m merge {2}d discard {2}s new pass {2}esc back/);
+      assert.match(overview, /m merge {2}p PR {2}d discard {2}s new pass {2}esc back/);
       assert.doesNotMatch(overview, /x stop|r resume/);
 
       app.handleInput("\x1b");
@@ -298,12 +299,12 @@ describe("the autopilot on the board", () => {
     (app as unknown as { message?: unknown }).message = undefined;
     passes = [{ ...running, status: "stopped", reason: "stopped by the user", current: "abc" }];
     runOnBoard = "cancelled";
-    assert.match(screen(app), /⏎ run \(d there discards it, then m\/d here\) {2}r resume {2}s new pass {2}esc back/, "no take-over while its run is on the board");
+    assert.match(screen(app), /⏎ run \(d there discards it, then m\/p\/d here\) {2}r resume {2}s new pass {2}esc back/, "no take-over while its run is on the board");
     app.handleInput("d");
-    assert.match(screen(app), /✗ Run abc of the pass is still on the board \(cancelled\): ⏎ opens it, d there discards it; then m or d here/);
+    assert.match(screen(app), /✗ Run abc of the pass is still on the board \(cancelled\): ⏎ opens it, d there discards it; then m, p or d here/);
     (app as unknown as { message?: unknown }).message = undefined;
     runOnBoard = undefined;
-    assert.match(screen(app), /r resume {2}m merge {2}d discard {2}s new pass/);
+    assert.match(screen(app), /r resume {2}m merge {2}p PR {2}d discard {2}s new pass/);
     assert.doesNotMatch(screen(app), /⏎ run/, "its run is gone");
     app.handleInput("r");
     assert.match(dialog(app), /Resume pass p1 over calc \(stopped by the user\)\?/);
@@ -313,6 +314,100 @@ describe("the autopilot on the board", () => {
     app.handleInput("n");
     await until(() => acted.length === 2, "resume");
     assert.deepEqual(acted, ["stop p1", "resume p1"]);
+    app.handleInput("p");
+    assert.match(dialog(app), /Push auto\/calc-x \(0 ticket\(s\)\) and open a pull\/merge request into main, listing its tickets\?/);
+    app.handleInput("y");
+    await until(() => acted.length === 3, "deliver");
+    assert.equal(acted[2], "deliver p1");
+  });
+});
+
+describe("delivering a pass as a pull request", () => {
+  const bin = join(root, "bin");
+  const log = join(root, "gh.log");
+  const savedPath = process.env.PATH;
+  before(() => {
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh
+echo "gh $*" >> "${log}"
+case "$1 $2" in
+  "auth status") exit \${FAKE_AUTH_EXIT:-0} ;;
+  "pr list") echo "[]" ;;
+  "pr create")
+    while [ $# -gt 0 ]; do [ "$1" = "--body-file" ] && cp "$2" "${log}.body"; shift; done
+    # FAKE_GO: wait for that file, to look at the pass while it is being delivered
+    if [ -n "$FAKE_GO" ]; then while [ ! -f "$FAKE_GO" ]; do sleep 0.05; done; fi
+    echo "https://github.com/o/app/pull/9" ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}:${savedPath}`;
+    const origin = join(root, "github", "app.git");
+    mkdirSync(origin, { recursive: true });
+    execFileSync("git", ["init", "-q", "--bare", origin]);
+    git("remote", "add", "origin", origin);
+    git("push", "-q", "origin", "main");
+  });
+  after(() => {
+    process.env.PATH = savedPath;
+    delete process.env.FAKE_AUTH_EXIT;
+  });
+
+  it("board_auto_deliver pushes the branch and opens a request listing the tickets; they wait while it is open", async () => {
+    await call("board_auto_start", { feature: "api" });
+    const pass = await settled(daemon.auto.list().find((p) => p.feature === "api")!.id);
+    assert.equal(pass.status, "finished");
+    const main = git("rev-parse", "main");
+
+    process.env.FAKE_AUTH_EXIT = "1";
+    await assert.rejects(call("board_auto_deliver", { pass: pass.id }), new RegExp(`^Error: Could not deliver pass ${pass.id}: gh is not logged in \\(gh auth login\\)$`));
+    delete process.env.FAKE_AUTH_EXIT;
+    assert.equal(daemon.auto.get(pass.id)!.closed, undefined, "unchanged");
+    assert.equal(git("branch", "--list", pass.branch).trim(), pass.branch);
+    assert.equal(git("worktree", "list").split("\n").length, 1, "the short-lived worktree is gone");
+
+    // while it is being delivered, nothing else may touch the pass
+    const go = join(root, "go");
+    process.env.FAKE_GO = go;
+    const asked: string[] = [];
+    const delivering = call("board_auto_deliver", { pass: pass.id }, confirming(true, asked));
+    const start = Date.now();
+    while (!readFileSync(log, "utf8").includes("gh pr create")) {
+      if (Date.now() - start > 20_000) throw new Error("no pr create");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    try {
+      for (const action of [daemon.auto.merge, daemon.auto.discard, daemon.auto.deliver, daemon.auto.resume]) {
+        await assert.rejects(action.call(daemon.auto, pass.id), new RegExp(`Pass ${pass.id} is being delivered as a pull/merge request; wait until that is done`), action.name);
+      }
+    } finally {
+      writeFileSync(go, "");
+      delete process.env.FAKE_GO;
+    }
+    assert.equal(await delivering, `Delivered ${pass.branch} (1 ticket(s)) on app as https://github.com/o/app/pull/9; merge it there.`);
+    assert.equal(asked[0], `Deliver autopilot branch as PR?\napp: Push ${pass.branch} to origin and open a pull/merge request into main, then delete the local branch. Its tickets:\n  01 Get`);
+    assert.match(readFileSync(log, "utf8"), new RegExp(`gh pr create --base main --head ${pass.branch} --title Autopilot: api \\(1 ticket\\(s\\)\\) --body-file`));
+    const body = readFileSync(`${log}.body`, "utf8");
+    assert.match(body, new RegExp(`^Autopilot pass ${pass.id} over api, by agent-fab: 1 ticket\\(s\\), each implemented, checked and reviewed`));
+    assert.match(body, /\n- 01 Get \(`\.scratch\/api\/issues\/01-get\.md`\)\n/);
+    assert.match(git("ls-remote", "--heads", "origin", pass.branch), new RegExp(`refs/heads/${pass.branch}$`), "pushed");
+    assert.equal(git("branch", "--list", pass.branch), "", "the local branch is gone");
+    assert.equal(git("rev-parse", "main"), main, "nothing merged locally");
+    assert.equal(git("worktree", "list").split("\n").length, 1);
+    assert.match(await call("board_status", {}), new RegExp(`pass ${pass.id} api: delivered as https://github.com/o/app/pull/9, 1 merged`));
+    await assert.rejects(call("board_auto_merge", { pass: pass.id }), /was delivered already/);
+
+    // while the request is open, a new pass does not run its tickets again
+    assert.match(
+      await call("board_auto_start", { feature: "api" }),
+      new RegExp(`^Nothing for the autopilot in api on app: no ready ticket\\.\\n {2}01 Get: in the request of pass ${pass.id} \\(https://github.com/o/app/pull/9\\), not merged into main yet$`),
+    );
+    // closed without merging, and pruned: the ticket is ready again
+    git("update-ref", "-d", `refs/remotes/origin/${pass.branch}`);
+    assert.deepEqual((await daemon.auto.preview("api")).order.map((t) => t.id), ["api/01"]);
   });
 });
 

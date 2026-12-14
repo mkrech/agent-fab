@@ -24,7 +24,7 @@ Keys, updating runs with their base branch, resuming after a restart, and the st
 | `r` | resume an interrupted or cancelled run at the current node |
 | `f` | finish: stop after the running version (soft stop; `x` cancels immediately) |
 | `b` | change the time budget, absolute (`45m`) or relative (`+15m`) |
-| `A` | the [autopilot](autopilot.md): with no open pass, start one over the selected ticket's feature (or the only feature with ready tickets) after showing its plan; otherwise its overview, where `x` stops a pass, `r` resumes it, `m` merges its collection branch, `d` discards it, `⏎` shows its current run and `s` starts a new one |
+| `A` | the [autopilot](autopilot.md): with no open pass, start one over the selected ticket's feature (or the only feature with ready tickets) after showing its plan; otherwise its overview, where `x` stops a pass, `r` resumes it, `m` merges its collection branch, `p` delivers it as a PR/MR, `d` discards it, `⏎` shows its current run and `s` starts a new one |
 | `c` | check the workflows' models again (after renewing a login; the board checks them once when it starts) |
 | `q` | close the board; the runs keep going in the repo's daemon (see [Runs in the background](#runs-in-the-background)) |
 | `Q` | stop the daemon; active runs are cancelled after confirmation and shown as "interrupted" on the next start |
