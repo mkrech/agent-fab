@@ -10,7 +10,7 @@ import type { Board } from "../src/board/board.ts";
 import type { RunState } from "../src/engine/types.ts";
 import { BoardApp } from "../src/tui/app.ts";
 import { SELECTED_BG, STRIPE_BG, withBg } from "../src/tui/draw.ts";
-import { buildRows, type ListInput, type ListRow, lastEvent, listKeys, nextWanting, renderList, rowDetail, rowWindow, zebraStripes } from "../src/tui/list-view.ts";
+import { BANNER, buildRows, type ListInput, type ListRow, lastEvent, listHeader, listKeys, nextWanting, renderList, rowDetail, rowWindow, zebraStripes } from "../src/tui/list-view.ts";
 
 function ticket(feature: string, number: string, title: string, over: Partial<Ticket> = {}): Ticket {
   return {
@@ -196,6 +196,33 @@ describe("renderList", () => {
     assert.deepEqual(ids(folded), ["feature:a"]);
     assert.equal(nextWanting(folded, 0), 0);
     assert.match(plain(renderList({ runs, repoLabel: "r", demo: false, filter: "", filterActive: false, rows: folded, selected: 0, now: 0, keys: "" }, 100, 6)), /▶▸ a {2}2 open · 0 done · 1 waiting/);
+  });
+});
+
+describe("the banner", () => {
+  const head = { runs: [], repoLabel: "~/aoc", demo: false, filter: "", filterActive: false };
+  it("is the list's title on a terminal with room for it, the run counts beside it, the repo and the search below", () => {
+    const lines = listHeader(head, 100, 30).map((l) => stripTerminalSequences(l));
+    assert.equal(lines.length, 4);
+    assert.match(lines[0]!, new RegExp(`^ ${BANNER[0]} +0 running · 0 waiting · \\$0\\.00 $`));
+    assert.equal(lines[1]!.trimEnd(), ` ${BANNER[1]}`);
+    assert.equal(lines[2]!.trimEnd(), ` ${BANNER[2]!.trimEnd()}`);
+    assert.equal(lines[3]!.trimEnd(), " ~/aoc   / search");
+    assert.ok(lines.every((l) => l.length === 100));
+    const typing = stripTerminalSequences(listHeader({ ...head, filter: "day 1", filterActive: true }, 100, 30)[3]!);
+    assert.match(typing, /^ ~\/aoc {3}\/ day 1/);
+    // a long repo path is cut, not what is typed
+    const long = stripTerminalSequences(listHeader({ ...head, repoLabel: `~/${"deep/".repeat(20)}repo`, filter: "day 12 corporate", filterActive: true }, 80, 30)[3]!);
+    assert.match(long, /^ ~\/deep\/.*… {2} \/ day 12 corporate /);
+    assert.equal(long.length, 80);
+  });
+
+  it("gives way to the two-line header on a narrow or low terminal", () => {
+    for (const [w, h] of [[71, 30], [100, 23]] as const) {
+      const lines = listHeader(head, w, h).map((l) => stripTerminalSequences(l));
+      assert.equal(lines.length, 2, `${w}×${h}`);
+      assert.match(lines[0]!, /^ ◆ agent-fab {2}~\/aoc/);
+    }
   });
 });
 

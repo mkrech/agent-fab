@@ -208,17 +208,24 @@ export function visibleColumnRange(width: number, selectedColumn: number, total 
 export type HeaderModel = Pick<BoardModel, "runs" | "repoLabel" | "demo" | "models" | "filter" | "filterActive" | "autopilot">;
 
 /** The header: repo, model check, running and waiting runs, cost; then the search and the open pass */
-export function renderHeader(model: HeaderModel, width: number): string[] {
+/** The header's pieces: the repo (with DEMO and the model check), the run counts and cost, the search */
+export function headerParts(model: HeaderModel): { repo: string; stats: string; filterLine: string } {
   const all = model.runs;
   const running = all.filter((r) => r.status === "running").length;
   const waiting = all.filter((r) => r.status === "waiting").length;
-  const title = `${c.bold(c.lightBlue(" ◆ agent-fab"))}  ${c.gray(model.repoLabel)}${model.demo ? c.orange("  DEMO") : ""}${modelBadge(model.models)}`;
+  const repo = `${c.gray(model.repoLabel)}${model.demo ? c.orange("  DEMO") : ""}${modelBadge(model.models)}`;
   const stats = c.gray(`${running} running · `) + (waiting > 0 ? c.orange(`${waiting} waiting`) : c.gray("0 waiting")) + c.gray(` · ${formatTotalCost(all)} `);
   const filterLine = model.filterActive
     ? `${c.white(" / ")}${model.filter}${c.inverse(" ")}`
     : model.filter
       ? c.gray(` / ${model.filter}  `) + c.darkGray("(Esc clears)")
       : c.darkGray(" / search");
+  return { repo, stats, filterLine };
+}
+
+export function renderHeader(model: HeaderModel, width: number): string[] {
+  const { repo, stats, filterLine } = headerParts(model);
+  const title = `${c.bold(c.lightBlue(" ◆ agent-fab"))}  ${repo}`;
   return [spread(title, stats, width), model.autopilot ? spread(filterLine, model.autopilot, width) : fit(filterLine, width)];
 }
 
