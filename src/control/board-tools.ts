@@ -695,7 +695,7 @@ async function findPass(
 
 /** Start an autopilot pass over a feature's ready tickets, after the person saw the plan and confirmed */
 export async function startPass(
-  params: { feature: string; maxTickets?: number; hours?: number; board?: string },
+  params: { feature: string; maxTickets?: number; hours?: number; tickets?: string[]; board?: string },
   here: Here | undefined,
   confirm: Confirm | undefined,
 ): Promise<string> {
@@ -703,6 +703,7 @@ export async function startPass(
   const limits: AutoStartOptions = {
     ...(params.maxTickets !== undefined ? { maxTickets: params.maxTickets } : {}),
     ...(params.hours !== undefined ? { hours: params.hours } : {}),
+    ...(params.tickets !== undefined ? { tickets: params.tickets } : {}),
   };
   const plan = await withClient(board, (c) => c.autoPreview(params.feature, limits));
   const skipped = plan.skipped.map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
@@ -1022,11 +1023,13 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       "Start the agent-fab autopilot over one feature (a folder under .scratch, e.g. calc): it runs the feature's ready " +
       "tickets one after another with implement-ticket, merges each that succeeds into a new collection branch " +
       "auto/<feature>-<date> (the checked-out branch and the checkout stay as they are), halts at the first failure and " +
-      "ends after maxTickets tickets or hours. Shows the user the planned order first and asks.",
+      "ends after maxTickets tickets or hours. With tickets, it runs only those (by number), and the limit is their count. " +
+      "Shows the user the planned order first and asks.",
     snippet: "Run a feature's agent-fab tickets one after another on a collection branch (asks the user first)",
     guidelines: [
       "Use board_auto_start only when the user asks to work through a feature's tickets unattended (e.g. overnight); never start it on your own.",
       "Pass maxTickets and hours only when the user names a limit.",
+      "Pass tickets only when the user names which tickets to run (e.g. 'only 13, 15 and 16'); tickets that are not ready-for-agent or not committed are refused.",
       "If it says a pass is not taken over yet, tell the user and let them decide: never merge, deliver or discard that pass on your own to make room.",
       "An open pass that merged no ticket does not stand in the way: the new pass discards it, and the plan the user confirms says so. If its run is still on the board, ask the user whether to discard that run or resume the pass; never discard the run on your own.",
     ],
@@ -1034,6 +1037,9 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       feature: Type.String({ description: "Feature folder under .scratch, e.g. calc" }),
       maxTickets: Type.Optional(Type.Integer({ minimum: 1, description: "Stop after this many merged tickets (default 10)" })),
       hours: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "Start no ticket after this many hours (default 8)" })),
+      tickets: Type.Optional(
+        Type.Array(Type.String(), { minItems: 1, description: "Run only these tickets of the feature, by number (e.g. 13, 15) or id (calc/03); default: every ready one" }),
+      ),
       board: boardParam("needed when several boards are running"),
     }),
     run: (params, here, confirm) => startPass(params, here, confirm),

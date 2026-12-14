@@ -6,7 +6,7 @@ Start and take it over with `A` on the board, or from pi or opencode (tools belo
 
 ## A pass
 
-1. **Start:** `A` on the board, over the feature of the selected ticket (or the only feature with ready tickets), or `board_auto_start` with the feature, e.g. "work through the calc tickets overnight". Both show the tickets in the order they would run and the ones they would not run, and ask you first.
+1. **Start:** `s` on a feature's head line in the list, or `A`, over the feature of the selected line (or the only feature with ready tickets), or `board_auto_start` with the feature, e.g. "work through the calc tickets overnight". Both show the tickets in the order they would run and the ones they would not run, and ask you first. To run only some tickets, check them in the list with `space` and press `s` (see [The list](board.md#the-list)), or name them, e.g. "the autopilot over calc, only 03, 05 and 06": the pass then takes only those, by number, and its limit is their count. A chosen ticket that waits for one not chosen is not run (`blocked by 02 (02 not in this pass)`).
 2. **Collection branch:** agent-fab creates `auto/<feature>-<date>` (`-2`, `-3` if that name is taken) from the branch checked out in the repo. Your checkout and that branch stay as they are.
 3. **One ticket after another:** the next ready ticket runs `implement-ticket` with the collection branch as its base, as a run on the board. Tickets never run in parallel: each one starts from the branch with the tickets before it merged, so it builds on them.
 4. **Merge:** a run that succeeds (checks green, review approved, ticket resolved) is merged into the collection branch (`--no-ff`), and the next ticket starts. The run leaves the board then. In your checkout the ticket stays open until you take the pass over; the board moves it below a line `── autopilot <pass> ──` between the open and the done tickets, on a flat card with `◆ merged` (header `Backlog 23 ◆2`), and neither `s`, `board_start_ticket` nor a new pass starts it again. Merged into your branch (`m`), it moves below `── done ──`; discarded (`d`), it is open again.
@@ -32,7 +32,7 @@ The list shows the open pass on its feature's head line: its state, how many tic
 
 | | |
 |---|---|
-| `board_auto_start` | start a pass over a feature (`feature`, optional `maxTickets`, `hours`); shows the plan and asks first |
+| `board_auto_start` | start a pass over a feature (`feature`, optional `maxTickets`, `hours`, and `tickets` to run only those); shows the plan and asks first |
 | `board_auto_stop` | stop the running pass; its active run is cancelled and stays on the board |
 | `board_auto_resume` | continue a halted, stopped or interrupted pass |
 | `board_auto_merge` | merge a pass's collection branch into its branch and delete it |

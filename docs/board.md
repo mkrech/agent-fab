@@ -15,13 +15,26 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
    ?      Migrate to React Router v7      ? Accept plan?                     6s #5c6862
 ```
 
-- **A feature's head line** counts its open and done tickets and shows its open [autopilot](autopilot.md) pass. Features with nothing open come last and are folded (`▸`). `space` folds or unfolds one.
+- **A feature's head line** counts its open and done tickets and shows its open [autopilot](autopilot.md) pass. Features with nothing open come last and are folded (`▸`). `space` on it folds or unfolds the feature.
 - **A ticket's line** has a mark, its number and title, and what it is doing or why it stopped.
   - With a run: `⟳` running (with its stage), `?` waiting for you, `●` ready to merge, `✗` failed, `■` cancelled, `⚠` interrupted.
   - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet, `›` and `·` what a running pass takes next.
   - The open pass's merged tickets come first, in the order it merged them, then the others by number.
 - **Done tickets** are one line per feature, `✓ n done`. `t` (or `⏎` on that line) lists them below it.
 - **Runs without a ticket** (`N`) are in a block of their own at the end.
+
+**Checking tickets for the autopilot.** `space` on a ticket's line checks it (`☑`); once one is checked, the others its feature could run show a box (`☐`), and the head line counts them (`· 3 checked`). `s` (or `A`) then shows the plan of a pass over just the checked tickets, by number, with their count as the limit; `esc` clears the checks. Only a ticket a pass could run can be checked: ready-for-agent, committed, without a run of its own, and not merged in an open pass; `space` on another one says why. A checked ticket that waits for one that is neither done nor checked says so, as the pass would skip it. The checks are in one feature, as a pass goes over one, and they last while the board is open.
+
+```
+ ▾ aoc2015   25 open · 0 done · 3 checked
+   ☑ 13  Knights of the Dinner Table      ready
+   ☐ 14  Reindeer Olympics                ready
+ ▶ ☑ 15  Science for Hungry People        ready
+   ☑ 16  Aunt Sue                         ready
+   ◌ 17  No Such Thing as Too Much        needs-triage
+ ──────────────────────────────────────────────────────────────────────
+  space uncheck  s autopilot over 3 checked  esc clear checks
+```
 
 Keys act on the selected line, and the footer names what they act on: `d discard #0da007` on a ticket's line drops its run, `d discard pass and #0da007` on the feature's line drops the pass together with that run, after a confirmation that names both. `tab` goes to the next line that waits for you: a run that asks or finished, or a pass that ended.
 
@@ -33,12 +46,12 @@ Keys act on the selected line, and the footer names what they act on: `d discard
 |---|---|
 | `↑↓` (or `jk`) | select a line in the list; on the kanban board (`v`) also `←→` (or `hl`) for the column and card (the first column is the [backlog](backlog.md)) |
 | `tab` | in the list: the next line that waits for you |
-| `space` | in the list: fold or unfold the selected line's feature |
+| `space` | in the list: check a ticket for the autopilot; on a feature's head line: fold or unfold it |
 | `v` | the kanban board instead of the list, and back |
 | `i` | in the list, on a ticket with a run: the ticket (`⏎` shows the run) |
 | `n` | new ticket in the [backlog](backlog.md): title, what to build, criteria (separated by `;`), blocked by, feature; `⏎` creates and commits it, `ctrl+s` also starts it |
 | `N` | new run without a ticket: choose workflow (`←→`), enter task and further fields (e.g. `spec` for `create-plan`, `plan` for `implement-plan`); `esc` cancels |
-| `s` on a ticket | start a run for it (see [Backlog](backlog.md)); in the list on a feature's head line: the autopilot over that feature |
+| `s` on a ticket | start a run for it (see [Backlog](backlog.md)); in the list on a feature's head line: the autopilot over that feature; with tickets checked: the autopilot over those |
 | `⏎` | details: execution path, stage outputs, gate answers (✎ = with note); on a ticket without a run: the ticket; on a feature's head line in the list: its pass's overview, or fold it |
 | `w` / `s` | watch: live stream from pi. Input is sent with `⏎` as steer, toggled with `tab` as follow-up |
 | `a` | answer an open question (human gate or dialog of a pi extension), optionally with a note via `tab` |

@@ -16,7 +16,7 @@ import { type ListRow, buildRows, featureId, findRow, listKeys, nextWanting, ren
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { autopilotBadge, heldByPass, openPass, orderBacklog, passKeys, renderAutopilot } from "./autopilot-view.ts";
-import { type AutoAction, type AutoPass, describePlan, emptyPass, heldTickets } from "../board/auto.ts";
+import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, describePlan, emptyPass, heldTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
 import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
 import { ConfirmDialog, type Dialog, InputDialog, NewRunDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
@@ -62,6 +62,8 @@ export class BoardApp implements Component, Focusable {
   private layout: "list" | "board";
   /** Features folded or unfolded by hand in the list (space) */
   private readonly folds = new Map<string, boolean>();
+  /** Tickets checked in the list (space) for an autopilot pass over just these */
+  private readonly checks = new Set<string>();
   /** Position of the selected line in the list, so the neighbour takes over when that line leaves */
   private listIndex = 0;
   private view: View = { kind: "board" };
@@ -145,7 +147,50 @@ export class BoardApp implements Component, Focusable {
   // ---------------------------------------------------------------- Selection in the list
 
   private rows(): ListRow[] {
-    return buildRows({ tickets: this.backlog.all(), runs: this.manager.list(), passes: this.passes(), allDone: this.allDone, filter: this.filter, folds: this.folds });
+    this.pruneChecks();
+    return buildRows({
+      tickets: this.backlog.all(),
+      runs: this.manager.list(),
+      passes: this.passes(),
+      allDone: this.allDone,
+      filter: this.filter,
+      folds: this.folds,
+      checked: this.checks,
+    });
+  }
+
+  /** Drop checks a pass could no longer run: done, not ready, a run of their own, merged in a pass */
+  private pruneChecks(): void {
+    if (this.checks.size === 0) return;
+    const runs = this.manager.list();
+    const held = heldByPass(this.passes());
+    for (const id of this.checks) {
+      const t = this.backlog.get(id);
+      if (!t || choiceBlocker(t) || runForTicket(t, runs) || held.has(id)) this.checks.delete(id);
+    }
+  }
+
+  /** space on a ticket's line: check it for a pass, or say why a pass could not run it */
+  private toggleCheck(row: Extract<ListRow, { kind: "ticket" }>): void {
+    const t = row.ticket;
+    if (this.checks.delete(t.id)) return;
+    if (!this.manager.autopilot) {
+      this.notify("Checked tickets are for the autopilot, which runs in the repo's daemon; this board has none", "error");
+      return;
+    }
+    const why = row.run
+      ? `Ticket ${t.number} has run ${row.run.id} (${row.run.status}) of its own: a pass would skip it`
+      : row.held
+        ? `Ticket ${t.number} is merged in pass ${row.held} already`
+        : choiceBlocker(t);
+    if (why) {
+      this.notify(why, "error");
+      return;
+    }
+    this.checks.add(t.id);
+    // blocked by a ticket that is neither done nor checked: the pass would skip it
+    const missing = t.openBlockers.filter((n) => !this.checks.has(`${t.feature}/${n}`));
+    if (missing.length > 0) this.notify(`Ticket ${t.number} waits for ${missing.join(", ")}: check ${missing.length > 1 ? "those" : "it"} too, or the pass skips ${t.number}`);
   }
 
   /**
@@ -786,7 +831,11 @@ export class BoardApp implements Component, Focusable {
     if (matchesKey(data, "up") || data === "k") this.selectListRow(rows, stepRow(rows, index, -1));
     else if (matchesKey(data, "down") || data === "j") this.selectListRow(rows, stepRow(rows, index, 1));
     else if (matchesKey(data, "tab")) this.selectListRow(rows, nextWanting(rows, index));
+    else if (data === " " && row?.kind === "ticket") this.toggleCheck(row);
     else if (data === " " && rowFeature(row)) this.toggleFold(rowFeature(row)!, rows);
+    // checked tickets: s (or A without an open pass) starts the autopilot over them, esc clears them
+    else if (this.checks.size > 0 && data === "s") this.startAutopilot();
+    else if (this.checks.size > 0 && matchesKey(data, "escape")) this.checks.clear();
     else if (row?.kind === "feature" && this.handleFeatureKey(data, row)) return;
     else if (row?.kind === "done" && matchesKey(data, "enter")) this.allDone = !this.allDone;
     else if (row?.kind === "ticket" && !row.run && matchesKey(data, "enter")) this.openTicket(row.ticket);
@@ -875,17 +924,28 @@ export class BoardApp implements Component, Focusable {
     return undefined;
   }
 
-  /** Show the plan of a pass over the feature (default: the selection's), start it on yes */
+  /**
+   * Show the plan of a pass over the feature (default: the selection's), start it on yes. With
+   * tickets checked in the list, over just those, which must be in one feature.
+   */
   private startAutopilot(over?: string): void {
     const autopilot = this.manager.autopilot;
     if (!autopilot) {
       this.notify("The autopilot runs in the repo's daemon; this board has none (demo or --no-daemon)", "error");
       return;
     }
-    const feature = over ?? this.autopilotFeature();
+    this.pruneChecks();
+    const checked = this.layout === "list" ? [...this.checks] : [];
+    const features = [...new Set(checked.map((id) => id.slice(0, id.lastIndexOf("/"))))];
+    if (features.length > 1) {
+      this.notify(`Checked tickets in ${features.join(", ")}: a pass goes over one feature; uncheck the others (esc clears all)`, "error");
+      return;
+    }
+    const feature = features[0] ?? over ?? this.autopilotFeature();
     if (!feature) return;
+    const options: AutoStartOptions = checked.length > 0 ? { tickets: checked } : {};
     void this.attempt(async () => {
-      const plan = await autopilot.preview(feature);
+      const plan = await autopilot.preview(feature, options);
       if (plan.order.length === 0) {
         const why = plan.skipped.map((s) => `${s.number} ${s.reason}`).join("; ");
         this.notify(`Nothing for the autopilot in ${feature}: no ready ticket${why ? ` (${why})` : ""}`, "error");
@@ -897,7 +957,8 @@ export class BoardApp implements Component, Focusable {
         () => {
           this.dialog = undefined;
           void this.attempt(async () => {
-            const pass = await autopilot.start(feature);
+            const pass = await autopilot.start(feature, options);
+            for (const id of checked) this.checks.delete(id);
             // the list shows the pass on its feature's head line; the board has the overview
             if (this.layout === "list") this.selectedId = featureId(feature);
             else this.view = { kind: "autopilot", selected: 0, scroll: 0 };
@@ -1228,7 +1289,7 @@ export class BoardApp implements Component, Focusable {
         rows,
         selected,
         now,
-        keys: listKeys(rows[selected], { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard }),
+        keys: listKeys(rows[selected], { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard, checked: this.checks.size }),
       },
       width,
       height,

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { type AutoPass, AutoPilot, chooseNextTicket, describePlan } from "../src/board/auto.ts";
+import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan } from "../src/board/auto.ts";
 import { type Ticket, loadTickets } from "../src/board/backlog.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { BoardClient } from "../src/control/client.ts";
@@ -211,6 +211,45 @@ describe("AutoPilot", () => {
     assert.equal(late.status, "finished");
     assert.equal(late.reason, "its time is up");
     assert.deepEqual(results(late), ["01 merged"], "the running ticket finished, no other started");
+  });
+
+  it("runs only the chosen tickets, by number, and ends when they are merged", async () => {
+    const tickets = {
+      ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
+      ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent"),
+      ".scratch/feat/issues/03-c.md": ticket("03", "C", "ready-for-agent", "02"),
+      ".scratch/feat/issues/04-d.md": ticket("04", "D", "ready-for-agent"),
+      ".scratch/feat/issues/05-e.md": ticket("05", "E", "needs-triage"),
+    };
+    const { pilot } = pilotFor(makeRepo(tickets), { failing: new Set() });
+    await assert.rejects(pilot.preview("feat", { tickets: ["05"] }), /Ticket 05 \(E\) is needs-triage, not ready-for-agent/);
+    await assert.rejects(pilot.preview("feat", { tickets: ["9"] }), /No ticket 9 in feat/);
+    await assert.rejects(pilot.preview("feat", { tickets: [] }), /No tickets chosen/);
+
+    const plan = await pilot.preview("feat", { tickets: ["4", "feat/03", "01"] });
+    assert.equal(plan.maxTickets, 3, "the limit is the number of chosen tickets");
+    assert.deepEqual(plan.only, ["feat/01", "feat/03", "feat/04"]);
+    assert.deepEqual(plan.order.map((t) => t.number), ["01", "04"]);
+    assert.deepEqual(plan.skipped.map((t) => `${t.number}: ${t.reason}`), ["03: blocked by 02 (02 not in this pass)"]);
+    assert.match(describePlan(plan).join("\n"), /Autopilot over feat, only the 3 chosen ticket\(s\)/);
+
+    const pass = await settled(pilot, await pilot.start("feat", { tickets: ["1", "4"] }));
+    assert.deepEqual(pass.only, ["feat/01", "feat/04"]);
+    assert.equal(pass.status, "finished");
+    assert.equal(pass.reason, "2 ticket(s) merged, the limit");
+    assert.deepEqual(results(pass), ["01 merged", "04 merged"], "02 is ready but not chosen: not run, not skipped");
+  });
+
+  it("ends a pass over chosen tickets when none of them is left that can run", async () => {
+    const tickets = {
+      ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
+      ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "03"),
+      ".scratch/feat/issues/03-c.md": ticket("03", "C", "ready-for-agent"),
+    };
+    const { pilot } = pilotFor(makeRepo(tickets), { failing: new Set() });
+    const pass = await settled(pilot, await pilot.start("feat", { tickets: ["01", "02"], maxTickets: 5 }));
+    assert.equal(pass.reason, "no chosen ticket left that can run");
+    assert.deepEqual(results(pass), ["01 merged", "02 skipped: blocked by 03 (03 not in this pass)"]);
   });
 
   it("refuses a second pass and unknown features; stop cancels the run and resume continues it", async () => {
@@ -424,6 +463,21 @@ describe("chooseNextTicket", () => {
     );
   });
 
+  it("with chosen tickets, considers only those, and names a blocker that is not chosen", () => {
+    const tickets = [t("01"), t("02"), t("03", { openBlockers: ["01"], state: "blocked" }), t("04", { openBlockers: ["02"], state: "blocked" })];
+    const only = new Set(["f/02", "f/03", "f/04"]);
+    assert.equal(chooseNextTicket(tickets, "f", new Set(), [], new Map(), only).next?.number, "02", "01 is ready but not chosen");
+    const { next, skipped } = chooseNextTicket(tickets, "f", new Set(["f/02"]), [], new Map(), only);
+    assert.equal(next?.number, "04");
+    assert.deepEqual(
+      skipped.map((s) => `${s.ticket.number}: ${s.reason}`),
+      ["03: blocked by 01 (01 not in this pass)"],
+    );
+    assert.deepEqual(chosenTickets(tickets, "f", ["4", "f/02", "02"]), ["f/02", "f/04"], "by number or id, each once, in order");
+    assert.throws(() => chosenTickets([t("05", { status: "resolved" })], "f", ["05"]), /is resolved already/);
+    assert.throws(() => chosenTickets([t("06", { uncommitted: true })], "f", ["06"]), /not committed/);
+  });
+
   it("counts tickets merged in the pass as done and leaves tickets with a run of their own", () => {
     const tickets = [t("01"), t("02", { openBlockers: ["01"], state: "blocked" })];
     const run = { id: "r1", status: "failed", merged: false, inputs: { ticket: ".scratch/f/issues/01-x.md" }, createdAt: 1 } as unknown as RunState;
@@ -446,6 +500,8 @@ describe("auto_ requests on the socket", () => {
       assert.deepEqual(await client.request("auto_list"), []);
       await assert.rejects(client.request("auto_start", {}), /auto_start needs params\.feature/);
       await assert.rejects(client.request("auto_start", { feature: "feat", hours: "8" }), /auto_start: hours must be a number/);
+      await assert.rejects(client.request("auto_preview", { feature: "feat", tickets: "01" }), /auto_preview: tickets must be a list/);
+      assert.deepEqual((await client.autoPreview("feat", { tickets: ["1"] })).only, ["feat/01"]);
       await assert.rejects(client.request("auto_stop", {}), /auto_stop needs params\.pass/);
       const pass = await client.request<AutoPass>("auto_start", { feature: "feat", maxTickets: 1 });
       assert.equal(pass.feature, "feat");
