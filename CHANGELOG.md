@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Changed: a running pass's head line in the list shows how long it may still start tickets (`7h 59m left`, or `time up` while its last ticket finishes) instead of the time it ends (`until 05:48`), which did not say which day. That time moved to the detail line of the pass
+
 ## [0.12.2] - 2026-12-14
 
 - Added: an autopilot pass keeps when each ticket's run started and ended, so the list shows START and ELAPSED for the tickets it merged (`◆`, and `✓` once taken over, while the board shows that pass) after their runs left the board, the feature's head line the mean time of its merged tickets (`⌀ 6m 12s`), and `board_status` and `agent-fab status` how long each ticket took. Passes from before this release have no times

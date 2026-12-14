@@ -189,15 +189,21 @@ function merged(p: AutoPass): number {
   return p.tickets.filter((t) => t.result === "merged").length;
 }
 
+/** How long a running pass may still start tickets: "7h 59m left", or "time up" while its last one finishes */
+export function timeLeft(p: AutoPass, now: number): string {
+  const ms = p.deadline - now;
+  return ms > 0 ? `${formatDuration(ms)} left` : "time up";
+}
+
 /** A pass on its feature's head line */
-export function passSummary(p: AutoPass): string {
+export function passSummary(p: AutoPass, now: number): string {
   const n = merged(p);
   // the mean time of its merged tickets, once it knows one
   const ms = meanTicketTime(p);
   const mean = ms !== undefined ? ` · ⌀ ${formatDuration(ms)}` : "";
   switch (p.status) {
     case "running":
-      return c.cyan(`⟳ autopilot ${p.id} · ${n} of ${p.maxTickets} merged${mean} · until ${clock(p.deadline)}`);
+      return c.cyan(`⟳ autopilot ${p.id} · ${n} of ${p.maxTickets} merged${mean} · ${timeLeft(p, now)}`);
     case "finished":
       return c.green(`✓ autopilot ${p.id} · finished · ${n} merged${mean}`) + c.gray(n > 0 ? " · take it over" : " · start anew");
     default:
@@ -315,7 +321,7 @@ function rowLine(row: ListRow, width: number, selected: boolean, now: number): s
     case "feature": {
       const waiting = (row.waiting > 0 ? c.orange(` · ${row.waiting} waiting`) : "") + (row.checked > 0 ? c.cyan(` · ${row.checked} checked`) : "");
       const head = `${sel}${c.gray(row.folded ? "▸" : "▾")} ${c.bold(c.white(row.feature))}  ${c.gray(`${row.open} open · ${row.done} done`)}${waiting}`;
-      return row.pass ? spread(head, `${passSummary(row.pass)} `, width) : fit(head, width);
+      return row.pass ? spread(head, `${passSummary(row.pass, now)} `, width) : fit(head, width);
     }
     case "done":
       return spread(`${sel} ${c.gray("✓")}  ${" ".repeat(columns(width).start + 4)}${c.gray(`${row.count} done`)}`, c.darkGray(row.shown ? "t hide " : "t show "), width);
@@ -439,7 +445,7 @@ export function rowDetail(row: ListRow | undefined): string {
       const p = row.pass;
       if (!p) return [c.white(row.feature), c.gray(`${row.open} open · ${row.done} done`), c.gray(`.scratch/${row.feature}/issues`)].join(dot);
       const only = p.only ? c.gray(`only ${p.only.map((id) => id.slice(id.lastIndexOf("/") + 1)).join(", ")}`) : "";
-      return [c.white(`pass ${p.id}`), c.gray(`${p.branch} ← ${p.from}`), c.gray(`started ${clock(p.startedAt)}`), only, p.reason ? c.gray(p.reason) : ""].filter(Boolean).join(dot);
+      return [c.white(`pass ${p.id}`), c.gray(`${p.branch} ← ${p.from}`), c.gray(`started ${clock(p.startedAt)}`), p.status === "running" ? c.gray(`until ${clock(p.deadline)}`) : "", only, p.reason ? c.gray(p.reason) : ""].filter(Boolean).join(dot);
     }
     case "done":
       return c.gray(`${row.count} done in ${row.feature}`);
