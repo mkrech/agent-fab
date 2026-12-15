@@ -267,6 +267,8 @@ export class AcpSession implements LlmSession {
         const res = (await this.conn.request(method, { sessionId: token, ...where })) as { configOptions?: ConfigOption[] } | null;
         this.sessionId = token;
         this.resumed = true;
+        // the agent counts the tokens of each turn, not of the session
+        Object.assign(this.stats, this.options.used);
         configOptions = res?.configOptions ?? undefined;
       } catch {
         // unknown session (or one of another agent): a new one

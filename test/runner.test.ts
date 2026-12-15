@@ -582,6 +582,35 @@ describe("WorkflowRunner", () => {
       assert.match(rec.prompts[0]!.text, /Context from the run so far[\s\S]*Stages so far/);
     });
 
+    it("keeps counting tokens and costs where the run stopped, with its thread session resumed or lost", async () => {
+      for (const resumable of [true, false]) {
+        // implement used 100 in the thread impl before the interruption in fix
+        const { runner, state } = setup(FEATURE, { commands: { "npm test": [1, 0] }, hang: ["fix"] }, { task: "x" });
+        const done = runner.run();
+        await waitFor(() => state.status === "waiting");
+        runner.answer(state.pending!.id, { value: "[A] Accept" });
+        await waitFor(() => state.currentNode === "fix");
+        await runner.cancel();
+        await done;
+        state.status = "interrupted";
+        const before = state.stats.tokens;
+        const thread = state.threads!.impl!.stats!.tokens;
+        assert.ok(before > thread && thread > 0, "another session (plan) and the thread had used some");
+
+        // what the new runner knows is what the run file kept
+        const loaded = JSON.parse(JSON.stringify(state)) as RunState;
+        const { workflow } = loadWorkflowSource(FEATURE);
+        const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => loaded.currentNode ?? "", { resumable });
+        const final = await new WorkflowRunner(workflow!, loaded, executors).run();
+        assert.equal(final.status, "succeeded", final.error);
+        assert.equal(rec.prompts[0]!.options.used?.tokens, thread, "the session learns what it had used");
+        // a session reports its own total: the resumed one its 100 again, a new one 100 more
+        const others = new Set(rec.prompts.slice(1).map((p) => p.options.nodeId)).size;
+        assert.equal(final.stats.tokens, before + (resumable ? 0 : 100) + others * 100);
+        assert.equal(final.stats.cost.toFixed(2), (final.stats.tokens / 10_000).toFixed(2));
+      }
+    });
+
     it("fails if the node no longer exists in the workflow", async () => {
       const { state } = await interruptAt(FEATURE, {}, "approve", { task: "x" });
       const changed = FEATURE.replace(/approve/g, "signoff");

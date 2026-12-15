@@ -220,17 +220,21 @@ describe("AcpSession", () => {
     const token = first.resume!;
     await first.close();
 
-    const h = harness({ resume: token });
+    const h = harness({ resume: token, used: { tokens: 250, cost: 0.2 } });
     const again = await AcpSession.open(agent(), h.options);
     assert.equal(again.resumed, true);
     assert.equal(again.resume, token);
     assert.ok(methods(h).includes("session/resume") && !methods(h).includes("session/new"));
+    await again.prompt("hello");
+    assert.deepEqual(h.stats.at(-1), { tokens: 350, cost: 0.5 }, "tokens add up, the cost is the session's own total");
     await again.close();
 
-    const lost = harness({ resume: "/some/pi/session.jsonl" });
+    const lost = harness({ resume: "/some/pi/session.jsonl", used: { tokens: 250, cost: 0.2 } });
     const fresh = await AcpSession.open(agent(), lost.options);
     assert.equal(fresh.resumed, false);
     assert.notEqual(fresh.resume, "/some/pi/session.jsonl");
+    await fresh.prompt("hello");
+    assert.equal(lost.stats.at(-1)?.tokens, 100, "a new session starts at 0");
     await fresh.close();
   });
 
