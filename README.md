@@ -4,9 +4,9 @@
 
 agent-fab is a board in the terminal that runs your tickets through workflows powered by a coding agent: [pi](https://pi.dev) or [opencode](https://opencode.ai). Every run gets its own git worktree and its own agent sessions. agent-fab was called pi-fab up to version 0.6. You see each ticket of a feature on a line with its run, step in where a human decision is needed, and merge the result or open it as a PR. Everything else happens without you, also after you close the board: the runs belong to a daemon per repo.
 
-[![agent-fab demo in Herdr: the board above with a plan gate open, a pi session below that is told about the gate](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.gif)](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.mp4)
+![agent-fab in Herdr: the list above with an autopilot pass over the tickets of aoc2015, five merged and one running, a pi session below that started it](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.png)
 
-*`agent-fab --demo` in [Herdr](https://herdr.dev): the board above, a pi session below. The two work together: pi announces the gate "Accept plan?" and shows `demo: 3 running · 1 waiting` in its footer, and you can answer gates or start tickets from the chat ("Please start ticket 02"), see [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md).*
+*agent-fab in [Herdr](https://herdr.dev): the board above, a pi session below. The [autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md) works through the tickets of Advent of Code 2015, one after another: five are merged, the sixth is running. It was started from the chat with one sentence, which pi asks to confirm, see [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md).*
 
 ## What you get
 
@@ -36,7 +36,7 @@ pi install npm:agent-fab           # optional: control the board from pi
 agent-fab --demo                   # look around first: simulated runs, no pi, no tokens
 ```
 
-The demo opens with a backlog of tickets and starts three of them itself, the way `s` does; start the ready ones with `s`, merge finished runs with `m` and watch their tickets move below `── done ──`.
+The demo opens with a backlog of tickets and starts three of them itself, the way `s` does; start the ready ones with `s`, merge finished runs with `m` and watch their tickets join the feature's done ones (`t` shows them).
 
 Then on your own repo:
 

@@ -64,8 +64,7 @@
     "extensions": [
       "./extension/agent-fab.ts"
     ],
-    "image": "https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.png",
-    "video": "https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.mp4"
+    "image": "https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.png"
   },
   "peerDependencies": {
     "@earendil-works/pi-tui": "*",
