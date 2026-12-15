@@ -6,7 +6,7 @@ agent-fab is a board in the terminal that runs your tickets through workflows po
 
 ![agent-fab in Herdr: the list above with an autopilot pass over the tickets of aoc2015, five merged and one running, a pi session below that started it](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.png)
 
-*agent-fab in [Herdr](https://herdr.dev): the board above, a pi session below. The [autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md) works through the tickets of Advent of Code 2015, one after another: five are merged, the sixth is running. It was started from the chat with one sentence, see [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md). To look around without a repo or tokens, run `agent-fab --demo`.*
+*agent-fab in [Herdr](https://herdr.dev): the board above, a pi session below. The [autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md) works through the tickets of Advent of Code 2015, one after another: five are merged, the sixth is running. It was started from the chat with one sentence, which pi asks to confirm, see [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md).*
 
 ## What you get
 
@@ -36,7 +36,7 @@ pi install npm:agent-fab           # optional: control the board from pi
 agent-fab --demo                   # look around first: simulated runs, no pi, no tokens
 ```
 
-The demo opens with a backlog of tickets and starts three of them itself, the way `s` does; start the ready ones with `s`, merge finished runs with `m` and watch their tickets move below `── done ──`.
+The demo opens with a backlog of tickets and starts three of them itself, the way `s` does; start the ready ones with `s`, merge finished runs with `m` and watch their tickets join the feature's done ones (`t` shows them).
 
 Then on your own repo:
 
