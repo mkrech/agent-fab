@@ -20,6 +20,7 @@ import * as gitOps from "../exec/git.ts";
 import { runShell } from "../exec/local.ts";
 import { TICKET_WORKFLOW, type Ticket, isDone, loadTickets, runForTicket } from "./backlog.ts";
 import { BOARD_DIR, BUNDLED_WORKFLOWS, type RunManager } from "./manager.ts";
+import { closedAs, readSavedRun } from "./saved-runs.ts";
 
 export const AUTO_DIR = "auto";
 export const DEFAULT_MAX_TICKETS = 10;
@@ -418,7 +419,7 @@ export class AutoPilot {
     let added = false;
     for (const t of pass.tickets) {
       if (t.stats || !t.run || (t.result !== "merged" && t.result !== "failed")) continue;
-      const stats = this.savedRun(t.run)?.stats;
+      const stats = readSavedRun(this.manager.repo, t.run)?.stats;
       if (!stats) continue;
       t.stats = stats;
       added = true;
@@ -804,8 +805,8 @@ export class AutoPilot {
     const run = this.manager.get(runId)?.state;
     if (!run) {
       // discarded or merged by hand, from the board or a tool
-      const saved = this.savedRun(runId);
-      const closed = saved?.closed ?? (saved?.merged ? "merged" : undefined);
+      const saved = readSavedRun(this.manager.repo, runId);
+      const closed = closedAs(saved);
       if (entry) {
         const ended = { endedAt: entry.endedAt ?? this.now(), ...(saved?.stats ? { stats: saved.stats } : {}) };
         if (closed === "merged") this.update(pass, entry, { result: "merged", reason: "merged by hand", ...ended });
@@ -847,15 +848,6 @@ export class AutoPilot {
 
   private tickets(): Promise<Ticket[]> {
     return this.options.tickets ? this.options.tickets() : loadTickets(this.manager.repo);
-  }
-
-  /** The saved file of a run, also of one that left the board */
-  private savedRun(runId: string): RunState | undefined {
-    try {
-      return JSON.parse(readFileSync(join(this.manager.repo, BOARD_DIR, "runs", `${runId}.json`), "utf8")) as RunState;
-    } catch {
-      return undefined;
-    }
   }
 
   /** Add or update the entry of a ticket */

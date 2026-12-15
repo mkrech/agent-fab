@@ -33,6 +33,8 @@ export type ListRow =
       boxes?: boolean;
       /** Merged by a pass the board knows (open, or the last one): when its run started, how long it took and what it used */
       inPass?: AutoTicket;
+      /** Merged or done, and its run left the board: that run's id, whose path can still be looked at */
+      past?: string;
     }
   /** A feature's done tickets as one line; with `shown` they follow it */
   | { kind: "done"; id: string; feature: string; count: number; shown: boolean }
@@ -52,6 +54,8 @@ export interface ListInput {
   folds: ReadonlyMap<string, boolean>;
   /** Tickets checked for an autopilot pass (space) */
   checked?: ReadonlySet<string>;
+  /** The saved run that did a ticket (see SavedRuns.forTicket) */
+  pastRun?: (path: string, run?: string) => string | undefined;
 }
 
 const RUNS_ID = "runs:";
@@ -98,6 +102,12 @@ export function buildRows(input: ListInput): ListRow[] {
   });
   blocks.sort((a, b) => Number(b.active) - Number(a.active) || a.feature.localeCompare(b.feature));
 
+  const mergedBy = (t: Ticket) => {
+    const inPass = mergedIn.get(t.id);
+    const past = held.has(t.id) || isDone(t) ? input.pastRun?.(t.path, inPass?.run) : undefined;
+    return { ...(inPass ? { inPass } : {}), ...(past ? { past } : {}) };
+  };
+
   const rows: ListRow[] = [];
   for (const { feature, tickets, pass, entries, active } of blocks) {
     const visible = entries.filter((e) => ticketMatchesFilter(e.ticket, input.filter) || (e.run !== undefined && matchesFilter(e.run, input.filter)));
@@ -134,14 +144,14 @@ export function buildRows(input: ListInput): ListRow[] {
         ...(checkable ? { checkable } : {}),
         ...(checkable && input.checked?.has(ticket.id) ? { checked: true } : {}),
         ...(checkable && checked > 0 ? { boxes: true } : {}),
-        ...(!run && mergedIn.has(ticket.id) ? { inPass: mergedIn.get(ticket.id)! } : {}),
+        ...(!run ? mergedBy(ticket) : {}),
       });
     }
     const finished = visible.filter((e) => isDone(e.ticket) && !e.run).map((e) => e.ticket);
     if (finished.length > 0) {
       rows.push({ kind: "done", id: `done:${feature}`, feature, count: finished.length, shown: input.allDone });
       if (input.allDone) {
-        for (const ticket of finished.sort(byNumber)) rows.push({ kind: "ticket", id: ticket.id, feature, ticket, ...(mergedIn.has(ticket.id) ? { inPass: mergedIn.get(ticket.id)! } : {}) });
+        for (const ticket of finished.sort(byNumber)) rows.push({ kind: "ticket", id: ticket.id, feature, ticket, ...mergedBy(ticket) });
       }
     }
   }
@@ -420,7 +430,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
   } else if (row?.kind === "ticket") {
     if (row.run) own.push(...forRun(row.run, row.delivered), "i ticket", ...overChecked);
     else {
-      own.push("⏎ ticket");
+      own.push(...(row.past ? ["⏎ run", "i ticket"] : ["⏎ ticket"]));
       const t = row.ticket;
       if (!overChecked.length && t.state === "ready" && !row.held && !row.plan && !t.uncommitted && !isDone(t)) own.push("s start");
       if (row.checkable && ctx.hasAutopilot) own.push(`space ${row.checked ? "uncheck" : "check"}`);
