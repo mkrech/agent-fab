@@ -279,6 +279,16 @@ describe("ticket times", () => {
     const after = buildRows(input({ tickets: resolved, allDone: true, passes: [{ ...p, status: "finished", closed: "merged" }] }));
     const taken = plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows: after, selected: 0, now, keys: "" }, 120, 14));
     assert.match(taken, /✓ {2}21:24 {2}01 {2}Not Quite Lisp +resolved +6m 00s/);
+
+    // the run to look back at: the one the pass merged, also while its pull request is open; not one of a discarded pass
+    const withRun = { ...p, status: "finished" as const, tickets: p.tickets.map((t) => ({ ...t, run: `r${t.number}` })) };
+    const pastRun = (path: string, id?: string) => id ?? `last of ${path.slice(-7, -5)}`;
+    const past = (closed: AutoPass["closed"], all = tickets) =>
+      buildRows(input({ tickets: all, allDone: true, pastRun, passes: [{ ...withRun, ...(closed ? { closed } : {}) }] })).flatMap((r) => (r.kind === "ticket" ? [`${r.ticket.number} ${r.past ?? "-"}${r.inPass ? " timed" : ""}`] : []));
+    assert.deepEqual(past(undefined), ["01 r01 timed", "02 r02 timed", "03 -"]);
+    assert.deepEqual(past("delivered"), ["01 r01 timed", "02 r02 timed", "03 -"]);
+    assert.deepEqual(past("discarded"), ["01 -", "02 -", "03 -"], "open again, as if it had not run");
+    assert.deepEqual(past("discarded", resolved), ["03 -", "01 last of 01", "02 last of 02"], "done otherwise since");
   });
 });
 

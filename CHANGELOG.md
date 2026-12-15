@@ -8,6 +8,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 - Added: `⏎` on a merged (`◆`) or done (`✓`) ticket in the list shows the path its run took, with the agent's answers, after the run left the board. There `i` shows the ticket and `D` what the run changed. `i` works in the details of a run on the board, too
 - Changed: a running ticket no longer shows `0 tok` while its agent has not reported any tokens yet
 - Fixed: a run's tokens and cost started over at 0 when it was resumed, updated (`u`) or delivered as a PR/MR; they now go on from what it had used
+- Fixed: after an autopilot pass was discarded, the list kept its START and ELAPSED on the tickets it had merged, which are open again
 
 ## [0.14.0] - 2026-12-14
 

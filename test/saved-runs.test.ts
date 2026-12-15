@@ -99,6 +99,18 @@ describe("SavedRuns", () => {
     rmSync(join(repo, ".board/runs/bbb.json"));
     now = 4000;
     assert.equal(saved.forTicket(path("01")), "aaa");
+
+    // a pass merged fff into its branch and was discarded: aaa did the ticket after all
+    save(repo, "fff", "01", { finishedAt: 9 });
+    const pass = { id: "p1", tickets: [{ id: "aoc/01", result: "merged", run: "fff" }] };
+    const savePass = (over: object) => writeFileSync(join(repo, ".board/auto/p1.json"), JSON.stringify({ ...pass, ...over }));
+    mkdirSync(join(repo, ".board/auto"));
+    savePass({});
+    now = 6000;
+    assert.equal(saved.forTicket(path("01")), "fff", "while the pass is open");
+    savePass({ closed: "discarded" });
+    now = 8000;
+    assert.equal(saved.forTicket(path("01")), "aaa");
   });
 });
 
@@ -168,7 +180,6 @@ describe("a merged or done ticket in the list", () => {
   it("does so for done tickets; one without a saved run shows the ticket", async () => {
     const { app, screen, until } = await setup("app-done");
     app.handleInput("t");
-    app.handleInput("G");
     for (let i = 0; i < 3; i++) app.handleInput("j");
     assert.match(screen(), /▶ ✓ .*02 {2}Day 02/);
     app.handleInput("\r");

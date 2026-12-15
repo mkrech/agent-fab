@@ -87,9 +87,13 @@ export function buildRows(input: ListInput): ListRow[] {
   const runs = input.runs.filter((r) => !r.merged);
   const open = input.passes.filter((p) => !p.closed);
   const held = heldByPass(input.passes);
-  // the tickets the passes merged, newest pass first: their times, after the runs left the list
+  // the tickets the passes merged, newest pass first: their times, after the runs left the list;
+  // what a discarded pass merged is gone with its branch
   const mergedIn = new Map<string, AutoTicket>();
-  for (const p of input.passes) for (const t of p.tickets) if (t.result === "merged" && !mergedIn.has(t.id)) mergedIn.set(t.id, t);
+  for (const p of input.passes) {
+    if (p.closed === "discarded") continue;
+    for (const t of p.tickets) if (t.result === "merged" && !mergedIn.has(t.id)) mergedIn.set(t.id, t);
+  }
   const features = new Map<string, Ticket[]>();
   for (const t of input.tickets) features.set(t.feature, [...(features.get(t.feature) ?? []), t]);
   const onTicket = new Set<string>();
@@ -104,7 +108,7 @@ export function buildRows(input: ListInput): ListRow[] {
 
   const mergedBy = (t: Ticket) => {
     const inPass = mergedIn.get(t.id);
-    const past = held.has(t.id) || isDone(t) ? input.pastRun?.(t.path, inPass?.run) : undefined;
+    const past = inPass || isDone(t) ? input.pastRun?.(t.path, inPass?.run) : undefined;
     return { ...(inPass ? { inPass } : {}), ...(past ? { past } : {}) };
   };
 
