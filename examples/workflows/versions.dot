@@ -1,5 +1,5 @@
 // Versions: an early small working v1, then better version by version, until the goal is reached,
-// the time budget is used up or a stop is requested (key f on the card).
+// the time budget is used up or a stop is requested (key f on its line).
 // Every green check publishes a version (tag run/<id>/v<n>); the last one is merged.
 // A mix of Fabro's goal (audit) and tikitaka-live-delivery (budget, versions).
 // budget, budget_steer, version and internal.* are agent-fab extensions, not a Fabro standard.

@@ -3,7 +3,7 @@
 // a ticket in the backlog, which fills in the ticket field; or with N and the ticket's path.
 //
 // No gate before implementing: the tickets were cut and approved with /to-tickets, and each fits one
-// fresh context. The approval is the merge: after exit the run is in the Merge column (D diff, m merge).
+// fresh context. The approval is the merge: after exit the run waits on the board (D diff, m merge).
 // At the end the ticket's Status is set to resolved in the run's branch; with the merge the board
 // counts it as done and frees the tickets it blocked. Discarding the run leaves the ticket open.
 

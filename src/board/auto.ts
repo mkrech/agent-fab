@@ -519,7 +519,7 @@ export class AutoPilot {
     const run = open?.current ? this.manager.get(open.current)?.state : undefined;
     if (open && emptyPass(open) && run) {
       throw new Error(
-        `Pass ${open.id} (${open.feature}) merged no ticket, but its run ${run.id} (${run.title}) is still on the board (${run.status}): resume the pass (r, board_auto_resume) or discard the run (d on its card, board_discard) first; a new pass then discards the empty one`,
+        `Pass ${open.id} (${open.feature}) merged no ticket, but its run ${run.id} (${run.title}) is still on the board (${run.status}): resume the pass (r, board_auto_resume) or discard the run (d on its line, board_discard) first; a new pass then discards the empty one`,
       );
     }
     if (open && !emptyPass(open)) {
@@ -678,7 +678,7 @@ export class AutoPilot {
     if (pass.closed) throw new Error(`Pass ${id} was ${pass.closed} already`);
     if (pass.status === "running") throw new Error(`Pass ${id} is running: stop it first`);
     const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
-    if (run) throw new Error(`Run ${run.id} (${run.title}) of pass ${id} is still on the board (${run.status}): discard the run first (d on its card, or board_discard)`);
+    if (run) throw new Error(`Run ${run.id} (${run.title}) of pass ${id} is still on the board (${run.status}): discard the run first (d on its line, or board_discard)`);
     if (needBranch && !(await gitOps.branchExists(this.manager.repo, pass.branch))) throw new Error(`The branch ${pass.branch} no longer exists`);
     // git cannot delete a branch a worktree has checked out: refuse before merging anything
     const where = (await gitOps.checkedOutBranches(this.manager.repo)).get(pass.branch);
@@ -821,7 +821,7 @@ export class AutoPilot {
       if (entry) this.update(pass, entry, { result: "failed", reason: `run ${runId} ${run.status}`, endedAt: run.finishedAt ?? this.now(), stats: { ...run.stats } });
       // a failed run cannot be resumed: discarding it lets the pass run the ticket afresh;
       // an interrupted or cancelled one continues when the pass is resumed
-      const next = run.status === "failed" ? "discard the run (d on its card, or board_discard), then resume the pass to run the ticket again" : "resume the pass to continue it";
+      const next = run.status === "failed" ? "discard the run (d on its line, or board_discard), then resume the pass to run the ticket again" : "resume the pass to continue it";
       this.end(pass, "halted", `Run ${runId} (${run.title}) ${run.status}: ${next}`);
       return false;
     }

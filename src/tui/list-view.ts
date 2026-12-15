@@ -1,7 +1,7 @@
 // The list: the board's main view. One block per feature, a line per ticket with the ticket's run on
 // the same line, and the feature's autopilot pass on the block's head line; runs without a ticket
 // in a block of their own at the end. Keys act on what the selected line shows, and the footer says
-// on what (listKeys). The kanban board (board-view.ts) stays behind v for now.
+// on what (listKeys).
 
 import { type AutoPass, type AutoTicket, choiceBlocker, emptyPass, meanTicketTime, passPlan, passStats, ticketTime } from "../board/auto.ts";
 import { deliveredTicket, isDone, runForTicket, type Ticket } from "../board/backlog.ts";
@@ -9,9 +9,9 @@ import { sortRuns } from "../board/columns.ts";
 import { deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
 import type { RunState, RunStats } from "../engine/types.ts";
 import { clock, heldByPass, passKeys } from "./autopilot-view.ts";
-import { type HeaderModel, headerParts, matchesFilter, renderHeader, ticketMatchesFilter } from "./board-view.ts";
-import { elapsed, spinner, statusLine } from "./cards.ts";
 import { c, fit, formatCost, formatDuration, formatRunCost, formatTokens, SELECTED_BG, STRIPE_BG, spread, visibleWidth, withBg } from "./draw.ts";
+import { type HeaderModel, headerParts, renderHeader } from "./header.ts";
+import { deliveryBadge, elapsed, spinner, statusLine } from "./run-status.ts";
 
 export type ListRow =
   /** A feature's head line: its counts and its open autopilot pass */
@@ -62,6 +62,20 @@ const RUNS_ID = "runs:";
 export const featureId = (feature: string) => `feature:${feature}`;
 
 const byNumber = (a: Ticket, b: Ticket) => a.number.localeCompare(b.number, undefined, { numeric: true });
+
+function matches(hay: string, filter: string): boolean {
+  if (!filter) return true;
+  const text = hay.toLowerCase();
+  return filter.toLowerCase().split(/\s+/).every((t) => text.includes(t));
+}
+
+function matchesFilter(run: RunState, filter: string): boolean {
+  return matches(`${run.title} ${run.repoName} ${run.workflowName} ${run.currentNode ?? ""} ${run.id}`, filter);
+}
+
+function ticketMatchesFilter(ticket: Ticket, filter: string): boolean {
+  return matches(`${ticket.title} ${ticket.feature} ${ticket.number} ${ticket.status} ${ticket.id}`, filter);
+}
 
 /** The run of a line, if it has one */
 export function rowRun(row: ListRow | undefined): RunState | undefined {
@@ -264,7 +278,7 @@ function runState(run: RunState, now: number, tokens: boolean): string {
   const node = run.currentNode ?? "–";
   if (run.currentType === "command") return c.yellow(`${spinner(now)} ${node}`);
   const line = statusLine(run, now);
-  // a failed check the agent is fixing says so on the card: keep that
+  // a failed check the agent is fixing says so: keep that
   if (line.includes("✗")) return line;
   return c.blue(`${spinner(now)} ${node}`) + (tokens && run.stats.tokens > 0 ? c.gray(` · ${formatTokens(run.stats.tokens)} tok`) : "");
 }
@@ -442,7 +456,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
     }
   } else if (row?.kind === "done") own.push(row.shown ? "t hide done" : "t show done", ...overChecked);
   else if (row?.kind === "run") own.push(...forRun(row.run), ...overChecked);
-  const all = ["tab next for you", "n new ticket", "N new run", "/ search", "v board", ctx.daemon ? "q detach  Q stop" : "q quit"];
+  const all = ["tab next for you", "n new ticket", "N new run", "/ search", ctx.daemon ? "q detach  Q stop" : "q quit"];
   return ` ${[...own, ...all].join("  ")}`;
 }
 
@@ -479,13 +493,15 @@ export function zebraStripes(rows: readonly ListRow[]): boolean[] {
 
 const dot = c.darkGray(" · ");
 
-/** What a run does or did, for the detail line: stage, branch, agent, tokens, the question or the error */
-function runDetail(run: RunState): string[] {
+/** What a run does or did, for the detail line: stage, versions and time budget, branch, agent, tokens, the question or the error */
+function runDetail(run: RunState, now: number): string[] {
   const stage = run.history.at(-1);
   const parts = [c.darkGray(`#${run.id}`), c.gray(run.workflowName)];
   if (run.status === "waiting" && run.pending) parts.push(c.orange(`? ${run.pending.title}${run.pending.message ? `: ${run.pending.message}` : ""}`));
   else if (run.status === "failed" && run.error) parts.push(c.red(`✗ ${run.error}`));
   else if (stage) parts.push(c.white(`${stage.nodeId}${stage.visit > 1 ? ` (visit ${stage.visit})` : ""}`) + (stage.summary ? c.gray(` ${stage.summary}`) : ""));
+  const delivery = deliveryBadge(run, now);
+  if (delivery) parts.push(delivery);
   parts.push(c.gray(`${run.branch} ← ${run.baseBranch}`));
   const agent = [run.agent, run.model].filter(Boolean).join(" ");
   if (agent) parts.push(c.gray(agent));
@@ -494,7 +510,7 @@ function runDetail(run: RunState): string[] {
 }
 
 /** The detail line: what the selected line holds beyond its columns */
-export function rowDetail(row: ListRow | undefined): string {
+export function rowDetail(row: ListRow | undefined, now = Date.now()): string {
   if (!row) return "";
   switch (row.kind) {
     case "feature": {
@@ -508,10 +524,10 @@ export function rowDetail(row: ListRow | undefined): string {
     case "runs":
       return "";
     case "run":
-      return [...runDetail(row.run), c.white(row.run.title)].join(dot);
+      return [...runDetail(row.run, now), c.white(row.run.title)].join(dot);
     case "ticket": {
       const t = row.ticket;
-      if (row.run) return [...runDetail(row.run), c.white(`${t.number} ${t.title}`)].join(dot);
+      if (row.run) return [...runDetail(row.run, now), c.white(`${t.number} ${t.title}`)].join(dot);
       const parts = [c.white(`${t.number} ${t.title}`)];
       if (t.blockedBy.length > 0) parts.push(c.gray(`after ${t.blockedBy.join(", ")}`));
       if (t.criteria.total > 0) parts.push(c.gray(`criteria ${t.criteria.done}/${t.criteria.total}`));
@@ -574,7 +590,7 @@ export const BANNER_MIN_HEIGHT = 24;
 
 /**
  * The list's header: the banner with the run counts beside it, then the repo and the search, on
- * a terminal of at least BANNER_MIN_WIDTH × BANNER_MIN_HEIGHT; else the board's two lines
+ * a terminal of at least BANNER_MIN_WIDTH × BANNER_MIN_HEIGHT; else the two-line header
  */
 export function listHeader(model: HeaderModel, width: number, height: number): string[] {
   if (width < BANNER_MIN_WIDTH || height < BANNER_MIN_HEIGHT) return renderHeader(model, width);
@@ -603,7 +619,7 @@ export function renderList(model: ListModel, width: number, height: number): str
   if (model.rows.length === 0) out.push(fit(c.darkGray(model.filter ? "   nothing matches the search" : "   no tickets (.scratch/*/issues/*.md) and no runs: n new ticket, N new run"), width));
   while (out.length < height - 4) out.push(" ".repeat(width));
   out.push(c.darkGray("─".repeat(width)));
-  out.push(fit(` ${rowDetail(model.selected >= 0 ? model.rows[model.selected] : undefined)}`, width));
+  out.push(fit(` ${rowDetail(model.selected >= 0 ? model.rows[model.selected] : undefined, model.now)}`, width));
   out.push(fit(` ${model.ticker ?? ""}`, width));
   out.push(fit(c.gray(model.keys), width));
   return out.slice(0, height);

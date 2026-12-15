@@ -1,7 +1,7 @@
 # Pushes the run branch to origin and opens a pull request (GitHub, gh) or merge request
 # (GitLab, glab) against the base branch. An open request of the branch is reused, so the
 # script can run again after CI fixes. The last line is routing JSON with pr_url
-# (output_schema="routing"); the card then shows the link and merging with m is blocked.
+# (output_schema="routing"); the run then shows the link and merging with m is blocked.
 #
 # Forge: from the URL of origin (github / gitlab), or AGENT_FAB_FORGE=github|gitlab for
 # self-hosted instances. Login: gh auth login / glab auth login; agent-fab handles no tokens.

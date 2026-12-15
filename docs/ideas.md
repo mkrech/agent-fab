@@ -252,7 +252,7 @@ To build:
 | ACP client: `initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel` (SDK `@agentclientprotocol/sdk`) | medium |
 | `LlmSession` for it (the interface in `src/engine/types.ts` is already agent-neutral) | low |
 | live log from `session/update` (text, tool calls, file changes) | low |
-| `session/request_permission` as a Pending card (like pi extension dialogs) | low |
+| `session/request_permission` as a question on the run's line (like pi extension dialogs) | low |
 | validation, docs, tests with a fake ACP agent | low |
 
 Estimated one to two days.

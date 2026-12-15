@@ -6,7 +6,7 @@ body:
     id: what
     attributes:
       label: What happened
-      description: What you did, what you expected, and what happened instead. A run's card text, error line or log helps.
+      description: What you did, what you expected, and what happened instead. A run's status, error line or log helps.
     validations:
       required: true
   - type: textarea

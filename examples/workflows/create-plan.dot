@@ -7,7 +7,7 @@
 // Flow on the board:
 //   1. create-plan with spec = path to the spec, result: plan.md next to the spec and, if they were missing,
 //      the checks under .board/ (existing ones stay unchanged)
-//   2. card in Merge: read plan and checks with D, accept with m (= approval) or discard with d
+//   2. finished run: read plan and checks with D, accept with m (= approval) or discard with d
 //   3. implement-plan with plan = path to plan.md
 // Grilling (e.g. /skill:grill-with-docs, /skill:to-spec) happens beforehand in the pi chat.
 // The spec must be committed: the run works in the worktree and only sees committed files.

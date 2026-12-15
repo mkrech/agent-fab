@@ -210,7 +210,7 @@ export class NewRunDialog implements Dialog {
   private error: string | undefined;
   /** Submitted, the run is being started (model check, worktree): further keys except esc are ignored */
   private starting = false;
-  /** Values to fill in for inputs of whichever workflow is chosen (e.g. the ticket of a backlog card) */
+  /** Values to fill in for inputs of whichever workflow is chosen (e.g. the ticket it was started from) */
   private readonly preset: Record<string, string>;
 
   /**

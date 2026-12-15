@@ -1,11 +1,29 @@
 // Ticket view: one backlog ticket as Markdown, with its state and blockers on top.
 
-import { DONE_STATUSES, type Ticket } from "../board/backlog.ts";
+import { DONE_STATUSES, isDone, type Ticket } from "../board/backlog.ts";
 import type { RunState } from "../engine/types.ts";
-import { ticketStatusLine } from "./board-view.ts";
 import { c, fit, spread, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { SCROLL_HINT } from "./scroll.ts";
+
+/**
+ * The ticket's state in one line: done, its run, merged in an autopilot pass not taken over yet
+ * (`held`: the label, e.g. "autopilot 54ca27 · merged"), blocked, ready or waiting.
+ */
+function ticketStatusLine(t: Ticket, run?: RunState, held?: string): string {
+  if (isDone(t)) {
+    const mark = t.status === "wontfix" ? c.gray(`✗ ${t.status}`) : c.green(`✓ ${t.status}`);
+    return run ? mark + c.gray(` · run #${run.id}`) : mark;
+  }
+  if (run) {
+    const done = run.status === "succeeded" ? "ready to merge" : run.status;
+    return c.lightBlue(`▶ run #${run.id} · ${done}`);
+  }
+  if (held) return c.cyan(`◆ ${held}`);
+  if (t.state === "blocked") return c.gray(`⛔ blocked by ${t.openBlockers.join(", ")}`);
+  if (t.state === "ready") return c.green(`● ${t.status}`);
+  return c.orange(`◌ ${t.status || "no status"}`);
+}
 
 export function renderTicket(
   ticket: Ticket,

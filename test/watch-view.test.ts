@@ -1,4 +1,4 @@
-// The watch view (⏎ on a running card): a run's live log with node headers, wrapped to the width,
+// The watch view (w on a running line): a run's live log with node headers, wrapped to the width,
 // scrolled from the end, and the steer input below it.
 
 import assert from "node:assert/strict";

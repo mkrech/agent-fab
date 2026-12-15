@@ -28,7 +28,7 @@ digraph Quick {
 | `box` (agent) | pi with tools in the worktree |
 | `tab` (prompt) | pi with `--no-tools`, own session |
 | `parallelogram` / `script=` | shell in the worktree, exit code 0 = `succeeded` |
-| `hexagon` (human) | Pending card; options from edge labels (`[A] Approve`), `freeform=true` for free text |
+| `hexagon` (human) | the run waits for your answer; options from edge labels (`[A] Approve`), `freeform=true` for free text |
 | `diamond` (conditional) | evaluates `condition=`; see [Conditions](#conditions) |
 | `import="file.dot"` | copies another workflow in at this point; see [Imports](#imports) |
 | `thread_id` + `fidelity="full"` | one pi session across several nodes; follow-up nodes get "New since your last stage" (e.g. the check output) |
@@ -37,7 +37,7 @@ digraph Quick {
 | `max_visits`, `max_node_visits`, `max_retries`, `on_failure`, `retry_target`, `goal_gate`, `timeout` | limits, retries and failure routing per node or graph |
 | `{{ goal }}`, `{{ inputs.X }}` | placeholders; every `inputs.X` except `task` becomes its own field in the "New Run" dialog |
 | `prompt="@file.md"`, `script="@file.sh"` | file relative to the workflow file, read in at load time; in scripts, placeholders are shell-quoted, so write them without quotes (`spec={{ inputs.spec }}`, not `"{{ inputs.spec }}"`); `agent-fab check` warns about quoted ones |
-| `phase="plan"`, `"work"`, `"verify"` (agent-fab) | column while the node runs: `plan` and `work` in Working, `verify` in Verify; from the first `verify` the card stays in Verify, except for `plan`. Without it: command nodes are `verify`, all others `work` |
+| `phase="plan"`, `"work"`, `"verify"` (agent-fab) | where `board_status` says the run stands while the node runs: `plan` and `work` are Working, `verify` is Verify; from the first `verify` the run stays in Verify, except for `plan`. Without it: command nodes are `verify`, all others `work` |
 | `pull_request=true` on the graph (agent-fab) | after a successful run, deliver it as a pull/merge request automatically; see [Pull requests](pull-requests.md) |
 | `update=true` on the graph (agent-fab) | marks `lib/update.dot`, the building block for `u`; see [Updating a run](board.md#updating-a-run) |
 
@@ -147,7 +147,7 @@ For "ship a small v1 early, then improve version by version":
 
 Conditions can use `internal.remaining_min`, `internal.elapsed_min`, `internal.budget_exhausted`, `internal.stop_requested` and `internal.version_count`. Agents see the remaining budget and versions in the "Delivery status" block.
 
-When merging (`m`), runs with versions take **the last published version**, not work started later; this works even if the run failed or was cancelled afterwards. The tags remain after the merge; on discard (`d`) they are deleted. Card: `v2 · ⏱12m`, detail view: budget and version list.
+When merging (`m`), runs with versions take **the last published version**, not work started later; this works even if the run failed or was cancelled afterwards. The tags remain after the merge; on discard (`d`) they are deleted. The line below the list shows `v2 · ⏱12m` for the selected run, the detail view: budget and version list.
 
 ## Models
 
@@ -194,7 +194,7 @@ agent-fab runs opencode through the Agent Client Protocol: `opencode acp`, one p
 
 - Models as opencode names them, `provider/model` (`opencode models` lists them): `model="anthropic/claude-sonnet-5-5"`, or `provider` and `model` separately. A model without a provider works when exactly one provider offers it. `reasoning_effort` picks one of the model's variants; one the model does not have is ignored (the log says so).
 - opencode's permission requests show up on the board as a question ("opencode asks"), like a human gate.
-- Cost and tokens come from opencode and show on the card as with pi.
+- Cost and tokens come from opencode and show on the board as with pi.
 - If opencode does not answer (e.g. the model check runs out of time), `AGENT_FAB_ACP_TRACE=<file>` writes every ACP message and opencode's own log to that file; `node scripts/acp-smoke.ts <repo>` in a agent-fab checkout tries one prompt step by step.
 - A thread (`fidelity=full`) continues after a restart with opencode's saved session.
 - Differences to pi: prompt nodes keep their tools (ACP has no switch for that), and steering (a note to the running agent, the time budget running out, a requested stop) cancels the current turn and sends the note as the next prompt. `pi.*` attributes do not apply.

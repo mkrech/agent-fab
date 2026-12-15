@@ -186,9 +186,9 @@ describe("n on the board", () => {
     const manager = new RunManager({ repo: root, executors: () => ({ openSession: () => new Promise(() => {}), runCommand: async () => ({ exitCode: 0, output: "", timedOut: false }) }) });
     const backlog = new Backlog(root);
     await backlog.refresh();
-    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, layout: "board", onQuit: () => {} });
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, onQuit: () => {} });
     app.render(160);
-    app.handleInput("\x1b[B"); // second ticket in the backlog: web/01 (calc-cli/01 first)
+    for (let i = 0; i < 3; i++) app.handleInput("\x1b[B"); // over calc-cli and its ticket and web's head line to web/01
     app.render(160);
     app.handleInput("n");
     assert.match(strip(app.render(160)), /New ticket[\s\S]*Feature\s+web/);

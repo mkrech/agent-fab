@@ -426,7 +426,7 @@ describe("formatRun", () => {
     assert.deepEqual([duration(400), duration(59_400), duration(200_000), duration(3_900_000)], ["0s", "59s", "3m 20s", "1h 5m"]);
   });
 
-  it("shows the base check only where the board's card does: finished runs merged locally", () => {
+  it("shows the base check only where the board's list does: finished runs merged locally", () => {
     assert.match(text({}), /up to date with main/);
     assert.match(text({ base: { branch: "main", behind: 2, conflicts: ["a.ts"] } }), /⚠ main moved \(\+2\), conflicts in a\.ts: update it/);
     // being delivered, or delivered as a request: an older check says nothing

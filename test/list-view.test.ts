@@ -1,4 +1,4 @@
-// The list, the board's main view: one block per feature, a line per ticket with its run, the
+// The list, the board: one block per feature, a line per ticket with its run, the
 // autopilot pass on the feature's head line, and keys that act on the selected line.
 
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ function ticket(feature: string, number: string, title: string, over: Partial<Ti
   };
 }
 
-const done = (feature: string, number: string, title: string) => ticket(feature, number, title, { status: "resolved", doneAt: Number(number) });
+const done = (feature: string, number: string, title: string) => ticket(feature, number, title, { status: "resolved" });
 
 function run(id: string, status: RunState["status"], over: Partial<RunState> = {}): RunState {
   return {
@@ -349,6 +349,8 @@ describe("the detail line and the ticker", () => {
     assert.match(text(rows.find((r) => r.kind === "feature")), /^pass p1 · auto\/aoc-x ← main · started \d\d:\d\d · until \d\d:\d\d · only 15$/);
     assert.equal(text(rows.find((r) => r.id === "aoc/15")), "15 Science for Hungry People · after 14 · criteria 1/3 · ready-for-agent · .scratch/aoc/issues/15-x.md");
     assert.match(text(rows.find((r) => r.kind === "run")), /^#r7 · implement-ticket · \? Accept plan\? · run-r7 ← main · 07: Stocking$/);
+    const budgeted = run("r8", "running", { createdAt: 0, versions: [{ n: 2, tag: "t", commit: "c", at: 0 }], budgetMs: 720_000 } as unknown as Partial<RunState>);
+    assert.match(stripTerminalSequences(rowDetail({ kind: "run", id: "run:r8", run: budgeted }, 180_000)), /^#r8 · .*v2 · ⏱12m · run-r8 ← main/, "the last version and the time left");
     assert.match(stripTerminalSequences(lastEvent([asking], [pass({ startedAt: 2_000 })], 10_000)), /^\d\d:\d\d {2}#r7 07: Stocking asks: Accept plan\?$/);
     assert.equal(lastEvent([], [], 0), "");
     assert.match(stripTerminalSequences(lastEvent([asking], [], 2 * 86_400_000)), /^(Jan 1|Dec 31) {2}#r7/, "a day ago: the day, not the time");
@@ -388,13 +390,13 @@ describe("the list in the app", () => {
         },
       },
     } as unknown as Board;
-    const backlog = { all: () => tickets, get: (id: string) => tickets.find((t) => t.id === id), refreshIfStale() {}, refresh: async () => {}, board: () => tickets } as unknown as Backlog;
+    const backlog = { all: () => tickets, get: (id: string) => tickets.find((t) => t.id === id), refreshIfStale() {}, refresh: async () => {} } as unknown as Backlog;
     const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 30, columns: 120 } as unknown as Terminal, demo: false, onQuit: () => {} });
     const screen = () => plain(app.render(120));
-    return { app, screen, calls };
+    return { app, screen, calls, tickets };
   }
 
-  it("starts as the list, moves over lines, opens a ticket, and v shows the board", () => {
+  it("moves over lines, opens a ticket and comes back to its line", () => {
     const { app, screen } = setup();
     assert.match(screen(), /▶▾ aoc/);
     assert.equal((app as unknown as { selectedId?: string }).selectedId, undefined, "the top, not held on to: lines may come above it");
@@ -406,11 +408,23 @@ describe("the list in the app", () => {
     assert.equal((app as unknown as { view: { kind: string } }).view.kind, "ticket");
     app.handleInput("\x1b");
     assert.match(screen(), /▶ ○ +14 {2}Reindeer/, "back on the same line");
-    app.handleInput("v");
-    assert.match(screen(), /● Backlog/);
-    assert.match(screen(), /v list/);
-    app.handleInput("v");
+  });
+
+  it("always leaves a line selected when the selected one goes: the one now in its place, else the last", () => {
+    const { app, screen, tickets } = setup();
+    app.handleInput("j");
+    app.handleInput("j");
     assert.match(screen(), /▶ ○ +14 {2}Reindeer/);
+    tickets.splice(1, 1);
+    assert.match(screen(), /▶▾ calc/, "the line that moved up");
+    app.handleInput("j");
+    assert.match(screen(), /▶ ○ +01 {2}Add/);
+    tickets.splice(1, 1);
+    assert.match(screen(), /▶ \S .*13 {2}Knights/, "the last line");
+    app.handleInput("j");
+    assert.match(screen(), /▶ \S .*13 {2}Knights/, "nothing below");
+    for (const key of ["v", "h", "l", "\x1b[C", "\x1b[D"]) app.handleInput(key);
+    assert.match(screen(), /▶ \S .*13 {2}Knights/, "the kanban board's keys do nothing");
   });
 
   it("folds a feature with space, and s on a feature's line shows the autopilot plan over it", async () => {

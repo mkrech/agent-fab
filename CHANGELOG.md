@@ -9,6 +9,8 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 - Changed: a running ticket no longer shows `0 tok` while its agent has not reported any tokens yet
 - Fixed: a run's tokens and cost started over at 0 when it was resumed, updated (`u`) or delivered as a PR/MR; they now go on from what it had used
 - Fixed: after an autopilot pass was discarded, the list kept its START and ELAPSED on the tickets it had merged, which are open again
+- Added: the line below the list shows a selected run's last version and remaining time budget (`v2 · ⏱12m`), which only the kanban board's cards did
+- Removed: the kanban board behind `v`. The list has been the main view since 0.11.0; `v` does nothing now
 
 ## [0.14.0] - 2026-12-14
 

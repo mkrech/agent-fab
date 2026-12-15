@@ -38,7 +38,7 @@ export function formatRun(r: RunSummary, full: boolean): string[] {
   if (r.version) lines.push(`     published: ${r.version}`);
   if (r.diff) lines.push(`     diff: ${diffSize(r.diff)}`);
   if (r.worktreeGone) lines.push(`     ⚠ the worktree${r.worktree ? ` ${r.worktree}` : ""} is gone: discard the run (board_discard)`);
-  // as the card on the board: the last check counts for a finished run that would be merged locally;
+  // as the list on the board: the last check counts for a finished run that would be merged locally;
   // a run being delivered or updated, or delivered as a request, keeps an older result
   const base = r.base && !r.prUrl && r.status !== "running" && r.status !== "waiting" ? r.base : undefined;
   if (base && base.behind > 0) {
@@ -776,7 +776,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     name: "board_status",
     label: "Board status",
     description:
-      "Show the running agent-fab boards (Kanban boards that run workflows with coding agents): their runs, the column " +
+      "Show the running agent-fab boards (boards that run the repos' tickets and workflows with coding agents): their runs, where each stands " +
       "(Working, Pending, Verify, Merge), the open questions with the options to answer them, and the backlog " +
       "(open tickets: ready, blocked by other tickets, or waiting for a human). " +
       "For each run: its changes (files, ±lines), whether its base branch moved, why it cannot be merged yet, and " +
@@ -873,7 +873,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     snippet: "Merge a finished agent-fab run into its base branch (asks the user first)",
     guidelines: [
       "Use board_merge only when the user asks to merge a run; never merge runs on your own, also not after a review that passed.",
-      "Before board_merge, check with board_status that the run is in the Merge column unless the user named it exactly.",
+      "Before board_merge, check with board_status that the run shows [Merge] unless the user named it exactly.",
     ],
     parameters: Type.Object({
       run: Type.String({ description: "Run id, e.g. a3d7d8" }),

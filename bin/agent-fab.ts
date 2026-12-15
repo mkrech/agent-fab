@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// agent-fab: Kanban TUI that runs workflows (DOT graphs) with the pi coding agent.
+// agent-fab: TUI that runs tickets and workflows (DOT graphs) with the pi coding agent.
 
 import { createInterface } from "node:readline/promises";
 import { join, resolve } from "node:path";
@@ -26,7 +26,7 @@ import { validateAgents } from "../src/workflow/validate.ts";
 import { BUILTIN_AGENTS } from "../src/exec/agents.ts";
 import { fabEnv } from "../src/env.ts";
 
-const HELP = `agent-fab – a Kanban board that runs your workflows with a coding agent (pi, opencode)
+const HELP = `agent-fab – a board that runs your tickets and workflows with a coding agent (pi, opencode)
 
 Usage:
   agent-fab [repo]         open the board for a git repo (default: current directory). The runs
@@ -452,7 +452,7 @@ async function main(): Promise<number> {
   // release the lock on unexpected exit too (crash, process.exit)
   process.on("exit", () => manager.unlock());
   manager.loadPersisted();
-  // finished runs: is the base branch ahead of them, would they conflict? (cards show it)
+  // finished runs: is the base branch ahead of them, would they conflict? (the list shows it)
   void manager.refreshBaseStatus();
   // the models of all workflows, once in the background: the header shows a failure, and runs are
   // refused while it lasts (c checks again)

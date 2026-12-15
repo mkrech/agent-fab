@@ -1,7 +1,7 @@
 // Demo mode: simulated pi sessions and commands, so you can try the board without tokens. The demo
 // repo has a backlog; the board starts some of its tickets the way s does, and one run without a ticket.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKLOG_DIR, TICKET_WORKFLOW } from "./board/backlog.ts";
@@ -174,8 +174,8 @@ interface DemoTicket {
   criteria: string[];
   status?: string;
   blockedBy?: string[];
-  /** Done this many days ago (status resolved) */
-  doneDaysAgo?: number;
+  /** Status resolved, every criterion ticked */
+  done?: true;
   /** Started by the demo itself, this many ms after the board opens */
   startAfter?: number;
 }
@@ -190,14 +190,14 @@ const TICKETS: DemoTicket[] = [
     title: "Redis client with in-memory fallback",
     what: "A small client for counters with expiry; tests use the in-memory version.",
     criteria: ["incr with expiry", "in-memory fallback when REDIS_URL is unset"],
-    doneDaysAgo: 3,
+    done: true,
   },
   {
     feature: "rate-limiting",
     title: "Limits per IP and per user in the config",
     what: "Read the limits from the configuration, with defaults.",
     criteria: ["limits.perIp and limits.perUser", "defaults documented"],
-    doneDaysAgo: 2,
+    done: true,
   },
   {
     feature: "rate-limiting",
@@ -224,7 +224,7 @@ const TICKETS: DemoTicket[] = [
     title: "Read the config from XDG_CONFIG_HOME",
     what: "Look for the config in $XDG_CONFIG_HOME/cli-tools before the home directory.",
     criteria: ["XDG path first", "home directory as fallback"],
-    doneDaysAgo: 1,
+    done: true,
   },
   {
     feature: "cli",
@@ -258,10 +258,8 @@ const TICKETS: DemoTicket[] = [
 /** A run without a ticket, so the board also shows a gate (Pending) */
 const FREE_RUN = { workflow: "feature.dot", title: "Migrate to React Router v7", delay: 2100 };
 
-const DAY = 24 * 60 * 60 * 1000;
-
 /** Write the demo tickets into the repo; returns the paths (relative) of those to start, with their delay */
-export function seedDemoBacklog(repo: string, now = Date.now()): { path: string; title: string; startAfter: number }[] {
+export function seedDemoBacklog(repo: string): { path: string; title: string; startAfter: number }[] {
   const numbers = new Map<string, number>();
   const starts: { path: string; title: string; startAfter: number }[] = [];
   for (const t of TICKETS) {
@@ -272,14 +270,10 @@ export function seedDemoBacklog(repo: string, now = Date.now()): { path: string;
     mkdirSync(dir, { recursive: true });
     const path = join(BACKLOG_DIR, t.feature, "issues", `${number}-${titleSlug(t.title)}.md`);
     let text = ticketMarkdown(number, { feature: t.feature, title: t.title, what: t.what, criteria: t.criteria, ...(t.blockedBy ? { blockedBy: t.blockedBy } : {}) });
-    const status = t.doneDaysAgo !== undefined ? "resolved" : t.status;
+    const status = t.done ? "resolved" : t.status;
     if (status) text = text.replace("**Status:** ready-for-agent", `**Status:** ${status}`);
-    if (t.doneDaysAgo !== undefined) text = text.replaceAll("- [ ]", "- [x]");
+    if (t.done) text = text.replaceAll("- [ ]", "- [x]");
     writeFileSync(join(repo, path), text);
-    if (t.doneDaysAgo !== undefined) {
-      const at = new Date(now - t.doneDaysAgo * DAY);
-      utimesSync(join(repo, path), at, at);
-    }
     if (t.startAfter !== undefined) starts.push({ path, title: `${number}: ${t.title}`, startAfter: t.startAfter });
   }
   return starts;
@@ -305,7 +299,7 @@ class DemoManager extends RunManager {
 }
 
 export function createDemoManager(): RunManager {
-  // named like a repo, since run cards and the board show the repo's name
+  // named like a repo, since the runs and the board show the repo's name
   const repo = join(mkdtempSync(join(tmpdir(), "agent-fab-demo-")), "api-server");
   mkdirSync(repo);
   const starts = seedDemoBacklog(repo);

@@ -4,7 +4,7 @@ import type { RunState, StageRecord } from "../engine/types.ts";
 import { columnFor } from "../board/columns.ts";
 import { remainingOf } from "../engine/runner.ts";
 import { deliveryStateBlocker, prUrlOf } from "../engine/state.ts";
-import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./cards.ts";
+import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
 import { box, c, fit, formatDuration, formatRunCost, formatTokens, sanitize, spread, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { SCROLL_HINT } from "./scroll.ts";

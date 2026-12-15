@@ -7,7 +7,7 @@ import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
 import type { CommandOptions, Executors, RunState } from "../src/engine/types.ts";
-import { cardHints } from "../src/tui/cards.ts";
+import { runKeys } from "../src/tui/list-view.ts";
 import { attachDelivery, loadRunWorkflow, loadWorkflowFile, loadWorkflowSource } from "../src/workflow/load.ts";
 
 const BUNDLED_DELIVERY = join(BUNDLED_WORKFLOWS, "lib", "deliver-pr.dot");
@@ -370,54 +370,56 @@ describe("delivery: load edge cases", () => {
   });
 });
 
-describe("delivery: card hint", () => {
+/** The keys the list offers to close or go on with a run, e.g. "m p d" */
+const keysOf = (state: RunState) =>
+  runKeys(state)
+    .map((k) => k.split(" ")[0]!)
+    .filter((k) => "mprud".includes(k))
+    .join(" ");
+
+describe("delivery: the list's keys", () => {
   it("offers p on successful runs without PR and without versions", async () => {
-    const plain = (state: RunState) => cardHints(state, "merge", false).replace(/\x1b\[[0-9;]*m/g, "");
     const { runner } = setup(WORK(), {});
     const done = await runner.run();
-    assert.equal(plain(done), "[m]erge [p]r [d]iscard");
+    assert.equal(keysOf(done), "m p d");
     done.versions = [{ n: 1, tag: "t", commit: "c", at: 0 } as never];
-    assert.doesNotMatch(plain(done), /\[p\]/);
+    assert.doesNotMatch(keysOf(done), /p/);
     done.versions = [];
     done.context.pr_url = "https://github.com/o/r/pull/7";
-    assert.equal(plain(done), "[d]iscard");
+    assert.equal(keysOf(done), "d");
   });
 
   it("after a failed delivery: p to retry, m only while no request was opened", async () => {
-    const plain = (state: RunState) => cardHints(state, "merge", false).replace(/\x1b\[[0-9;]*m/g, "");
     const { runner } = setup(WORK(", pull_request=true"), { "open-pr": [{ exitCode: 1, output: "FAIL: push rejected" }] });
     const failed = await runner.run();
     assert.equal(failed.status, "failed");
-    assert.equal(plain(failed), "[m]erge [p]r [d]iscard");
+    assert.equal(keysOf(failed), "m p d");
     failed.context.pr_url = "https://github.com/o/r/pull/7";
-    assert.equal(plain(failed), "[p]r [d]iscard");
+    assert.equal(keysOf(failed), "p d");
   });
 
   it("a run cancelled in its delivery offers r, also with an open request", async () => {
-    const plain = (state: RunState) => cardHints(state, "merge", false).replace(/\x1b\[[0-9;]*m/g, "");
     const { runner } = setup(WORK(), {});
     const state = await runner.run();
     state.status = "cancelled";
     state.context.pr_url = "https://github.com/o/r/pull/7";
-    assert.equal(plain(state), "[r]esume [d]iscard");
+    assert.equal(keysOf(state), "r d");
     state.status = "interrupted";
-    assert.equal(plain(state), "[r]esume [d]iscard");
+    assert.equal(keysOf(state), "r d");
   });
 
   it("no p for a run whose diff is empty (p would refuse it)", async () => {
-    const plain = (state: RunState) => cardHints(state, "merge", false).replace(/\x1b\[[0-9;]*m/g, "");
     const { runner } = setup(WORK(), {});
     const state = await runner.run();
     state.diff = { files: 0, added: 0, removed: 0 };
-    assert.equal(plain(state), "[m]erge [d]iscard");
+    assert.equal(keysOf(state), "m d");
     state.diff = { files: 1, added: 1, removed: 0 };
-    assert.equal(plain(state), "[m]erge [p]r [d]iscard");
+    assert.equal(keysOf(state), "m p d");
   });
 
   it("not after the exit was reached over a failed stage", async () => {
-    const plain = (state: RunState) => cardHints(state, "merge", false).replace(/\x1b\[[0-9;]*m/g, "");
     const { runner } = setup(WORK(), { work: [{ exitCode: 1, output: "FAIL: broken" }] });
     const final = await runner.run();
-    assert.doesNotMatch(plain(final), /\[p\]/);
+    assert.doesNotMatch(keysOf(final), /p/);
   });
 });
