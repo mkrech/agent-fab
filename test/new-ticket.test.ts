@@ -190,6 +190,9 @@ describe("n on the board", () => {
     app.render(160);
     for (let i = 0; i < 3; i++) app.handleInput("\x1b[B"); // over calc-cli and its ticket and web's head line to web/01
     app.render(160);
+    app.handleInput("\x1b[A");
+    app.handleInput(" "); // web folded: the new ticket unfolds it
+    assert.match(strip(app.render(160)), /▶▸ web/);
     app.handleInput("n");
     assert.match(strip(app.render(160)), /New ticket[\s\S]*Feature\s+web/);
     for (const ch of "Dark mode") app.handleInput(ch);
@@ -199,7 +202,7 @@ describe("n on the board", () => {
     const screen = strip(app.render(160));
     assert.doesNotMatch(screen, /New ticket/, "the dialog closed");
     assert.match(screen, /Ticket web\/02 created and committed/);
-    assert.equal((app as unknown as { selectedId?: string }).selectedId, "web/02");
+    assert.match(screen, /▾ web[\s\S]*▶ ○ +02 {2}Dark mode/);
     assert.match(git(root, "log", "-1", "--format=%s"), /add ticket web\/02: Dark mode/);
 
     app.handleInput("N");

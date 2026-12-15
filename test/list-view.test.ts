@@ -117,6 +117,14 @@ describe("buildRows", () => {
     assert.equal((rows.at(-1) as Extract<ListRow, { kind: "feature" }>).folded, true);
   });
 
+  it("shows an open pass whose tickets are not in the checkout (another branch), a closed one not", () => {
+    const rows = buildRows(input({ passes: [pass(), pass({ id: "p0", feature: "old", closed: "merged" })] }));
+    assert.deepEqual(ids(rows), ["feature:aoc"]);
+    const keys = listKeys(rows[0], { onBoard: () => false, hasAutopilot: true, daemon: true });
+    assert.match(keys, /x stop pass/);
+    assert.deepEqual(ids(buildRows(input({ tickets: [ticket("aoc", "01", "One")], passes: [pass({ status: "stopped" })] }))), ["feature:aoc", "aoc/01"], "no second head with its tickets there");
+  });
+
   it("shows done tickets with t, keeps a run without its ticket apart, filters, and unfolds by hand", () => {
     const loose = run("x1", "waiting");
     const rows = buildRows(input({ tickets: aoc, runs: [loose], allDone: true }));
@@ -349,8 +357,8 @@ describe("the detail line and the ticker", () => {
     assert.match(text(rows.find((r) => r.kind === "feature")), /^pass p1 · auto\/aoc-x ← main · started \d\d:\d\d · until \d\d:\d\d · only 15$/);
     assert.equal(text(rows.find((r) => r.id === "aoc/15")), "15 Science for Hungry People · after 14 · criteria 1/3 · ready-for-agent · .scratch/aoc/issues/15-x.md");
     assert.match(text(rows.find((r) => r.kind === "run")), /^#r7 · implement-ticket · \? Accept plan\? · run-r7 ← main · 07: Stocking$/);
-    const budgeted = run("r8", "running", { createdAt: 0, versions: [{ n: 2, tag: "t", commit: "c", at: 0 }], budgetMs: 720_000 } as unknown as Partial<RunState>);
-    assert.match(stripTerminalSequences(rowDetail({ kind: "run", id: "run:r8", run: budgeted }, 180_000)), /^#r8 · .*v2 · ⏱12m · run-r8 ← main/, "the last version and the time left");
+    const budgeted = run("r8", "running", { createdAt: 0, versions: [{ n: 2, tag: "t", commit: "c", at: 0 }], budgetMs: 720_000, diff: { files: 2, added: 120, removed: 8 } } as unknown as Partial<RunState>);
+    assert.match(stripTerminalSequences(rowDetail({ kind: "run", id: "run:r8", run: budgeted }, 180_000)), /^#r8 · .*v2 · ⏱12m · run-r8 ← main · \+120 -8 ·/, "the last version, the time left and the changed lines");
     assert.match(stripTerminalSequences(lastEvent([asking], [pass({ startedAt: 2_000 })], 10_000)), /^\d\d:\d\d {2}#r7 07: Stocking asks: Accept plan\?$/);
     assert.equal(lastEvent([], [], 0), "");
     assert.match(stripTerminalSequences(lastEvent([asking], [], 2 * 86_400_000)), /^(Jan 1|Dec 31) {2}#r7/, "a day ago: the day, not the time");

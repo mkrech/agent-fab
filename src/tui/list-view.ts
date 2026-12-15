@@ -11,7 +11,7 @@ import type { RunState, RunStats } from "../engine/types.ts";
 import { clock, heldByPass, passKeys } from "./autopilot-view.ts";
 import { c, fit, formatCost, formatDuration, formatRunCost, formatTokens, SELECTED_BG, STRIPE_BG, spread, visibleWidth, withBg } from "./draw.ts";
 import { type HeaderModel, headerParts, renderHeader } from "./header.ts";
-import { deliveryBadge, elapsed, spinner, statusLine } from "./run-status.ts";
+import { deliveryBadge, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
 
 export type ListRow =
   /** A feature's head line: its counts and its open autopilot pass */
@@ -110,6 +110,8 @@ export function buildRows(input: ListInput): ListRow[] {
   }
   const features = new Map<string, Ticket[]>();
   for (const t of input.tickets) features.set(t.feature, [...(features.get(t.feature) ?? []), t]);
+  // an open pass shows also while its tickets are not in the checkout, e.g. on another branch
+  for (const p of open) if (!features.has(p.feature)) features.set(p.feature, []);
   const onTicket = new Set<string>();
   const blocks = [...features.entries()].map(([feature, tickets]) => {
     const pass = open.find((p) => p.feature === feature && p.status === "running") ?? open.find((p) => p.feature === feature);
@@ -493,7 +495,7 @@ export function zebraStripes(rows: readonly ListRow[]): boolean[] {
 
 const dot = c.darkGray(" · ");
 
-/** What a run does or did, for the detail line: stage, versions and time budget, branch, agent, tokens, the question or the error */
+/** What a run does or did, for the detail line: stage, versions and time budget, branch, diff, agent, tokens, the question or the error */
 function runDetail(run: RunState, now: number): string[] {
   const stage = run.history.at(-1);
   const parts = [c.darkGray(`#${run.id}`), c.gray(run.workflowName)];
@@ -503,6 +505,7 @@ function runDetail(run: RunState, now: number): string[] {
   const delivery = deliveryBadge(run, now);
   if (delivery) parts.push(delivery);
   parts.push(c.gray(`${run.branch} ← ${run.baseBranch}`));
+  if (run.diff && run.diff.files > 0) parts.push(diffText(run));
   const agent = [run.agent, run.model].filter(Boolean).join(" ");
   if (agent) parts.push(c.gray(agent));
   if (run.stats.tokens > 0) parts.push(c.gray(`${formatTokens(run.stats.tokens)} tok · ${formatRunCost(run.stats)}`));

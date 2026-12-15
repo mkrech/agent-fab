@@ -776,7 +776,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     name: "board_status",
     label: "Board status",
     description:
-      "Show the running agent-fab boards (boards that run the repos' tickets and workflows with coding agents): their runs, where each stands " +
+      "Show the running agent-fab boards (they run a repo's tickets and workflows with coding agents): their runs, where each stands " +
       "(Working, Pending, Verify, Merge), the open questions with the options to answer them, and the backlog " +
       "(open tickets: ready, blocked by other tickets, or waiting for a human). " +
       "For each run: its changes (files, ±lines), whether its base branch moved, why it cannot be merged yet, and " +

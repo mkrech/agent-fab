@@ -241,6 +241,8 @@ export class BoardApp implements Component, Focusable {
             await this.backlog.refresh();
             this.dialog = undefined;
             this.view = { kind: "board" };
+            // also if its feature was folded by hand: the keys act on the selected line
+            this.folds.set(created.id.slice(0, created.id.lastIndexOf("/")), false);
             this.selectedId = created.id;
             const ticket = this.backlog.get(created.id);
             if (!created.committed) {
@@ -924,6 +926,7 @@ export class BoardApp implements Component, Focusable {
             for (const id of checked) this.checks.delete(id);
             // the list shows the pass on its feature's head line
             this.selectedId = featureId(feature);
+            if (this.view.kind === "autopilot") this.view = { kind: "autopilot", selected: 0, scroll: 0 };
             this.notify(`Autopilot pass ${pass.id} over ${feature} started on ${pass.branch}`);
           });
         },
