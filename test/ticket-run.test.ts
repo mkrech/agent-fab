@@ -261,7 +261,7 @@ describe("a ticket run end to end (real git, fake pi)", () => {
     assert.equal(ticketStartBlocker(first, manager.list()), undefined);
     const info = manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW)!;
     const state = await manager.createRun(info.path, "01: Add", { task: "01: Add", ticket: first.path });
-    assert.equal(runForTicket(first, manager.list())?.id, state.id, "the card shows the run");
+    assert.equal(runForTicket(first, manager.list())?.id, state.id, "its line shows the run");
 
     const start = Date.now();
     while (manager.get(state.id)!.state.status === "running") {

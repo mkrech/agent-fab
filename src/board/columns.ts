@@ -1,19 +1,9 @@
-// Mapping of a run to a board column, derived from its state (not from the graph).
+// Where a run stands, derived from its state (not from the graph): working, waiting for the person,
+// being verified, or done and to be merged. board_status names it, the details color it.
 
 import type { RunState } from "../engine/types.ts";
 
 export type Column = "working" | "pending" | "verify" | "merge";
-
-export const COLUMNS: { id: Column; title: string }[] = [
-  { id: "working", title: "Working" },
-  { id: "pending", title: "Pending" },
-  { id: "verify", title: "Verify" },
-  { id: "merge", title: "Merge" },
-];
-
-/** Columns on the board: the backlog (tickets, see backlog.ts) before the run columns */
-export type BoardColumn = "backlog" | Column;
-export const BOARD_COLUMNS: { id: BoardColumn; title: string }[] = [{ id: "backlog", title: "Backlog" }, ...COLUMNS];
 
 export function columnFor(state: RunState): Column {
   switch (state.status) {
@@ -40,7 +30,7 @@ export function columnFor(state: RunState): Column {
   }
 }
 
-/** Sorting within a column: waiting runs first by age, otherwise most recent activity on top */
+/** Order of the runs: waiting ones first by age, otherwise most recent activity on top */
 export function sortRuns(runs: RunState[]): RunState[] {
   return [...runs].sort((a, b) => {
     if (a.status === "waiting" && b.status === "waiting") return (a.pending?.createdAt ?? 0) - (b.pending?.createdAt ?? 0);

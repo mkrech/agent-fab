@@ -11,7 +11,8 @@ import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, LlmSessionOptions, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
-import { statusLine, cardHints } from "../src/tui/cards.ts";
+import { runKeys } from "../src/tui/list-view.ts";
+import { statusLine } from "../src/tui/run-status.ts";
 import { loadRunWorkflow, loadWorkflowFile } from "../src/workflow/load.ts";
 
 const roots: string[] = [];
@@ -147,8 +148,8 @@ describe("updating a run with its base branch", () => {
     assert.equal(b.baseStatus!.behind, 2, "the other run's commit and its merge commit");
     assert.deepEqual(b.baseStatus!.conflicts, ["calc.py"]);
     assert.match(strip(statusLine(b, Date.now())), /⚠ conflicts with main: calc\.py/);
-    assert.match(strip(cardHints(b, "merge", false)), /\[u\]pdate/);
-    assert.doesNotMatch(strip(cardHints(b, "merge", false)), /\[m\]erge/);
+    assert.ok(runKeys(b).includes("u update"));
+    assert.ok(!runKeys(b).includes("m merge"));
     assert.deepEqual(await manager.needsUpdate(b.id), { behind: 2, conflicts: ["calc.py"] });
     await assert.rejects(manager.merge(b.id), /Merge conflict .* in: calc\.py\. Nothing changed/);
   });
@@ -219,7 +220,7 @@ describe("updating a run with its base branch", () => {
     assert.equal(resolves, 3, "max_visits=3 on resolve");
     assert.ok(existsSync(b.worktree));
     assert.match(git(b.worktree, "diff", "--name-only", "--diff-filter=U"), /calc\.py/, "the merge is left in the worktree for a look by hand");
-    assert.match(strip(cardHints(b, "merge", false)), /\[u\]pdate \[m\]erge \[d\]iscard/);
+    assert.deepEqual(runKeys(b), ["u update", "m merge", "⏎ run", `d discard #${b.id}`]);
     await assert.rejects(manager.merge(b.id), /unfinished merge of main .*git merge --abort.*or u/, "m says what to do with the half-done merge");
     assert.equal(manager.updateBlocker(b.id), undefined, "u may try again");
     await manager.update(b.id);

@@ -113,7 +113,9 @@ export class WorkflowRunner {
   private readonly executors: Executors;
   private readonly options: RunnerOptions;
   private readonly threads = new Map<string, LlmSession>();
-  private readonly sessionStats = new Map<LlmSession | string, RunStats>();
+  /** What each session used, by thread or stage; `earlierStats`: sessions no longer continued, also of earlier runners */
+  private readonly sessionStats = new Map<string, RunStats>();
+  private readonly earlierStats: RunStats;
   private activeSession: LlmSession | undefined;
   private commandAbort: AbortController | undefined;
   private pendingAnswer: Deferred<QuestionAnswer> | undefined;
@@ -132,6 +134,14 @@ export class WorkflowRunner {
     this.state = state;
     this.executors = executors;
     this.options = options;
+    // a resume, an update or a delivery goes on counting from what the run had used
+    this.earlierStats = { ...state.stats };
+    for (const [key, { stats }] of Object.entries(state.threads ?? {})) {
+      if (!stats) continue;
+      this.sessionStats.set(key, stats);
+      this.earlierStats.tokens -= stats.tokens;
+      this.earlierStats.cost -= stats.cost;
+    }
     // An interrupted or cancelled run with a current node is resumed
     this.resuming = !options.deliver && !options.update && (state.status === "interrupted" || state.status === "cancelled") && state.currentNode !== undefined;
   }
@@ -915,6 +925,7 @@ export class WorkflowRunner {
     // After a restart: reopen the saved thread session
     const savedResume = saved?.resume ?? saved?.sessionFile;
     const resumeToken = !existing && savedResume ? savedResume : undefined;
+    const statsKey = threadKey ?? `${node.id}#${stage.visit}`;
     const session = existing ?? (await this.executors.openSession({
       runId: this.state.id,
       nodeId: node.id,
@@ -923,23 +934,26 @@ export class WorkflowRunner {
       attrs: { node: node.attrs, graph },
       cwd: this.state.worktree,
       ...modelInfo,
-      ...(resumeToken ? { resume: resumeToken } : {}),
+      ...(resumeToken ? { resume: resumeToken, ...(saved?.stats ? { used: saved.stats } : {}) } : {}),
       env: this.runEnv(),
       sessionName: `agent-fab · ${this.state.title} · ${threadKey ?? node.id}`,
       onLog: (entry) => this.log(entry),
-      onStats: (stats) => this.updateStats(threadKey ?? `${node.id}#${stage.visit}`, stats),
+      onStats: (stats) => this.updateStats(statsKey, stats),
       onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request, agent),
     }));
     const continued = existing !== undefined || (resumeToken !== undefined && session.resumed === true);
     if (resumeToken) {
       this.log({ kind: "info", text: continued ? `Session of thread ${threadKey} resumed` : `Session of thread ${threadKey} not found, new session with summary` });
     }
+    // a new session under a key used before (a retry, a thread that starts over): it counts from 0
+    if (!continued) this.retireStats(statsKey);
     if (threadKey && !existing) {
       this.threads.set(threadKey, session);
       this.state.threads ??= {};
       this.state.threads[threadKey] = {
         ...(session.resume ? { resume: session.resume } : {}),
         lastIndex: saved?.lastIndex ?? stageIndex,
+        ...(continued && saved?.stats ? { stats: saved.stats } : {}),
       };
     }
 
@@ -1059,10 +1073,19 @@ export class WorkflowRunner {
     }
   }
 
+  private retireStats(key: string): void {
+    const stats = this.sessionStats.get(key);
+    if (!stats) return;
+    this.earlierStats.tokens += stats.tokens;
+    this.earlierStats.cost += stats.cost;
+    this.sessionStats.delete(key);
+  }
+
   private updateStats(key: string, stats: RunStats): void {
     this.sessionStats.set(key, stats);
-    let tokens = 0;
-    let cost = 0;
+    const thread = this.state.threads?.[key];
+    if (thread) thread.stats = stats;
+    let { tokens, cost } = this.earlierStats;
     for (const s of this.sessionStats.values()) {
       tokens += s.tokens;
       cost += s.cost;

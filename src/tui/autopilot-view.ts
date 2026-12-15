@@ -1,10 +1,8 @@
-// The autopilot on the board: a note in the header and a card on top of the backlog while a pass
-// is open, and the overview (A) with its passes, one line per ticket, and the keys to stop, resume,
-// merge or discard one.
+// The autopilot's overview (A): its passes, one line per ticket, and the keys to stop, resume,
+// merge or discard one. The list shows an open pass on its feature's head line (list-view.ts).
 
 import { type AutoPass, emptyPass, formatPass } from "../board/auto.ts";
-import { type Ticket, isDone } from "../board/backlog.ts";
-import { box, c, fit, spread } from "./draw.ts";
+import { c, fit, spread } from "./draw.ts";
 import { SCROLL_HINT } from "./scroll.ts";
 
 /**
@@ -24,7 +22,7 @@ export function passKeys(p: AutoPass | undefined, onBoard: boolean): { stop: boo
 
 /**
  * The tickets merged in an open pass, and the pass: done on its branch, still open in the checkout
- * until the pass is taken over (A). The board shows them below a line of their own.
+ * until the pass is taken over (A). The list marks them ◆.
  */
 export function heldByPass(passes: readonly AutoPass[]): Map<string, string> {
   const out = new Map<string, string>();
@@ -35,74 +33,14 @@ export function heldByPass(passes: readonly AutoPass[]): Map<string, string> {
   return out;
 }
 
-/**
- * The backlog column in board order with the held tickets (ticket id → pass) moved out of the open
- * ones: open, then each pass's held tickets in the order the pass merged them, then done.
- */
-export function orderBacklog(tickets: readonly Ticket[], held: ReadonlyMap<string, string>): Ticket[] {
-  if (held.size === 0) return [...tickets];
-  const open = tickets.filter((t) => !isDone(t) && !held.has(t.id));
-  const done = tickets.filter((t) => isDone(t));
-  const heldOnes = [...held.keys()].map((id) => tickets.find((t) => t.id === id && !isDone(t))).filter((t): t is Ticket => t !== undefined);
-  return [...open, ...heldOnes, ...done];
-}
-
 function merged(p: AutoPass): number {
   return p.tickets.filter((t) => t.result === "merged").length;
 }
 
-/** The header note: the open pass and what it waits for; "" when none is open */
-/** The open pass the board shows: the running one, else the first one not taken over */
-export function openPass(passes: readonly AutoPass[]): AutoPass | undefined {
-  const open = passes.filter((p) => !p.closed);
-  return open.find((x) => x.status === "running") ?? open[0];
-}
-
-export const PASS_CARD_HEIGHT = 6;
-
-/** "07:05": short enough for a narrow card, whatever the locale */
+/** "07:05", whatever the locale */
 export function clock(ms: number): string {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
-
-/**
- * The card on top of the backlog while a pass is open: what it did, why it ended, and A to watch
- * it or take it over (only one pass is open at a time, and a new one waits for it, unless it merged
- * nothing: then the new one discards it).
- */
-export function renderPassCard(p: AutoPass, width: number): string[] {
-  const inner = width - 2;
-  const n = merged(p);
-  const state =
-    p.status === "running"
-      ? c.cyan(`⟳ running · ${n} merged`) + (p.current ? c.gray(` · #${p.current}`) : "")
-      : p.status === "finished"
-        ? c.green(`✓ finished · ${n} merged`)
-        : c.orange(`⏸ ${p.status} · ${n} merged`);
-  const why =
-    p.reason ?? (p.status === "running" ? `at most ${p.maxTickets} · until ${clock(p.deadline)}` : "");
-  const next = emptyPass(p) ? "start anew" : "take over";
-  const does = p.status === "running" ? "watch" : p.status === "finished" ? next : `resume or ${next}`;
-  const key = inner < 26 ? c.gray(`A ${does}`) : `${c.gray("[")}${c.white("A")}${c.gray("]")}${c.gray(` ${does}`)}`;
-  const lines = [fit(c.cyan(`◆ autopilot ${p.feature}`) + c.darkGray(` · ${p.id}`), inner), fit(state, inner), c.gray(fit(why, inner)), spread("", key, inner)];
-  return box(lines, width, { border: c.cyan }, PASS_CARD_HEIGHT);
-}
-
-export function autopilotBadge(passes: readonly AutoPass[]): string {
-  const open = passes.filter((p) => !p.closed);
-  const p = openPass(passes);
-  if (!p) return "";
-  const more = open.length > 1 ? c.gray(` +${open.length - 1}`) : "";
-  const head = `autopilot ${p.feature} · ${merged(p)} merged`;
-  switch (p.status) {
-    case "running":
-      return `${c.cyan(`⟳ ${head}`)}${p.current ? c.gray(` · #${p.current}`) : ""}${more}${c.gray("  A ")}`;
-    case "finished":
-      return `${c.green(`✓ ${head} · take it over`)}${more}${c.gray("  A ")}`;
-    default:
-      return `${c.orange(`⏸ ${head} · ${p.status}`)}${more}${c.gray("  A ")}`;
-  }
 }
 
 const STATUS_COLOR: Record<AutoPass["status"], (s: string) => string> = {

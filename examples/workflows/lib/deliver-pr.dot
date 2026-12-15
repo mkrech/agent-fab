@@ -1,14 +1,14 @@
 // Deliver PR: delivers the work of a run as a pull request (GitHub) or merge request (GitLab)
 // instead of a local merge. A building block, not a workflow of its own (it is in lib/, so the
 // "New Run" dialog does not list it). agent-fab runs it
-//   - when you press p on a finished run in the Merge column,
+//   - when you press p on a finished run,
 //   - automatically after a successful run of a workflow with graph [pull_request=true].
 //
 //   push and open PR/MR → wait for CI ⇄ fix CI (only when the CI is red) → done
 //
 // It has no gate of its own: pressing p or pull_request=true is the decision to push. The PR/MR body is the plan.md of the run if there is one (scripts/forge/pr-create.sh).
 // Needs: origin on GitHub or GitLab (or AGENT_FAB_FORGE=github|gitlab), gh or glab logged in
-// (gh auth login / glab auth login). After the run the card shows the PR link; merge it there
+// (gh auth login / glab auth login). After the run its line shows the PR link; merge it there
 // and remove the run with d.
 // agent-fab uses .board/workflows/lib/deliver-pr.dot of the repo if it exists (agent-fab init
 // copies this file there), otherwise this one.

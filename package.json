@@ -1,13 +1,12 @@
 {
   "name": "agent-fab",
   "version": "0.14.0",
-  "description": "Terminal Kanban board that runs your tickets through coding-agent workflows (pi, opencode): worktrees, human gates, PRs",
+  "description": "Terminal board that runs your tickets through coding-agent workflows (pi, opencode): worktrees, human gates, PRs",
   "keywords": [
     "pi-package",
     "pi",
     "pi-extension",
     "coding-agent",
-    "kanban",
     "tui",
     "workflow",
     "agents",

@@ -614,7 +614,7 @@ export class RunManager implements Board {
   /**
    * Check every finished run that would be merged locally against the base branch: how far
    * behind it is and what would conflict (git merge-tree, nothing is touched). The board calls
-   * this after a merge and when it starts; cards show the result.
+   * this after a merge and when it starts; the list shows the result.
    */
   async refreshBaseStatus(): Promise<void> {
     if (this.options.noGit) return;
@@ -659,7 +659,7 @@ export class RunManager implements Board {
   }
 
   /**
-   * The rules for p: those of the run state (deliveryStateBlocker, also used by the card), plus
+   * The rules for p: those of the run state (deliveryStateBlocker, also used for the keys), plus
    * what needs files: worktree, workflow, delivery file, and a non-empty diff. A failed delivery
    * is retried from its start (prepareDelivery), so its node may have a different ID by now.
    */
@@ -717,7 +717,7 @@ export class RunManager implements Board {
       if (this.shuttingDown) return;
       this.persistNow(final);
       void this.refreshDiff(final);
-      // a finished run is checked against its base right away, so its card says whether m merges it
+      // a finished run is checked against its base right away, so its line says whether m merges it
       if (final.status === "succeeded") void this.refreshBaseStatus();
       this.notify();
     });

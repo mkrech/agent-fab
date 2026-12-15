@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
 import { WorkflowRunner, failLine } from "../src/engine/runner.ts";
-import { statusLine } from "../src/tui/cards.ts";
+import { statusLine } from "../src/tui/run-status.ts";
 import { createRunState } from "../src/engine/state.ts";
 import type { Executors } from "../src/engine/types.ts";
 import { runShell } from "../src/exec/local.ts";
@@ -116,7 +116,7 @@ describe("create-plan", () => {
     assert.equal(final.status, "failed");
     assert.deepEqual(final.history.map((s) => s.nodeId), ["start", "check_spec"]);
     assert.equal(sessions, 0);
-    // The FAIL line appears in the error and on the card, not just "exit 1"
+    // The FAIL line appears in the error and on the line, not just "exit 1"
     assert.match(final.error ?? "", /exit 1: spec not found: spec\.md/);
     assert.equal(final.history.at(-1)?.summary, "spec not found: spec.md");
     assert.match(statusLine(final, Date.now()), /✗ spec not found: spec\.md/);

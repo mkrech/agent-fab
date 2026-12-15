@@ -23,7 +23,7 @@ agent-fab follows the *dark software factory* model: humans own the specs, the g
 
 ### Inspired by Fabro
 
-Workflows are Graphviz DOT graphs whose node shapes and attributes follow the conventions of [Fabro](https://docs.fabro.sh), an open-source workflow engine for coding agents. If you know Fabro, most of your workflows will look familiar. agent-fab is an independent project and not affiliated with Fabro. It runs on pi instead of Fabro's own agent and adds the Kanban board, the ticket backlog, and the PR and CI delivery. Where agent-fab intentionally differs from Fabro is listed in [docs/decisions.md](https://github.com/mkrech/agent-fab/blob/main/docs/decisions.md).
+Workflows are Graphviz DOT graphs whose node shapes and attributes follow the conventions of [Fabro](https://docs.fabro.sh), an open-source workflow engine for coding agents. If you know Fabro, most of your workflows will look familiar. agent-fab is an independent project and not affiliated with Fabro. It runs on pi instead of Fabro's own agent and adds the board, the ticket backlog, and the PR and CI delivery. Where agent-fab intentionally differs from Fabro is listed in [docs/decisions.md](https://github.com/mkrech/agent-fab/blob/main/docs/decisions.md).
 
 ## Quick start
 
@@ -62,7 +62,6 @@ The runs live in a daemon per repo, which `agent-fab` starts on demand. The boar
 |---|---|
 | `↑↓` | select a line: a ticket with its run, or a feature with its autopilot pass |
 | `tab` | the next line that waits for you |
-| `v` | the kanban board instead of the list (for now) |
 | `n` / `N` | new ticket / new run without a ticket |
 | `s` | start a ticket; on a feature: the autopilot over it; on a run: watch and steer |
 | `space` | check a ticket; `s` then runs the autopilot over the checked ones |

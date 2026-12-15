@@ -128,7 +128,7 @@ export interface RunSummary {
    * of the base it lacks and files that would conflict; behind 0 means up to date
    */
   base?: { branch: string; behind: number; conflicts: string[] };
-  /** Why m cannot merge the run, for runs in the Merge column (older daemons leave it out) */
+  /** Why m cannot merge the run, for finished runs (older daemons leave it out) */
   mergeBlocker?: string;
   /** The run's worktree is no longer on disk (removed by hand, or by git worktree prune) */
   worktreeGone?: boolean;

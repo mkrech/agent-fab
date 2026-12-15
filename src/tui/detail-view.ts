@@ -4,7 +4,7 @@ import type { RunState, StageRecord } from "../engine/types.ts";
 import { columnFor } from "../board/columns.ts";
 import { remainingOf } from "../engine/runner.ts";
 import { deliveryStateBlocker, prUrlOf } from "../engine/state.ts";
-import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./cards.ts";
+import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
 import { box, c, fit, formatDuration, formatRunCost, formatTokens, sanitize, spread, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { SCROLL_HINT } from "./scroll.ts";
@@ -15,6 +15,10 @@ export interface DetailModel {
   scroll: number;
   /** Workflow nodes that have never been visited */
   unvisited: string[];
+  /** The run did a ticket that can be shown (i) */
+  ticket?: boolean;
+  /** The run left the board and is only looked at: what became of it, e.g. "merged into main" */
+  past?: string;
   now: number;
 }
 
@@ -111,7 +115,7 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   out.push(spread(` ${c.gray("← Board")}   ${c.cyan(run.repoName)} ${c.darkGray("·")} ${c.bold(c.white(run.title))}`, c.gray(`${run.branch} · ${run.workflowName} `), width));
   out.push(
     fit(
-      ` ${COLUMN_COLOR[col]("●")} ${statusLine(run, now)}   ${c.gray(`${elapsed(run, now)} · ${formatTokens(run.stats.tokens)} tok · ${formatRunCost(run.stats)} ·`)} ${diffText(run)}`,
+      ` ${COLUMN_COLOR[col]("●")} ${model.past ? c.green(`✓ ${model.past}`) : statusLine(run, now)}   ${c.gray(`${elapsed(run, now)} · ${formatTokens(run.stats.tokens)} tok · ${formatRunCost(run.stats)} ·`)} ${diffText(run)}`,
       width,
     ),
   );
@@ -157,7 +161,7 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   }
   const info = [
     `${c.gray(fit("Goal", 10))} ${run.goal}`,
-    `${c.gray(fit("Worktree", 10))} ${run.worktree}`,
+    ...(model.past ? [] : [`${c.gray(fit("Worktree", 10))} ${run.worktree}`]),
     ...delivery,
     "",
     ...stageDetails(run, stage, rightWidth - 2, now),
@@ -175,6 +179,8 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   for (let i = 0; i < bodyHeight; i++) out.push(`${left[i] ?? ""} ${right[i] ?? ""}`);
   // a run delivered as a pull request is merged on the forge, not with m; p only where it applies
   const merge = `${prUrlOf(run) ? "" : "  m merge"}${deliveryStateBlocker(run) === undefined && run.diff?.files !== 0 ? "  p PR" : ""}`;
-  out.push(fit(c.gray(` ↑↓ stage  ${SCROLL_HINT} scroll  w watch  s steer  a answer  D diff${merge}  r resume  f finish  b budget  x abort  esc back`), width));
+  const ticket = model.ticket ? "  i ticket" : "";
+  const act = model.past ? "  D diff" : `  w watch  s steer  a answer  D diff${merge}  r resume  f finish  b budget  x abort`;
+  out.push(fit(c.gray(` ↑↓ stage  ${SCROLL_HINT} scroll${ticket}${act}  esc back`), width));
   return out.slice(0, height).map((l) => fit(l, width));
 }

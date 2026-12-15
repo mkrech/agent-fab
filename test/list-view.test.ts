@@ -1,4 +1,4 @@
-// The list, the board's main view: one block per feature, a line per ticket with its run, the
+// The list, the board: one block per feature, a line per ticket with its run, the
 // autopilot pass on the feature's head line, and keys that act on the selected line.
 
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ function ticket(feature: string, number: string, title: string, over: Partial<Ti
   };
 }
 
-const done = (feature: string, number: string, title: string) => ticket(feature, number, title, { status: "resolved", doneAt: Number(number) });
+const done = (feature: string, number: string, title: string) => ticket(feature, number, title, { status: "resolved" });
 
 function run(id: string, status: RunState["status"], over: Partial<RunState> = {}): RunState {
   return {
@@ -117,6 +117,14 @@ describe("buildRows", () => {
     assert.equal((rows.at(-1) as Extract<ListRow, { kind: "feature" }>).folded, true);
   });
 
+  it("shows an open pass whose tickets are not in the checkout (another branch), a closed one not", () => {
+    const rows = buildRows(input({ passes: [pass(), pass({ id: "p0", feature: "old", closed: "merged" })] }));
+    assert.deepEqual(ids(rows), ["feature:aoc"]);
+    const keys = listKeys(rows[0], { onBoard: () => false, hasAutopilot: true, daemon: true });
+    assert.match(keys, /x stop pass/);
+    assert.deepEqual(ids(buildRows(input({ tickets: [ticket("aoc", "01", "One")], passes: [pass({ status: "stopped" })] }))), ["feature:aoc", "aoc/01"], "no second head with its tickets there");
+  });
+
   it("shows done tickets with t, keeps a run without its ticket apart, filters, and unfolds by hand", () => {
     const loose = run("x1", "waiting");
     const rows = buildRows(input({ tickets: aoc, runs: [loose], allDone: true }));
@@ -171,7 +179,7 @@ describe("renderList", () => {
       );
     const head = screen(0);
     assert.match(head, /▶▾ aoc {2}2 open · 0 done +⏸ autopilot p1 · stopped by you · 0 merged/);
-    assert.match(head, / {2}■ {2}\d\d:\d\d {2}13 {2}Knights of the Dinner Table +■ cancelled +30s #r13/, "when the run started, at 120 columns");
+    assert.match(head, / {2}■ {2}\d\d:\d\d {2}13 {2}Knights of the Dinner Table +■ cancelled +30s +#r13/, "when the run started, at 120 columns");
     assert.match(head, / {2}○ {9}14 {2}Reindeer Olympics +ready/);
     assert.match(head, /r resume pass {2}d discard pass and #r13 {2}⏎ pass log {2}space fold {2}tab next for you/);
     assert.doesNotMatch(head, /s new pass/, "its run is still there");
@@ -279,6 +287,59 @@ describe("ticket times", () => {
     const after = buildRows(input({ tickets: resolved, allDone: true, passes: [{ ...p, status: "finished", closed: "merged" }] }));
     const taken = plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows: after, selected: 0, now, keys: "" }, 120, 14));
     assert.match(taken, /✓ {2}21:24 {2}01 {2}Not Quite Lisp +resolved +6m 00s/);
+
+    // the run to look back at: the one the pass merged, also while its pull request is open; not one of a discarded pass
+    const withRun = { ...p, status: "finished" as const, tickets: p.tickets.map((t) => ({ ...t, run: `r${t.number}` })) };
+    const pastRun = (path: string, id?: string) => id ?? `last of ${path.slice(-7, -5)}`;
+    const past = (closed: AutoPass["closed"], all = tickets) =>
+      buildRows(input({ tickets: all, allDone: true, pastRun, passes: [{ ...withRun, ...(closed ? { closed } : {}) }] })).flatMap((r) => (r.kind === "ticket" ? [`${r.ticket.number} ${r.past ?? "-"}${r.inPass ? " timed" : ""}`] : []));
+    assert.deepEqual(past(undefined), ["01 r01 timed", "02 r02 timed", "03 -"]);
+    assert.deepEqual(past("delivered"), ["01 r01 timed", "02 r02 timed", "03 -"]);
+    assert.deepEqual(past("discarded"), ["01 -", "02 -", "03 -"], "open again, as if it had not run");
+    assert.deepEqual(past("discarded", resolved), ["03 -", "01 last of 01", "02 last of 02"], "done otherwise since");
+  });
+});
+
+describe("tokens and costs", () => {
+  const merged = (number: string, stats?: { tokens: number; cost: number }) =>
+    ({ id: `aoc/${number}`, number, title: "", path: "", result: "merged", startedAt: 0, endedAt: 60_000, ...(stats ? { stats } : {}) }) as const;
+  const tickets = [ticket("aoc", "01", "Lisp"), ticket("aoc", "02", "Math"), ticket("aoc", "03", "Houses")];
+  const show = (p: AutoPass, stats: { tokens: number; cost: number }, width: number) => {
+    const rows = buildRows(input({ tickets, passes: [p], runs: [run("r3", "running", { stats, inputs: { ticket: tickets[2]!.path } })] }));
+    return plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now: 5_000, keys: "" }, width, 14));
+  };
+
+  it("stand on the ticket's line and, summed up, on the pass's; without any cost there is no COST column", () => {
+    const own = pass({ deadline: 3_605_000, tickets: [merged("01", { tokens: 460_974, cost: 0 }), merged("02", { tokens: 1_200_000, cost: 0 })] });
+    const lines = show(own, { tokens: 0, cost: 0 }, 140);
+    assert.match(lines, /ELAPSED TOKENS RUN/);
+    assert.doesNotMatch(lines, /COST/);
+    assert.match(lines, /2 of 4 merged · ⌀ 1m 00s · 1\.7M tok · 1h 00m left/);
+    assert.match(lines, /01 {2}Lisp +merged in pass p1 +1m 00s {3}461k\n/);
+    assert.match(lines, /02 {2}Math +merged in pass p1 +1m 00s {3}1\.2M\n/);
+    assert.match(lines, /03 {2}Houses +\S implement +5s {8}#r3/, "nothing reported yet: no 0");
+
+    const priced = pass({ deadline: 3_605_000, tickets: [merged("01", { tokens: 460_974, cost: 1.234 }), merged("02", { tokens: 9_000, cost: 0 })] });
+    const costs = show(priced, { tokens: 12_000, cost: 0.5 }, 140);
+    assert.match(costs, /ELAPSED TOKENS {4}COST RUN/);
+    assert.match(costs, /· 470k tok · \$1\.23 · 1h 00m left/);
+    assert.match(costs, /01 {2}Lisp .* 1m 00s {3}461k {3}\$1\.23\n/);
+    assert.match(costs, /02 {2}Math .* 1m 00s {5}9k {7}\?\n/, "tokens without a price");
+    assert.match(costs, /03 {2}Houses +\S implement +5s {4}12k {3}\$0\.50 #r3/, "a column of its own: not in STATUS too");
+  });
+
+  it("give way on a narrower terminal: first the cost, then the tokens, which a running line then tells in STATUS", () => {
+    const p = pass({ deadline: 3_605_000, tickets: [merged("01", { tokens: 460_974, cost: 1.234 })] });
+    const at = (width: number) => show(p, { tokens: 12_000, cost: 0.5 }, width);
+    assert.match(at(109), /ELAPSED TOKENS RUN/);
+    const small = at(80);
+    assert.match(small, /ELAPSED RUN/);
+    assert.match(small, /implement · 12k tok/);
+    assert.match(small, /aoc {2}3 open · 0 done .*⌀ 1m 00s · 1h 00m left/, "the head line drops the sum before its counts");
+    assert.doesNotMatch(show(p, { tokens: 0, cost: 0 }, 80), /0 tok/);
+    for (const width of [80, 99, 100, 109, 110, 140]) {
+      for (const line of at(width).split("\n")) assert.ok(line.length <= width, `${width}: ${line}`);
+    }
   });
 });
 
@@ -296,6 +357,8 @@ describe("the detail line and the ticker", () => {
     assert.match(text(rows.find((r) => r.kind === "feature")), /^pass p1 · auto\/aoc-x ← main · started \d\d:\d\d · until \d\d:\d\d · only 15$/);
     assert.equal(text(rows.find((r) => r.id === "aoc/15")), "15 Science for Hungry People · after 14 · criteria 1/3 · ready-for-agent · .scratch/aoc/issues/15-x.md");
     assert.match(text(rows.find((r) => r.kind === "run")), /^#r7 · implement-ticket · \? Accept plan\? · run-r7 ← main · 07: Stocking$/);
+    const budgeted = run("r8", "running", { createdAt: 0, versions: [{ n: 2, tag: "t", commit: "c", at: 0 }], budgetMs: 720_000, diff: { files: 2, added: 120, removed: 8 } } as unknown as Partial<RunState>);
+    assert.match(stripTerminalSequences(rowDetail({ kind: "run", id: "run:r8", run: budgeted }, 180_000)), /^#r8 · .*v2 · ⏱12m · run-r8 ← main · \+120 -8 ·/, "the last version, the time left and the changed lines");
     assert.match(stripTerminalSequences(lastEvent([asking], [pass({ startedAt: 2_000 })], 10_000)), /^\d\d:\d\d {2}#r7 07: Stocking asks: Accept plan\?$/);
     assert.equal(lastEvent([], [], 0), "");
     assert.match(stripTerminalSequences(lastEvent([asking], [], 2 * 86_400_000)), /^(Jan 1|Dec 31) {2}#r7/, "a day ago: the day, not the time");
@@ -335,13 +398,13 @@ describe("the list in the app", () => {
         },
       },
     } as unknown as Board;
-    const backlog = { all: () => tickets, get: (id: string) => tickets.find((t) => t.id === id), refreshIfStale() {}, refresh: async () => {}, board: () => tickets } as unknown as Backlog;
+    const backlog = { all: () => tickets, get: (id: string) => tickets.find((t) => t.id === id), refreshIfStale() {}, refresh: async () => {} } as unknown as Backlog;
     const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 30, columns: 120 } as unknown as Terminal, demo: false, onQuit: () => {} });
     const screen = () => plain(app.render(120));
-    return { app, screen, calls };
+    return { app, screen, calls, tickets };
   }
 
-  it("starts as the list, moves over lines, opens a ticket, and v shows the board", () => {
+  it("moves over lines, opens a ticket and comes back to its line", () => {
     const { app, screen } = setup();
     assert.match(screen(), /▶▾ aoc/);
     assert.equal((app as unknown as { selectedId?: string }).selectedId, undefined, "the top, not held on to: lines may come above it");
@@ -353,11 +416,23 @@ describe("the list in the app", () => {
     assert.equal((app as unknown as { view: { kind: string } }).view.kind, "ticket");
     app.handleInput("\x1b");
     assert.match(screen(), /▶ ○ +14 {2}Reindeer/, "back on the same line");
-    app.handleInput("v");
-    assert.match(screen(), /● Backlog/);
-    assert.match(screen(), /v list/);
-    app.handleInput("v");
+  });
+
+  it("always leaves a line selected when the selected one goes: the one now in its place, else the last", () => {
+    const { app, screen, tickets } = setup();
+    app.handleInput("j");
+    app.handleInput("j");
     assert.match(screen(), /▶ ○ +14 {2}Reindeer/);
+    tickets.splice(1, 1);
+    assert.match(screen(), /▶▾ calc/, "the line that moved up");
+    app.handleInput("j");
+    assert.match(screen(), /▶ ○ +01 {2}Add/);
+    tickets.splice(1, 1);
+    assert.match(screen(), /▶ \S .*13 {2}Knights/, "the last line");
+    app.handleInput("j");
+    assert.match(screen(), /▶ \S .*13 {2}Knights/, "nothing below");
+    for (const key of ["v", "h", "l", "\x1b[C", "\x1b[D"]) app.handleInput(key);
+    assert.match(screen(), /▶ \S .*13 {2}Knights/, "the kanban board's keys do nothing");
   });
 
   it("folds a feature with space, and s on a feature's line shows the autopilot plan over it", async () => {

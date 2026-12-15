@@ -2,6 +2,18 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: the list shows what each ticket's run used: TOKENS (from 100 columns) and COST (from 110 columns, only if some run has a cost), also for the tickets an autopilot pass merged, and their sum on the pass's head line (`1.7M tok · $1.23`). Passes from before get the numbers from their saved runs when the daemon starts
+- Added: `⏎` on a merged (`◆`) or done (`✓`) ticket in the list shows the path its run took, with the agent's answers, after the run left the board. There `i` shows the ticket and `D` what the run changed. `i` works in the details of a run on the board, too
+- Changed: a running ticket no longer shows `0 tok` while its agent has not reported any tokens yet
+- Fixed: a run's tokens and cost started over at 0 when it was resumed, updated (`u`) or delivered as a PR/MR; they now go on from what it had used
+- Fixed: after an autopilot pass was discarded, the list kept its START and ELAPSED on the tickets it had merged, which are open again
+- Added: the line below the list shows a selected run's changed lines (`+120 -8`), its last version and its remaining time budget (`v2 · ⏱12m`), which only the kanban board's cards did
+- Fixed: an open autopilot pass was missing in the list while its tickets were not in the checkout, e.g. after switching to another branch
+- Fixed: a ticket created with `n` in a feature folded by hand stayed hidden, and the selection went to another line
+- Removed: the kanban board behind `v`. The list has been the main view since 0.11.0; `v` does nothing now
+
 ## [0.14.0] - 2026-12-14
 
 - Added: the list has a title: "AGENT-FAB" in block letters, three lines high, with the run counts beside it and the repo and the search below. It shows on terminals of at least 72 × 24; smaller ones keep the two-line header

@@ -28,9 +28,6 @@ const press = (keys: string) => app.handleInput(keys);
 app.render(width); // starts reading the backlog
 await sleep(9000);
 show("List");
-press("v");
-show("Board (v)");
-press("v");
 press("\t"); // the next line that waits for you
 const pending = manager.list().find((r) => r.status === "waiting");
 show("List, tab");

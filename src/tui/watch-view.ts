@@ -1,7 +1,7 @@
 // Watch: live stream of a run (text, tools, commands) with steer input.
 
 import type { LogEntry, RunState } from "../engine/types.ts";
-import { statusLine } from "./cards.ts";
+import { statusLine } from "./run-status.ts";
 import { c, fit, sanitize, spread, wrapText } from "./draw.ts";
 
 export interface WatchModel {

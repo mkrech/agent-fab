@@ -74,7 +74,7 @@
   <text x="157" y="258" text-anchor="end" class="l">fail:</text>
   <text x="157" y="273" text-anchor="end" class="l">run ends</text>
   <text x="157" y="288" text-anchor="end" class="l">failed</text>
-  <text x="735" y="106" class="l">board column</text>
+  <text x="735" y="106" class="l">board_status</text>
   <path d="M735,128 L743,128 L743,310 L735,310" class="br"/>
   <text x="751" y="217.0" class="t" font-size="12.5px" style="fill:#58a6ff">● Working</text>
   <text x="751" y="232.0" class="l">phase plan</text>

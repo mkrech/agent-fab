@@ -152,6 +152,8 @@ export interface ThreadInfo {
   sessionFile?: string;
   /** Index in history of this thread's last stage */
   lastIndex: number;
+  /** What its session had used when it last reported */
+  stats?: RunStats;
 }
 
 export type LogKind = "text" | "thinking" | "tool" | "tool_end" | "info" | "error" | "user" | "command";
@@ -198,10 +200,13 @@ export interface LlmSessionOptions {
    * come from another backend (the workflow changed); a backend ignores tokens it does not know.
    */
   resume?: string;
+  /** What the session to continue had used, for a backend that counts anew after a restart */
+  used?: RunStats;
   /** Additional environment variables for the pi process (AGENT_FAB_RUN_ID, AGENT_FAB_BASE_BRANCH, …) */
   env?: Record<string, string>;
   sessionName: string;
   onLog: (entry: Omit<LogEntry, "t" | "nodeId">) => void;
+  /** The session's total so far; for a continued one with what it had used before */
   onStats: (stats: RunStats) => void;
   onUiRequest: (request: UiRequest) => Promise<UiResponse>;
 }

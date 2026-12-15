@@ -19,7 +19,7 @@
 //     model_stylesheet="* { model: kiro/claude-opus-4-8; } #implement { model: github-copilot/gpt-5.6-sol; } #simplify_sol { model: github-copilot/gpt-5.6-sol; }"
 // - simplify.md: ${AGENT_TOOL_NAME} replaced by the agent's subagent tool (pi-subagents or opencode's; foreground, otherwise sequentially);
 //   diff against $AGENT_FAB_BASE_BRANCH instead of git diff, because agent-fab commits a checkpoint after every stage
-// - phase="plan" on the preflight checks so the card stays in Working until implement
+// - phase="plan" on the preflight checks so the run counts as working until implement
 // - fix_lints and fixup: prompt generalized to generic checks (Fabro names clippy, Rust and TypeScript)
 
 digraph ImplementPlan {

@@ -162,6 +162,15 @@ export async function diffText(worktree: string, base: string): Promise<string> 
 }
 
 /**
+ * What a merged run changed, from its merge commit (named after the run, see RunManager.merge):
+ * its branch is gone. undefined if no branch here has that commit, e.g. after a pull request.
+ */
+export async function mergedRunDiff(repo: string, runId: string): Promise<string | undefined> {
+  const commit = (await git(repo, ["log", "--all", "--merges", "--fixed-strings", `--grep=, run ${runId}`, "--format=%H", "-1"])).trim();
+  return commit ? git(repo, ["diff", "--stat", "--patch", "--no-color", `${commit}^1`, commit]) : undefined;
+}
+
+/**
  * Merge the run branch into the base branch. Prerequisite: the base branch is checked out in the
  * main checkout and there are no pending changes.
  */

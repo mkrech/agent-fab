@@ -12,8 +12,9 @@ import { extractDirective } from "../src/workflow/routing.ts";
 import { createRunState } from "../src/engine/state.ts";
 import { loadWorkflowFile, loadWorkflowSource } from "../src/workflow/load.ts";
 import { selectNext } from "../src/workflow/select.ts";
-import { cardHints, statusLine } from "../src/tui/cards.ts";
 import { renderDetail } from "../src/tui/detail-view.ts";
+import { runKeys } from "../src/tui/list-view.ts";
+import { statusLine } from "../src/tui/run-status.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -384,7 +385,7 @@ describe("deliver-pr: which CI failures reach fix_ci", () => {
   });
 });
 
-describe("forge: card of a run delivered as PR/MR", () => {
+describe("forge: line of a run delivered as PR/MR", () => {
   it("shows the link and offers only discard", () => {
     const { workflow } = loadWorkflowSource('digraph W { start [shape=Mdiamond]; exit [shape=Msquare]; start -> exit }');
     const state = createRunState({
@@ -393,10 +394,10 @@ describe("forge: card of a run delivered as PR/MR", () => {
     });
     state.status = "succeeded";
     const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-    assert.match(plain(cardHints(state, "merge", false)), /\[m\]erge/);
+    assert.ok(runKeys(state).includes("m merge"));
     state.context.pr_url = "https://github.com/o/r/pull/7";
     assert.equal(plain(statusLine(state, Date.now())), "✓ PR github.com/o/r/pull/7");
-    assert.equal(plain(cardHints(state, "merge", false)), "[d]iscard");
+    assert.deepEqual(runKeys(state), ["⏎ run", "d discard #p1"]);
   });
 
   it("the detail view does not offer m merge for a PR run", () => {

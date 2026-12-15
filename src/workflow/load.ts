@@ -131,7 +131,7 @@ export function isFile(path: string): boolean {
 /** Start of the diagnostic when no delivery could be attached: "Delivery as PR/MR unavailable: <reason>" */
 export const DELIVERY_UNAVAILABLE = "Delivery as PR/MR unavailable";
 
-/** Label of the delivery node on the card and in the detail view */
+/** Label of the delivery node in the list and the detail view */
 export const DELIVERY_LABEL = "Deliver as PR/MR";
 
 /**
@@ -163,7 +163,7 @@ export function loadRunWorkflow(path: string, deliveryPath?: string, updatePath?
 
 /** Start of the diagnostic when no update could be attached */
 export const UPDATE_UNAVAILABLE = "Update with the base branch unavailable";
-/** Label of the update node on the card and in the detail view */
+/** Label of the update node in the list and the detail view */
 export const UPDATE_LABEL = "Update with base";
 
 /**

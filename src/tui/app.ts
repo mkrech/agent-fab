@@ -1,25 +1,24 @@
-// The TUI application: one component that draws the list (or the kanban board behind v), detail,
-// watch or diff depending on the view and overlays dialogs. Rendered with pi-tui on the alternate
-// screen.
+// The TUI application: one component that draws the list, detail, watch or diff depending on the
+// view and overlays dialogs. Rendered with pi-tui on the alternate screen.
 
 import { Input, type Component, type Focusable, type Terminal, type TUI, matchesKey } from "@earendil-works/pi-tui";
 import { homedir } from "node:os";
 import { readBoardConfig } from "../board/config.ts";
 import { Backlog, TICKET_WORKFLOW, type Ticket, deliveredTicket, runForTicket, ticketStartBlocker } from "../board/backlog.ts";
-import { BOARD_COLUMNS } from "../board/columns.ts";
 import type { Board, MaybePromise } from "../board/board.ts";
+import { closedAs, SavedRuns } from "../board/saved-runs.ts";
 import { nextBudget } from "../board/manager.ts";
+import { prUrlOf } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
+import { mergedRunDiff } from "../exec/git.ts";
 import { DEFAULT_FEATURE, createTicket, parseBlockers, splitList, ticketFeatures } from "../board/new-ticket.ts";
 import { loadWorkflowFile } from "../workflow/load.ts";
-import { type BoardModel, groupCards, renderBoard } from "./board-view.ts";
 import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextWanting, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
-import { autopilotBadge, heldByPass, openPass, orderBacklog, passKeys, renderAutopilot } from "./autopilot-view.ts";
+import { heldByPass, passKeys, renderAutopilot } from "./autopilot-view.ts";
 import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, describePlan, emptyPass, heldTickets, plannedTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
-import { type Selection, moveColumn, moveRow, syncSelection } from "./selection.ts";
 import { ConfirmDialog, type Dialog, InputDialog, NewRunDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
 import { c, fit, overlay, sanitize, spread, wrapText } from "./draw.ts";
 import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
@@ -27,10 +26,12 @@ import { renderWatch } from "./watch-view.ts";
 
 type View =
   | { kind: "board" }
-  | { kind: "detail"; runId: string; stageIndex: number; scroll: number; follow: boolean }
+  /** `past`: the saved run of a ticket, which left the board; it is only looked at */
+  | { kind: "detail"; runId: string; stageIndex: number; scroll: number; follow: boolean; past?: { run: RunState; ticketId: string } }
   | { kind: "watch"; runId: string; scrollBack: number; mode: "steer" | "followUp" }
-  | { kind: "diff"; runId: string; lines: string[]; scroll: number }
-  | { kind: "ticket"; ticketId: string; scroll: number }
+  /** `back`: the view esc returns to instead of the board */
+  | { kind: "diff"; runId: string; lines: string[]; scroll: number; back?: Extract<View, { kind: "detail" }> }
+  | { kind: "ticket"; ticketId: string; scroll: number; back?: Extract<View, { kind: "detail" }> }
   | { kind: "autopilot"; selected: number; scroll: number };
 
 export interface AppOptions {
@@ -42,10 +43,8 @@ export interface AppOptions {
   onQuit: () => void;
   /** Q: stop the daemon, which interrupts and saves its active runs; only for a daemon's board */
   onStop?: () => void;
-  /** Tickets for the backlog column; default: the ticket files under .scratch in the manager's repo */
+  /** The repo's tickets; default: the ticket files under .scratch in the manager's repo */
   backlog?: Backlog;
-  /** The main view: the list (default) or the kanban board; v switches */
-  layout?: "list" | "board";
 }
 
 /** Whether the list shows zebra lines: on unless .board/config.json says "zebra": false (an invalid file shows them) */
@@ -68,10 +67,10 @@ export class BoardApp implements Component, Focusable {
   private readonly onQuit: () => void;
   private readonly onStop: (() => void) | undefined;
   private readonly backlog: Backlog;
-  /** t: every done ticket in the backlog, not only the recent ones; in the list: each feature's done tickets */
+  /** The runs that left the board, for the tickets they did; the demo has none */
+  private readonly saved: SavedRuns | undefined;
+  /** t: each feature's done tickets below their line */
   private allDone = false;
-  /** The main view; v switches between the list and the kanban board */
-  private layout: "list" | "board";
   /** Features folded or unfolded by hand in the list (space) */
   private readonly folds = new Map<string, boolean>();
   /** Tickets checked in the list (space) for an autopilot pass over just these */
@@ -81,9 +80,6 @@ export class BoardApp implements Component, Focusable {
   private view: View = { kind: "board" };
   private dialog: Dialog | undefined;
   private selectedId: string | undefined;
-  private selectedColumn = 0;
-  /** Position of the selected card in its column (see selection.ts) */
-  private selectedRow = 0;
   private filter = "";
   private filterActive = false;
   private readonly steerInput = new Input({ prompt: "" });
@@ -100,7 +96,7 @@ export class BoardApp implements Component, Focusable {
     this.onQuit = options.onQuit;
     this.onStop = options.onStop;
     this.backlog = options.backlog ?? new Backlog(this.manager.repo, { noGit: this.demo });
-    this.layout = options.layout ?? "list";
+    this.saved = this.demo ? undefined : new SavedRuns(this.manager.repo);
     this.steerInput.focused = true;
     // ?.: headless terminals (snapshot script, tests) have neither
     this.status = new BoardStatusReporter({
@@ -131,33 +127,12 @@ export class BoardApp implements Component, Focusable {
     this.tui.requestRender();
   }
 
-  // ---------------------------------------------------------------- Selection on the board
-
-  private grouped() {
-    return groupCards(this.manager.list(), this.backlogColumn(), this.filter);
-  }
-
-  /** The backlog column: open tickets, those an open autopilot pass merged, then the done ones */
-  private backlogColumn(): Ticket[] {
-    return orderBacklog(this.backlog.board({ allDone: this.allDone }), heldByPass(this.passes()));
-  }
-
-  /** The selected ticket: in the backlog column, or on the list's selected line */
-  private selectedTicket(): Ticket | undefined {
-    if (this.layout === "list") {
-      const row = this.currentLine();
-      return row?.kind === "ticket" ? row.ticket : undefined;
-    }
-    if (BOARD_COLUMNS[this.selectedColumn]?.id !== "backlog" || !this.selectedId) return undefined;
-    return this.backlog.get(this.selectedId);
-  }
-
-  /** The feature of the selection: of the selected ticket, or of the list's selected line */
-  private selectedFeature(): string | undefined {
-    return this.layout === "list" ? rowFeature(this.currentLine()) : this.selectedTicket()?.feature;
-  }
-
   // ---------------------------------------------------------------- Selection in the list
+
+  /** The feature of the selected line */
+  private selectedFeature(): string | undefined {
+    return rowFeature(this.currentLine());
+  }
 
   private rows(): ListRow[] {
     this.pruneChecks();
@@ -169,6 +144,7 @@ export class BoardApp implements Component, Focusable {
       filter: this.filter,
       folds: this.folds,
       checked: this.checks,
+      pastRun: (path, run) => this.saved?.forTicket(path, run),
     });
   }
 
@@ -237,37 +213,6 @@ export class BoardApp implements Component, Focusable {
     this.listIndex = index;
   }
 
-  private get selection(): Selection {
-    return { column: this.selectedColumn, id: this.selectedId, row: this.selectedRow };
-  }
-
-  private set selection(sel: Selection) {
-    this.selectedColumn = sel.column;
-    this.selectedId = sel.id;
-    this.selectedRow = sel.row;
-  }
-
-  /** Keep the selection on a card while runs move, finish, or leave the board (see selection.ts) */
-  private syncSelection(): void {
-    this.selection = syncSelection(this.grouped(), this.selection);
-  }
-
-  private moveColumn(dir: -1 | 1): void {
-    const cards = this.grouped();
-    this.selection = moveColumn(cards, syncSelection(cards, this.selection), dir);
-  }
-
-  private moveRow(dir: -1 | 1): void {
-    const cards = this.grouped();
-    this.selection = moveRow(cards, syncSelection(cards, this.selection), dir);
-  }
-
-  /** Run of the selection; undefined in the backlog, where the selection is a ticket; in the list: the line's run */
-  private selectedRunId(): string | undefined {
-    if (this.layout === "list") return rowRun(this.currentLine())?.id;
-    return BOARD_COLUMNS[this.selectedColumn]?.id === "backlog" ? undefined : this.selectedId;
-  }
-
   private openTicket(ticket: Ticket | undefined): void {
     if (!ticket) return;
     this.view = { kind: "ticket", ticketId: ticket.id, scroll: 0 };
@@ -296,7 +241,8 @@ export class BoardApp implements Component, Focusable {
             await this.backlog.refresh();
             this.dialog = undefined;
             this.view = { kind: "board" };
-            this.selectedColumn = BOARD_COLUMNS.findIndex((col) => col.id === "backlog");
+            // also if its feature was folded by hand: the keys act on the selected line
+            this.folds.set(created.id.slice(0, created.id.lastIndexOf("/")), false);
             this.selectedId = created.id;
             const ticket = this.backlog.get(created.id);
             if (!created.committed) {
@@ -350,7 +296,6 @@ export class BoardApp implements Component, Focusable {
             const state = await this.manager.createRun(req.workflowPath, req.title, req.inputs);
             this.dialog = undefined;
             this.selectedId = state.id;
-            this.selectedColumn = BOARD_COLUMNS.findIndex((col) => col.id === "working");
             this.notify(`Run ${state.id} started: ${state.title}`);
           } catch (err) {
             dialog.setError((err as Error).message);
@@ -404,6 +349,34 @@ export class BoardApp implements Component, Focusable {
     const run = runId ? this.manager.get(runId)?.state : undefined;
     if (!run) return;
     this.view = { kind: "detail", runId: run.id, stageIndex: Math.max(0, run.history.length - 1), scroll: 0, follow: true };
+  }
+
+  /** ⏎ on a merged or done ticket: the path its run took, from the saved run */
+  private openPast(runId: string, ticketId: string): void {
+    const run = this.saved?.read(runId);
+    if (!run) {
+      this.notify(`The saved run ${runId} can no longer be read (.board/runs/${runId}.json)`, "error");
+      return;
+    }
+    this.view = { kind: "detail", runId, stageIndex: Math.max(0, run.history.length - 1), scroll: 0, follow: false, past: { run, ticketId } };
+  }
+
+  /** D on a saved run: its branch is gone, so from its merge commit */
+  private async openPastDiff(view: Extract<View, { kind: "detail" }>, run: RunState): Promise<void> {
+    await this.attempt(async () => {
+      const text = await mergedRunDiff(this.manager.repo, run.id);
+      if (text === undefined) {
+        const pr = prUrlOf(run);
+        throw new Error(`The merge commit of run ${run.id} is not in this repo${pr ? `: it was delivered as ${pr}` : " (any more)"}`);
+      }
+      // left meanwhile: do not pull the person back
+      if (this.view === view) this.view = { kind: "diff", runId: run.id, lines: sanitize(text || "(no changes)").split("\n"), scroll: 0, back: view };
+    });
+  }
+
+  /** The ticket a run works on or did, if its file is there */
+  private ticketOf(run: RunState): Ticket | undefined {
+    return run.inputs.ticket ? this.backlog.all().find((t) => t.path === run.inputs.ticket) : undefined;
   }
 
   private async openDiff(runId: string | undefined): Promise<void> {
@@ -638,7 +611,7 @@ export class BoardApp implements Component, Focusable {
     const list = runs.map((r) => `• ${r.id} ${r.title.slice(0, 50)} (at ${r.currentNode})`).join("\n");
     this.dialog = new ConfirmDialog(
       "Interrupted runs",
-      `${runs.length} run(s) were interrupted when agent-fab last quit:\n${list}\n\nResume now? You can resume them individually later with r on the card.`,
+      `${runs.length} run(s) were interrupted when agent-fab last quit:\n${list}\n\nResume now? You can resume them individually later with r on its line.`,
       () => {
         this.dialog = undefined;
         for (const r of runs) {
@@ -798,34 +771,10 @@ export class BoardApp implements Component, Focusable {
       this.handleFilterInput(data);
       return;
     }
-    if (data === "v") {
-      this.switchLayout();
-      return;
-    }
-    if (this.layout === "list") {
-      this.handleListInput(data);
-      return;
-    }
-    if (this.handleGlobalKey(data)) return;
-    if (matchesKey(data, "left") || data === "h") this.moveColumn(-1);
-    else if (matchesKey(data, "right") || data === "l") this.moveColumn(1);
-    else if (matchesKey(data, "up") || data === "k") this.moveRow(-1);
-    else if (matchesKey(data, "down") || data === "j") this.moveRow(1);
-    else if (matchesKey(data, "enter")) {
-      const ticket = this.selectedTicket();
-      if (ticket) this.openTicket(ticket);
-      else this.openDetail(this.selectedRunId());
-    } else if (data === "s" && this.selectedTicket()) this.startTicket(this.selectedTicket());
-    else this.handleCommonRunKeys(data, this.selectedRunId());
+    this.handleListInput(data);
   }
 
-  /** v: the list or the kanban board; the selected ticket or run stays selected where it can */
-  private switchLayout(): void {
-    this.layout = this.layout === "list" ? "board" : "list";
-    if (this.layout === "board") this.syncSelection();
-  }
-
-  /** Keys that work the same in the list and on the board; true if handled */
+  /** Keys that work on every line; true if handled */
   private handleGlobalKey(data: string): boolean {
     if (data === "n") this.openNewTicket();
     else if (data === "N") this.openNewRun();
@@ -837,7 +786,6 @@ export class BoardApp implements Component, Focusable {
     else if (data === "q") this.confirmQuit();
     else if (data === "Q" && this.onStop) this.confirmStop(this.onStop);
     else return false;
-    if (this.layout === "board") this.syncSelection();
     return true;
   }
 
@@ -855,6 +803,7 @@ export class BoardApp implements Component, Focusable {
     else if (this.checks.size > 0 && matchesKey(data, "escape")) this.checks.clear();
     else if (row?.kind === "feature" && this.handleFeatureKey(data, row)) return;
     else if (row?.kind === "done" && matchesKey(data, "enter")) this.allDone = !this.allDone;
+    else if (row?.kind === "ticket" && !row.run && row.past && matchesKey(data, "enter")) this.openPast(row.past, row.ticket.id);
     else if (row?.kind === "ticket" && !row.run && matchesKey(data, "enter")) this.openTicket(row.ticket);
     else if (row?.kind === "ticket" && data === "i") this.openTicket(row.ticket);
     else if (row?.kind === "ticket" && !row.run && data === "s") this.startTicket(row.ticket);
@@ -902,7 +851,6 @@ export class BoardApp implements Component, Focusable {
     } else if (data.length === 1 && data >= " ") {
       this.filter += data;
     }
-    if (this.layout === "board") this.syncSelection();
   }
 
   // ---------------------------------------------------------------- Autopilot
@@ -935,7 +883,7 @@ export class BoardApp implements Component, Focusable {
     const ready = [...new Set(this.backlog.all().filter((t) => t.state === "ready" && !t.uncommitted && !held.has(t.id)).map((t) => t.feature))];
     if (ready.length === 1) return ready[0];
     this.notify(
-      ready.length === 0 ? "No ready ticket in the backlog for the autopilot" : `Ready tickets in ${ready.join(", ")}: select a ticket of the feature in the backlog, then A`,
+      ready.length === 0 ? "No ready ticket in the backlog for the autopilot" : `Ready tickets in ${ready.join(", ")}: select a line of the feature, then A`,
       "error",
     );
     return undefined;
@@ -943,7 +891,7 @@ export class BoardApp implements Component, Focusable {
 
   /**
    * Show the plan of a pass over the feature (default: the selection's), start it on yes. With
-   * tickets checked in the list, over just those, which must be in one feature.
+   * tickets checked, over just those, which must be in one feature.
    */
   private startAutopilot(over?: string): void {
     const autopilot = this.manager.autopilot;
@@ -952,7 +900,7 @@ export class BoardApp implements Component, Focusable {
       return;
     }
     this.pruneChecks();
-    const checked = this.layout === "list" ? [...this.checks] : [];
+    const checked = [...this.checks];
     const features = [...new Set(checked.map((id) => id.slice(0, id.lastIndexOf("/"))))];
     if (features.length > 1) {
       this.notify(`Checked tickets in ${features.join(", ")}: a pass goes over one feature; uncheck the others (esc clears all)`, "error");
@@ -976,9 +924,9 @@ export class BoardApp implements Component, Focusable {
           void this.attempt(async () => {
             const pass = await autopilot.start(feature, options);
             for (const id of checked) this.checks.delete(id);
-            // the list shows the pass on its feature's head line; the board has the overview
-            if (this.layout === "list") this.selectedId = featureId(feature);
-            else this.view = { kind: "autopilot", selected: 0, scroll: 0 };
+            // the list shows the pass on its feature's head line
+            this.selectedId = featureId(feature);
+            if (this.view.kind === "autopilot") this.view = { kind: "autopilot", selected: 0, scroll: 0 };
             this.notify(`Autopilot pass ${pass.id} over ${feature} started on ${pass.branch}`);
           });
         },
@@ -1079,8 +1027,8 @@ export class BoardApp implements Component, Focusable {
 
   private handleTicketInput(data: string, view: Extract<View, { kind: "ticket" }>): void {
     if (matchesKey(data, "escape") || data === "q" || matchesKey(data, "left")) {
-      this.view = { kind: "board" };
-      this.selectedId = view.ticketId;
+      this.view = view.back ?? { kind: "board" };
+      if (!view.back) this.selectedId = view.ticketId;
       return;
     }
     if (data === "s") {
@@ -1099,14 +1047,14 @@ export class BoardApp implements Component, Focusable {
   }
 
   private handleDetailInput(data: string, view: Extract<View, { kind: "detail" }>): void {
-    const run = this.manager.get(view.runId)?.state;
+    const run = view.past?.run ?? this.manager.get(view.runId)?.state;
     if (!run) {
       this.view = { kind: "board" };
       return;
     }
     if (matchesKey(data, "escape") || data === "q" || matchesKey(data, "left")) {
       this.view = { kind: "board" };
-      this.selectedId = view.runId;
+      this.selectedId = view.past?.ticketId ?? view.runId;
       return;
     }
     if (matchesKey(data, "up") || data === "k") {
@@ -1116,12 +1064,16 @@ export class BoardApp implements Component, Focusable {
     } else if (matchesKey(data, "down") || data === "j") {
       view.stageIndex = Math.min(run.history.length - 1, view.stageIndex + 1);
       view.scroll = 0;
-      view.follow = view.stageIndex === run.history.length - 1;
+      view.follow = !view.past && view.stageIndex === run.history.length - 1;
+    } else if (data === "i") {
+      const ticket = this.ticketOf(run);
+      if (ticket) this.view = { kind: "ticket", ticketId: ticket.id, scroll: 0, back: view };
     } else {
       const step = scrollKey(data);
       // the stage box is the window minus header, footer and its border
       if (step) view.scroll = Math.max(0, view.scroll + scrollLines(step, this.terminal.rows - 6));
-      else this.handleCommonRunKeys(data, view.runId);
+      else if (!view.past) this.handleCommonRunKeys(data, view.runId);
+      else if (data === "D") void this.openPastDiff(view, run);
     }
   }
 
@@ -1162,8 +1114,8 @@ export class BoardApp implements Component, Focusable {
 
   private handleDiffInput(data: string, view: Extract<View, { kind: "diff" }>): void {
     if (matchesKey(data, "escape") || data === "q") {
-      this.view = { kind: "board" };
-      this.selectedId = view.runId;
+      this.view = view.back ?? { kind: "board" };
+      if (!view.back) this.selectedId = view.runId;
       return;
     }
     const page = Math.max(1, this.terminal.rows - 4);
@@ -1199,42 +1151,27 @@ export class BoardApp implements Component, Focusable {
       case "board": {
         // tickets are files: read them again every few seconds, redraw when they changed
         this.backlog.refreshIfStale(() => this.tui.requestRender());
-        if (this.layout === "list") {
-          lines = this.renderListView(width, height, now);
-          break;
-        }
-        this.syncSelection();
-        const model: BoardModel = {
-          runs: this.manager.list(),
-          tickets: this.backlogColumn(),
-          allTickets: this.backlog.all(),
-          allDone: this.allDone,
-          selectedColumn: this.selectedColumn,
-          filter: this.filter,
-          filterActive: this.filterActive,
-          repoLabel: this.demo ? "simulated runs, no pi, no tokens" : this.manager.repo.replace(homedir(), "~"),
-          now,
-          demo: this.demo,
-          ...(this.onStop ? { daemon: true } : {}),
-          models: this.manager.models,
-          autopilot: autopilotBadge(this.passes()),
-          pass: openPass(this.passes()),
-          held: heldByPass(this.passes()),
-          ...(this.manager.autopilot ? { hasAutopilot: true } : {}),
-          ...(this.selectedId ? { selectedId: this.selectedId } : {}),
-        };
-        lines = renderBoard(model, width, height);
+        lines = this.renderListView(width, height, now);
         break;
       }
       case "detail": {
-        const managed = this.manager.get(this.view.runId);
-        if (!managed) {
+        const past = this.view.past?.run;
+        const run = past ?? this.manager.get(this.view.runId)?.state;
+        if (!run) {
           this.view = { kind: "board" };
           return this.render(width);
         }
-        if (this.view.follow) this.view.stageIndex = Math.max(0, managed.state.history.length - 1);
+        if (this.view.follow) this.view.stageIndex = Math.max(0, run.history.length - 1);
         lines = renderDetail(
-          { run: managed.state, stageIndex: this.view.stageIndex, scroll: this.view.scroll, unvisited: this.unvisited(managed.state.workflowPath, managed.state.visits), now },
+          {
+            run,
+            stageIndex: this.view.stageIndex,
+            scroll: this.view.scroll,
+            unvisited: this.unvisited(run.workflowPath, run.visits),
+            now,
+            ...(this.ticketOf(run) ? { ticket: true } : {}),
+            ...(past ? { past: closedAs(past) === "delivered" ? `delivered as ${prUrlOf(past) ?? "a pull/merge request"}` : `merged into ${past.baseBranch}` } : {}),
+          },
           width,
           height,
         );
@@ -1279,9 +1216,9 @@ export class BoardApp implements Component, Focusable {
         break;
     }
 
-    // a message stands for a while in place of the keys; in the list in place of the ticker, so the keys stay
+    // a message stands for a while in place of the keys; the list has it in place of its ticker, so the keys stay
     const toast = this.toast(now);
-    if (toast && !(this.view.kind === "board" && this.layout === "list")) lines[lines.length - 1] = fit(` ${toast}`, width);
+    if (toast && this.view.kind !== "board") lines[lines.length - 1] = fit(` ${toast}`, width);
 
     if (this.dialog) lines = overlay(lines, this.dialog.render(width, height), width);
     return lines.slice(0, height);
@@ -1309,7 +1246,6 @@ export class BoardApp implements Component, Focusable {
         models: this.manager.models,
         filter: this.filter,
         filterActive: this.filterActive,
-        // the pass is on its feature's head line: no badge in the header
         rows,
         selected,
         now,
@@ -1327,15 +1263,20 @@ export class BoardApp implements Component, Focusable {
   private unvisited(workflowPath: string, visits: Record<string, number>): string[] {
     let ids = this.unvisitedCache.get(workflowPath);
     if (!ids) {
-      const wf = loadWorkflowFile(workflowPath).workflow;
-      ids = wf ? [...wf.nodes.keys()] : [];
+      try {
+        const wf = loadWorkflowFile(workflowPath).workflow;
+        ids = wf ? [...wf.nodes.keys()] : [];
+      } catch {
+        // a saved run outlives its workflow file
+        ids = [];
+      }
       this.unvisitedCache.set(workflowPath, ids);
     }
     return ids.filter((id) => !visits[id]);
   }
 
   private renderDiff(view: Extract<View, { kind: "diff" }>, width: number, height: number): string[] {
-    const run = this.manager.get(view.runId)?.state;
+    const run = view.back?.past?.run ?? this.manager.get(view.runId)?.state;
     const out: string[] = [];
     out.push(spread(` ${c.gray("←")} Diff ${c.cyan(run?.branch ?? "")} ${c.gray(`against ${run?.baseBranch ?? ""}`)}`, c.gray(`${view.lines.length} lines `), width));
     out.push(c.darkGray("─".repeat(width)));
