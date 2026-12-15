@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [0.15.1] - 2026-12-15
+
+- Changed: the README shows the list with an autopilot pass instead of the old demo video, which still had the kanban board, and the package page no longer links the video. The program is the same as in 0.15.0
+
 ## [0.15.0] - 2026-12-15
 
 - Added: the list shows what each ticket's run used: TOKENS (from 100 columns) and COST (from 110 columns, only if some run has a cost), also for the tickets an autopilot pass merged, and their sum on the pass's head line (`1.7M tok · $1.23`). Passes from before get the numbers from their saved runs when the daemon starts
