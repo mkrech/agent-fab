@@ -21,15 +21,15 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
   20:58  #8d73ff 01: Not Quite Lisp → checks
 ```
 
-- **The columns:** START is when the ticket's run started (from 90 columns), NO and TICKET the ticket, STATUS what it is doing or why it stopped, ELAPSED and RUN how long its run took and its id (from 80 columns).
+- **The columns:** START is when the ticket's run started (from 90 columns), NO and TICKET the ticket, STATUS what it is doing or why it stopped, ELAPSED and RUN how long its run took and its id (from 80 columns). TOKENS is what the run used (from 100 columns) and COST what that cost (from 110 columns, and only if some line has a cost; `?` is a run without prices). The tokens are the agent's own count: opencode counts those read from its cache, too, and reports them when a stage ends, so a running line has none at first.
 - **Title:** on a terminal of at least 72 × 24, "AGENT-FAB" stands on top in block letters, with the run counts and cost beside it and the repo and the search below; on a smaller one the header is two lines (`◆ agent-fab`, the repo, the counts; the search).
-- **A feature's head line** shows its open pass: how many tickets it merged, their mean time (`⌀ 6m 12s`) and how long it may still start tickets (`7h 31m left`; `time up` while its last ticket finishes).
+- **A feature's head line** shows its open pass: how many tickets it merged, their mean time (`⌀ 6m 12s`), the tokens and cost of its ended tickets (`1.7M tok · $1.23`, if the line has room) and how long it may still start tickets (`7h 31m left`; `time up` while its last ticket finishes).
 - **Zebra lines:** every other ticket or run line has a slightly lighter background, counted afresh below each feature, and the selected line a lighter one still. That suits dark terminal themes. On a light one, turn it off with `"zebra": false` in `.board/config.json` (for example `{ "agent": "opencode", "zebra": false }`); the board reads it when it opens.
 - **Below the lines** one line tells what the selected line holds beyond its columns: a ticket's full title, the tickets it comes after, its criteria and path; a run's stage, branch, agent and tokens, or its question or error; a pass's branch, start, the time it ends (`until 04:22`) and chosen tickets. The line below it tells what happened last: a run starting a stage, asking or ending, a pass starting or ending. A message stands there for a while, so the keys stay in sight.
 - **A feature's head line** counts its open and done tickets and shows its open [autopilot](autopilot.md) pass. Features with nothing open come last and are folded (`▸`). `space` on it folds or unfolds the feature.
 - **A ticket's line** has a mark, its number and title, and what it is doing or why it stopped.
   - With a run: `⟳` running (with its stage), `?` waiting for you, `●` ready to merge, `✗` failed, `■` cancelled, `⚠` interrupted.
-  - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet (with when its run started and how long it took), `›` and `·` what a running pass takes next.
+  - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet (with when its run started, how long it took and what it used), `›` and `·` what a running pass takes next.
   - The open pass's merged tickets come first, in the order it merged them, then the others by number.
 - **Done tickets** are one line per feature, `✓ n done`. `t` (or `⏎` on that line) lists them below it.
 - **Runs without a ticket** (`N`) are in a block of their own at the end.

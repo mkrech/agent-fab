@@ -2,6 +2,11 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: the list shows what each ticket's run used: TOKENS (from 100 columns) and COST (from 110 columns, only if some run has a cost), also for the tickets an autopilot pass merged, and their sum on the pass's head line (`1.7M tok · $1.23`). Passes from before get the numbers from their saved runs when the daemon starts
+- Changed: a running ticket no longer shows `0 tok` while its agent has not reported any tokens yet
+
 ## [0.14.0] - 2026-12-14
 
 - Added: the list has a title: "AGENT-FAB" in block letters, three lines high, with the run counts beside it and the repo and the search below. It shows on terminals of at least 72 × 24; smaller ones keep the two-line header

@@ -171,7 +171,7 @@ describe("renderList", () => {
       );
     const head = screen(0);
     assert.match(head, /▶▾ aoc {2}2 open · 0 done +⏸ autopilot p1 · stopped by you · 0 merged/);
-    assert.match(head, / {2}■ {2}\d\d:\d\d {2}13 {2}Knights of the Dinner Table +■ cancelled +30s #r13/, "when the run started, at 120 columns");
+    assert.match(head, / {2}■ {2}\d\d:\d\d {2}13 {2}Knights of the Dinner Table +■ cancelled +30s +#r13/, "when the run started, at 120 columns");
     assert.match(head, / {2}○ {9}14 {2}Reindeer Olympics +ready/);
     assert.match(head, /r resume pass {2}d discard pass and #r13 {2}⏎ pass log {2}space fold {2}tab next for you/);
     assert.doesNotMatch(head, /s new pass/, "its run is still there");
@@ -279,6 +279,49 @@ describe("ticket times", () => {
     const after = buildRows(input({ tickets: resolved, allDone: true, passes: [{ ...p, status: "finished", closed: "merged" }] }));
     const taken = plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows: after, selected: 0, now, keys: "" }, 120, 14));
     assert.match(taken, /✓ {2}21:24 {2}01 {2}Not Quite Lisp +resolved +6m 00s/);
+  });
+});
+
+describe("tokens and costs", () => {
+  const merged = (number: string, stats?: { tokens: number; cost: number }) =>
+    ({ id: `aoc/${number}`, number, title: "", path: "", result: "merged", startedAt: 0, endedAt: 60_000, ...(stats ? { stats } : {}) }) as const;
+  const tickets = [ticket("aoc", "01", "Lisp"), ticket("aoc", "02", "Math"), ticket("aoc", "03", "Houses")];
+  const show = (p: AutoPass, stats: { tokens: number; cost: number }, width: number) => {
+    const rows = buildRows(input({ tickets, passes: [p], runs: [run("r3", "running", { stats, inputs: { ticket: tickets[2]!.path } })] }));
+    return plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now: 5_000, keys: "" }, width, 14));
+  };
+
+  it("stand on the ticket's line and, summed up, on the pass's; without any cost there is no COST column", () => {
+    const own = pass({ deadline: 3_605_000, tickets: [merged("01", { tokens: 460_974, cost: 0 }), merged("02", { tokens: 1_200_000, cost: 0 })] });
+    const lines = show(own, { tokens: 0, cost: 0 }, 140);
+    assert.match(lines, /ELAPSED TOKENS RUN/);
+    assert.doesNotMatch(lines, /COST/);
+    assert.match(lines, /2 of 4 merged · ⌀ 1m 00s · 1\.7M tok · 1h 00m left/);
+    assert.match(lines, /01 {2}Lisp +merged in pass p1 +1m 00s {3}461k\n/);
+    assert.match(lines, /02 {2}Math +merged in pass p1 +1m 00s {3}1\.2M\n/);
+    assert.match(lines, /03 {2}Houses +\S implement +5s {8}#r3/, "nothing reported yet: no 0");
+
+    const priced = pass({ deadline: 3_605_000, tickets: [merged("01", { tokens: 460_974, cost: 1.234 }), merged("02", { tokens: 9_000, cost: 0 })] });
+    const costs = show(priced, { tokens: 12_000, cost: 0.5 }, 140);
+    assert.match(costs, /ELAPSED TOKENS {4}COST RUN/);
+    assert.match(costs, /· 470k tok · \$1\.23 · 1h 00m left/);
+    assert.match(costs, /01 {2}Lisp .* 1m 00s {3}461k {3}\$1\.23\n/);
+    assert.match(costs, /02 {2}Math .* 1m 00s {5}9k {7}\?\n/, "tokens without a price");
+    assert.match(costs, /03 {2}Houses +\S implement +5s {4}12k {3}\$0\.50 #r3/, "a column of its own: not in STATUS too");
+  });
+
+  it("give way on a narrower terminal: first the cost, then the tokens, which a running line then tells in STATUS", () => {
+    const p = pass({ deadline: 3_605_000, tickets: [merged("01", { tokens: 460_974, cost: 1.234 })] });
+    const at = (width: number) => show(p, { tokens: 12_000, cost: 0.5 }, width);
+    assert.match(at(109), /ELAPSED TOKENS RUN/);
+    const small = at(80);
+    assert.match(small, /ELAPSED RUN/);
+    assert.match(small, /implement · 12k tok/);
+    assert.match(small, /aoc {2}3 open · 0 done .*⌀ 1m 00s · 1h 00m left/, "the head line drops the sum before its counts");
+    assert.doesNotMatch(show(p, { tokens: 0, cost: 0 }, 80), /0 tok/);
+    for (const width of [80, 99, 100, 109, 110, 140]) {
+      for (const line of at(width).split("\n")) assert.ok(line.length <= width, `${width}: ${line}`);
+    }
   });
 });
 

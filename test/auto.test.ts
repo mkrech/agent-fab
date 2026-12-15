@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan, formatPass, meanTicketTime, plannedTickets, ticketTime } from "../src/board/auto.ts";
+import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan, formatPass, meanTicketTime, passStats, plannedTickets, ticketTime } from "../src/board/auto.ts";
 import { Backlog, type Ticket, loadTickets } from "../src/board/backlog.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { BoardClient } from "../src/control/client.ts";
@@ -60,6 +60,8 @@ function makeRepo(tickets: Record<string, string>): string {
 interface Agent {
   /** Ticket paths that break the checks while this is true */
   failing: Set<string>;
+  /** What each session reports as used */
+  stats?: { tokens: number; cost: number };
   /** Called on each prompt; the agent waits for it */
   onPrompt?: () => unknown;
 }
@@ -71,6 +73,7 @@ function executors(agent: Agent): (run: RunState) => Executors {
       return {
         async prompt(text: string) {
           await agent.onPrompt?.();
+          if (agent.stats) options.onStats(agent.stats);
           const path = /(\.scratch\/\S+\.md)/.exec(text)?.[1];
           if (path && agent.failing.has(path)) {
             writeFileSync(join(options.cwd, "broken.txt"), "x\n");
@@ -121,7 +124,7 @@ describe("AutoPilot", () => {
       ".scratch/feat/issues/04-d.md": ticket("04", "D", "ready-for-agent", "01"),
       ".scratch/other/issues/01-z.md": ticket("01", "Z", "ready-for-agent"),
     });
-    const { pilot } = pilotFor(repo, { failing: new Set() });
+    const { manager, pilot } = pilotFor(repo, { failing: new Set(), stats: { tokens: 1000, cost: 0.25 } });
     const main = git(repo, "rev-parse", "main");
     const pass = await settled(pilot, await pilot.start("feat"));
 
@@ -141,6 +144,17 @@ describe("AutoPilot", () => {
       assert.ok(t.startedAt !== undefined && t.endedAt !== undefined && t.endedAt >= t.startedAt, `${t.number} has its times`);
     }
     assert.match(formatPass(pass).join("\n"), /01 A: merged in \d+s/);
+    // and what its run used; a pass saved before that gets it from the saved runs when it is loaded
+    const used = pass.tickets.map((t) => t.stats);
+    assert.ok(used[0]!.tokens >= 1000 && used[0]!.cost >= 0.25, "01 has what its run used");
+    assert.deepEqual([used[1], used[2]], [undefined, undefined], "skipped tickets used nothing");
+    assert.deepEqual(passStats(pass), { tokens: used[0]!.tokens + used[3]!.tokens, cost: used[0]!.cost + used[3]!.cost });
+    const file = join(repo, ".board", "auto", `${pass.id}.json`);
+    writeFileSync(file, JSON.stringify({ ...pass, tickets: pass.tickets.map(({ stats: _, ...t }) => t) }));
+    const reloaded = new AutoPilot(manager);
+    reloaded.load();
+    assert.deepEqual(reloaded.get(pass.id)!.tickets.map((t) => t.stats), used);
+    assert.deepEqual((JSON.parse(readFileSync(file, "utf8")) as AutoPass).tickets.map((t) => t.stats), used, "and keeps it");
     // 04 started from the branch with 01 in it, and both came back as merges
     assert.equal(git(repo, "log", "--merges", "--format=%s", pass.branch).split("\n").length, 2);
     assert.equal(git(repo, "show", `${pass.branch}:done-01.txt`), "01");
