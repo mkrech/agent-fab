@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.16.6] - 2026-12-16
 
 - Changed: the code review of `thorough-ticket` names everything that does damage in the first round instead of noting some of it as unimportant, and leaves far-fetched input alone. In later rounds both reviews look at what changed since, not at everything again
 - Fixed: a new session, such as a later review's, saw only the first 300 characters of what an earlier stage had noted (`review_notes` and other `context_updates`), often not even the second point of a list; now it is 4000
