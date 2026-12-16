@@ -78,7 +78,7 @@ All keys are in [The board](https://github.com/mkrech/agent-fab/blob/main/docs/b
 
 ## Workflows
 
-A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships five, and each ticket can name the one it runs:
+A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships six, and each ticket can name the one it runs:
 
 | Workflow | For | Flow |
 |---|---|---|
@@ -87,8 +87,9 @@ A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, s
 | `thorough-ticket` | work where a mistake is expensive | implement → checks ⇄ fix → review of the criteria → review of the code → resolve |
 | `versions-ticket` | larger work, step by step within a time budget | next version → checks ⇄ fix → audit → next version … → resolve |
 | `research-ticket` | a question to answer before something is built | research → check of the sources ⇄ fix → review → resolve; a document, no code |
+| `audit-ticket` | the last ticket of a feature: does it do what its spec promises? | audit → check that no point is left out ⇄ fix → review → resolve; a ticket for each gap, no code |
 
-The default, the one for work where a mistake is expensive, the one for larger work, and the one for a question:
+The default, the one for work where a mistake is expensive, the one for larger work, the one for a question, and the one that checks a whole feature:
 
 ![implement-ticket: implement, checks with a fix loop, a review that approves or sends the work back with its notes, then the ticket is resolved and the run waits to be merged](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/implement-ticket.svg)
 
@@ -98,7 +99,9 @@ The default, the one for work where a mistake is expensive, the one for larger w
 
 ![research-ticket: research in the repo and on the web writes one document, a script checks its sources with a fix loop, a review opens every source and approves or sends the work back with its notes, then the ticket is resolved and the run waits to be merged](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/research-ticket.svg)
 
-`agent-fab init` copies all five into `.board/workflows/`, where you adapt them or add your own. Syntax and details: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
+![audit-ticket: an audit tries every point of the spec on the finished feature and writes a ticket for each gap, a script checks with a fix loop that no point is left out, a review tries to prove the verdicts wrong and approves or sends the work back with its notes, then the ticket is resolved and the run waits to be merged](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/audit-ticket.svg)
+
+`agent-fab init` copies all six into `.board/workflows/`, where you adapt them or add your own. Syntax and details: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
 
 ## Documentation
 

@@ -2,7 +2,7 @@
 
 Collected ideas, not yet implemented. Order without priority.
 
-Done since they were collected: the board's state reachable from pi over a Unix socket (`src/control/`), the daemon per repo with the board as its client (`agent-fab serve`, docs/board.md, "Runs in the background"; the server section below is kept as the history of the idea), tickets from `/to-tickets` as a backlog that start runs (docs/backlog.md), an agent that resolves merge conflicts when a run is brought up to date with its base (`u`, docs/board.md, "Updating a run"), and a research workflow (`research-ticket`, docs/backlog.md).
+Done since they were collected: the board's state reachable from pi over a Unix socket (`src/control/`), the daemon per repo with the board as its client (`agent-fab serve`, docs/board.md, "Runs in the background"; the server section below is kept as the history of the idea), tickets from `/to-tickets` as a backlog that start runs (docs/backlog.md), an agent that resolves merge conflicts when a run is brought up to date with its base (`u`, docs/board.md, "Updating a run"), a research workflow (`research-ticket`, docs/backlog.md), and an audit of a whole feature against its spec (`audit-ticket`, docs/backlog.md).
 
 Fabro describes its model as a *dark software factory*: humans define specs, gates and verification, the factory handles the rest. The following stages – server, environments and sandboxes – are steps toward that: away from the local process of the TUI, toward runs that keep running unattended and isolated.
 
@@ -302,10 +302,6 @@ Without the questions a model invents the right column, and it sounds convincing
 - **Update:** run again after a feature, it looks only at what changed since and brings those sections up to date. `implement` and the code review could read the document and keep to it
 - **Limits:** not worth it for small projects; in an autopilot pass the questions wait for an answer
 - **First trial:** agent-fab itself, where `decisions.md` and `architecture.svg` show whether the result is right
-
-### `audit-ticket`: is the whole feature done?
-
-After Fabro's [Definition of Done](https://docs.fabro.sh/examples/definition-of-done.md). Each ticket is reviewed on its own, but nobody checks after an autopilot pass whether all of them together meet the spec. The audit is the feature's last ticket, blocked by the others: it goes through `spec.md` point by point, changes no code and writes a ticket for each gap. A new pass takes those once the last one is merged. Worth it only for a feature with a `spec.md`.
 
 ### `experiment-ticket`: improve a number overnight
 
