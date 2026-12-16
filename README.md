@@ -78,7 +78,7 @@ All keys are in [The board](https://github.com/mkrech/agent-fab/blob/main/docs/b
 
 ## Workflows
 
-A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships four, and each ticket can name the one it runs:
+A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships five, and each ticket can name the one it runs:
 
 | Workflow | For | Flow |
 |---|---|---|
@@ -86,6 +86,7 @@ A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, s
 | `implement-ticket` | everything else: the default | implement → checks ⇄ fix → review → resolve |
 | `thorough-ticket` | work where a mistake is expensive | implement → checks ⇄ fix → review of the criteria → review of the code → resolve |
 | `versions-ticket` | larger work, step by step within a time budget | next version → checks ⇄ fix → audit → next version … → resolve |
+| `research-ticket` | a question to answer before something is built | research → check of the sources ⇄ fix → review → resolve; a document, no code |
 
 The default, the one for work where a mistake is expensive, and the one for larger work:
 
@@ -95,7 +96,7 @@ The default, the one for work where a mistake is expensive, and the one for larg
 
 ![versions-ticket: next version, checks with a fix loop where every green check is a version, an audit that asks for the next version until the ticket is done or the time is up](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/versions-ticket.svg)
 
-`agent-fab init` copies all four into `.board/workflows/`, where you adapt them or add your own. Syntax and details: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
+`agent-fab init` copies all five into `.board/workflows/`, where you adapt them or add your own. Syntax and details: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
 
 ## Documentation
 

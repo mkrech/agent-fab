@@ -24,6 +24,7 @@ In the [list](board.md#the-list), each feature's tickets are a block: the ones i
 | `implement-ticket` | everything else: the default | implement → checks ⇄ fix → review → resolve |
 | `thorough-ticket` | work where a mistake is expensive: data, security, money, central interfaces | implement → checks ⇄ fix → review of the criteria → review of the code → resolve |
 | `versions-ticket` | larger or open-ended work, step by step within a time budget (60 minutes) | next version → checks ⇄ fix (green = version vN) → audit → next version …; resolve once the audit finds every criterion met |
+| `research-ticket` | a question to answer before something is built: which library, how does this behave, what would a change cost | research → check of the sources ⇄ fix → review → resolve; the result is a document, no code |
 
 A ticket that should not run the default says so in a line of its own, best below its status:
 
@@ -36,6 +37,11 @@ A ticket that should not run the default says so in a line of its own, best belo
 `s`, the [autopilot](autopilot.md) and `board_start_ticket` all go by this line; in the dialog of `s` you can still choose another one for that run. From pi, name it when you ask for the ticket ("add a ticket: fix the typo in the help, as quick-ticket"). The name is that of the file in `.board/workflows/` or of a bundled one; your own workflows count too, as long as they read the ticket (`{{ inputs.ticket }}`) and set its `Status:` at the end (`script="@scripts/ticket/resolve.sh"`). A ticket that names a workflow there is not cannot be started, and the autopilot passes over it; both say which ones there are.
 
 `versions-ticket` may end before the ticket is done: when its time is up (`b` changes the budget during the run) or after `f`. The run then has the versions it published, and the ticket stays open. Merge the last version with `m` and start the ticket again to go on from there. See [Versions and time budget](workflows.md#versions-and-time-budget).
+
+`research-ticket` answers the question of a ticket in `docs/research/<feature>/<ticket file name>`: a short answer, the options compared, what was tried out, what remains uncertain, and a source for every statement the answer rests on. A script checks that the sections are there, that links and files exist and that no code changed; the review opens the sources and compares. Let the tickets that build on the answer be blocked by it: in an autopilot pass their runs find the document in their worktree. It does not ask you anything; whether to follow the recommendation you decide when you read it.
+
+- **Web access:** opencode has a web search of its own. pi needs an extension for it (one that offers a search and a fetch tool; agent-fab loads pi's extensions). Without a search the document says so under "Uncertain".
+- **Privacy:** the search queries go to the search provider, also with a local model. Keep what is confidential out of the ticket.
 
 ## From spec to code
 

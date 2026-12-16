@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: the workflow `research-ticket` for a ticket that asks a question instead of building something. An agent researches in the repo and on the web and writes a document with a source for every statement the answer rests on (`docs/research/`), a script checks that the sources exist, and a review opens them and compares. No code changes. Tickets blocked by it find the document in their worktree
+
 ## [0.16.6] - 2026-12-16
 
 - Changed: the code review of `thorough-ticket` names everything that does damage in the first round instead of noting some of it as unimportant, and leaves far-fetched input alone. In later rounds both reviews look at what changed since, not at everything again

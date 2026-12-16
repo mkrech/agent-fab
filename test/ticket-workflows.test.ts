@@ -3,9 +3,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
@@ -40,7 +42,7 @@ function makeRepo(check = "test -f code.txt"): string {
 /** What the fake agent does at a node's n-th visit (from 1): its answer; it may change files in cwd */
 type Agent = (node: string, visit: number, cwd: string) => string;
 
-async function runTicket(workflow: string, agent: Agent, repo = makeRepo()): Promise<{ run: RunState; stages: string[]; status: string; repo: string }> {
+async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outputs: string[] = []): Promise<{ run: RunState; stages: string[]; status: string; repo: string }> {
   const visits = new Map<string, number>();
   const executors = (run: RunState): Executors => ({
     async openSession(o) {
@@ -56,7 +58,11 @@ async function runTicket(workflow: string, agent: Agent, repo = makeRepo()): Pro
         async close() {},
       };
     },
-    runCommand: runShell,
+    async runCommand(options) {
+      const result = await runShell(options);
+      outputs.push(result.output);
+      return result;
+    },
     checkpoint: commitAll,
     head: headCommit,
     tag: tagHead,
@@ -269,6 +275,88 @@ describe("versions-ticket", () => {
     }, outOfTime());
     assert.deepEqual(stages, ["start", "next", "checks", "audit", "resolve", "exit"]);
     assert.equal(status, "resolved");
+  });
+});
+
+describe("research-ticket", () => {
+  const DOC = "docs/research/calc/01-add.md";
+  const server = createServer((req, res) => {
+    res.statusCode = req.url === "/ok" ? 200 : req.url === "/blocked" ? 403 : 404;
+    res.end("page");
+  });
+  let site = "";
+  before(async () => {
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  after(() => void server.close());
+
+  const document = (sources: string[], text = sources.map((_, i) => `[${i + 1}]`).join("")) =>
+    [
+      "# Which one?",
+      `## Short answer\nThe first. ${text}`,
+      "## Comparison\n| a | b |",
+      "## Tried out\nNothing.",
+      "## Uncertain\nThe price.",
+      `## Sources\n${sources.map((s, i) => `- [${i + 1}] ${s}`).join("\n")}`,
+    ].join("\n\n");
+  const put = (cwd: string, text: string, path = DOC) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), text);
+  };
+  const good = () => document([`${site}/ok – says so`, `[a title](${site}/ok#part) – too`, "file .board/check.sh:1 – the check", "command `uname` – Darwin"]);
+  /** What the check says about a document (it is fixed afterwards) */
+  const checkOf = async (text: string | undefined, also?: (cwd: string) => void) => {
+    const outputs: string[] = [];
+    const { run, stages } = await runTicket("research-ticket", (node, _visit, cwd) => {
+      if (node === "research") {
+        if (text !== undefined) put(cwd, text);
+        also?.(cwd);
+      }
+      if (node === "fix") {
+        put(cwd, good());
+        rmSync(join(cwd, "code.txt"), { force: true });
+      }
+      return node === "review" ? APPROVE : "done";
+    }, makeRepo(), outputs);
+    assert.equal(run.status, "succeeded", run.error);
+    return { stages, output: outputs[0]! };
+  };
+
+  it("writes a document, checks its sources, reviews it and resolves the ticket", async () => {
+    const { run, stages, status } = await runTicket("research-ticket", (node, visit, cwd) => {
+      if (node === "research") put(cwd, `${good()}\n\nround ${visit}`);
+      return node === "review" ? (visit === 1 ? CHANGES : APPROVE) : "done";
+    });
+    assert.equal(run.status, "succeeded", run.error);
+    assert.deepEqual(stages, ["start", "research", "sources", "review", "research", "sources", "review", "resolve", "exit"]);
+    assert.equal(status, "resolved");
+  });
+
+  it("sends a document back whose sources do not exist", async () => {
+    const { stages, output } = await checkOf(document([`${site}/gone – x`, `${site}/ok – y`, "http://no-such-host.invalid/ – z", "file src/none.ts:3 – f", "I remember it"], "[1][2][3][4][5][6]"));
+    assert.deepEqual(stages, ["start", "research", "sources", "fix", "sources", "review", "resolve", "exit"]);
+    assert.match(output, /source \[1\] does not exist \(404\)/);
+    assert.doesNotMatch(output, /source \[2\]/);
+    assert.match(output, /source \[3\]: there is no such host/);
+    assert.match(output, /source \[4\] names a file that does not exist: src\/none\.ts/);
+    assert.match(output, /source \[5\] is none of/);
+    assert.match(output, /\[6\] is used in the text but is not under/);
+  });
+
+  it("leaves a page that refuses the script to the review", async () => {
+    const { stages, output } = await checkOf(document([`${site}/blocked – x`]));
+    assert.deepEqual(stages, ["start", "research", "sources", "review", "resolve", "exit"]);
+    assert.match(output, /not checkable \(HTTP 403, curl 0\), left to the review: \[1\]/);
+  });
+
+  it("asks for the document, its sections and used sources, and takes no change to the code", async () => {
+    assert.match((await checkOf(undefined)).output, /the document is missing: docs\/research\/calc\/01-add\.md/);
+    const { output } = await checkOf(`# Q\n\n## Short answer\n\n## Sources\n- [1] ${site}/ok – x\n`, (cwd) => write(cwd, "built it at once"));
+    assert.match(output, /"## Short answer" is empty/);
+    assert.match(output, /"## Uncertain" is missing/);
+    assert.match(output, /source \[1\] is not used/);
+    assert.match(output, /changes only its document and the ticket, not code\.txt/);
   });
 });
 
