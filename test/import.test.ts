@@ -58,7 +58,7 @@ function load(dir: string, file = "parent.dot") {
   return { workflow: result.workflow!, errors: result.diagnostics.filter((d) => d.level === "error").map((d) => d.message) };
 }
 
-function setup(workflow: Workflow, commands: Record<string, number[]>) {
+function setup(workflow: Workflow, commands: Record<string, number[]>, outputs: Record<string, string> = {}) {
   const state: RunState = createRunState({
     id: "i1", title: "Calc", workflow, workflowPath: "/tmp/p.dot", repo: "", repoName: "", worktree: "/tmp/w",
     branch: "run/i1", baseBranch: "main", inputs: { task: "Calc" },
@@ -70,7 +70,7 @@ function setup(workflow: Workflow, commands: Record<string, number[]>) {
     },
     async runCommand(options: CommandOptions) {
       const exitCode = cmds[options.script]?.shift() ?? 0;
-      return { exitCode, output: `${options.script} exit ${exitCode}`, timedOut: false };
+      return { exitCode, output: outputs[options.script] ?? `${options.script} exit ${exitCode}`, timedOut: false };
     },
   };
   return new WorkflowRunner(workflow, state, executors);
@@ -155,6 +155,28 @@ describe("import: loading", () => {
 });
 
 describe("import: execution", () => {
+  it("a condition on an imported node's label follows the node's new name", async () => {
+    const child = `digraph C { start [shape=Mdiamond] exit [shape=Msquare] first [script="first", shape=parallelogram, output_schema="routing"]
+      second [script="second", shape=parallelogram] redo [script="redo", shape=parallelogram]
+      start -> first -> second
+      second -> redo [condition="outcome=succeeded && !internal.label.first=Approve"]
+      second -> exit
+      redo -> exit }`;
+    const { workflow, errors } = load(files({ "parent.dot": PARENT(), "checks.dot": child }));
+    assert.deepEqual(errors, []);
+    assert.equal(workflow.edges.find((e) => e.to === "checks.redo")!.conditionText, "outcome=succeeded && !internal.label.checks.first=Approve");
+    for (const [label, want] of [["Approve", "checks.second checks done"], ["Changes", "checks.second checks.redo checks done"]]) {
+      const final = await setup(workflow, {}, { first: `{"preferred_next_label": "${label}"}` }).run();
+      assert.equal(path(final), `start work checks.first ${want} exit`);
+    }
+  });
+
+  it("reports a condition on the label of a node that does not exist", () => {
+    const child = `digraph C { start [shape=Mdiamond] exit [shape=Msquare] a [script="a"] start -> a a -> exit [condition="internal.label.b=Approve"] a -> exit }`;
+    const { errors } = load(files({ "parent.dot": child }));
+    assert.match(errors.join(), /internal\.label\.b names no node/);
+  });
+
   it("runs the imported steps as ordinary stages; the placeholder routes on the last step's outcome", async () => {
     const { workflow } = load(files({ "parent.dot": PARENT(), "checks.dot": CHECKS }));
     const final = await setup(workflow, { test: [1, 0] }).run();

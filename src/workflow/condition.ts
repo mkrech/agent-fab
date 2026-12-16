@@ -202,3 +202,20 @@ export function evaluateCondition(ast: ConditionAst, scope: ConditionScope): boo
       return compare(ast.op, resolveKey(ast.key, scope), ast.value);
   }
 }
+
+const LABEL_KEY = /^((?:context\.)?internal\.label\.)(.+)$/;
+
+/** Nodes whose last label a condition asks for (internal.label.NODE) */
+export function labelNodes(ast: ConditionAst): string[] {
+  if (ast.kind === "or" || ast.kind === "and") return ast.items.flatMap(labelNodes);
+  if (ast.kind === "not") return labelNodes(ast.item);
+  const node = LABEL_KEY.exec(ast.key)?.[2];
+  return node === undefined ? [] : [node];
+}
+
+/** The condition with the nodes in internal.label.NODE renamed, for a workflow copied into another one */
+export function renameLabelNodes(ast: ConditionAst, rename: (id: string) => string): ConditionAst {
+  if (ast.kind === "or" || ast.kind === "and") return { ...ast, items: ast.items.map((item) => renameLabelNodes(item, rename)) };
+  if (ast.kind === "not") return { ...ast, item: renameLabelNodes(ast.item, rename) };
+  return { ...ast, key: ast.key.replace(LABEL_KEY, (_, prefix: string, id: string) => prefix + rename(id)) };
+}

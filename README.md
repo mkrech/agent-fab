@@ -84,7 +84,7 @@ A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, s
 |---|---|---|
 | `quick-ticket` | trivial work the checks can judge | implement → checks ⇄ fix → resolve |
 | `implement-ticket` | everything else: the default | implement → checks ⇄ fix → review → resolve |
-| `thorough-ticket` | work where a mistake is expensive | implement → checks ⇄ fix → review → second review → resolve |
+| `thorough-ticket` | work where a mistake is expensive | implement → checks ⇄ fix → review of the criteria → review of the code → resolve |
 | `versions-ticket` | larger work, step by step within a time budget | next version → checks ⇄ fix → audit → next version … → resolve |
 
 The default, and the one for larger work:

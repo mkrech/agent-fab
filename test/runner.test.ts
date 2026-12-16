@@ -276,20 +276,22 @@ describe("WorkflowRunner", () => {
 
   it("runs the bundled thorough-ticket: one session to build, a fresh one for each review", async () => {
     const changes = 'Memory is still missing.\n{"outcome": "succeeded", "preferred_next_label": "Changes", "context_updates": {"review_notes": "add MR"}}';
-    const { runner, rec } = thorough({ llm: { review: [changes, APPROVE], second_review: [APPROVE] }, commands: { checks: [0, 1, 0] } });
+    // longer than the hand-over: its end, with the notes, must get through
+    const breaks = `${"Looked at everything. ".repeat(400)}\n{"outcome": "succeeded", "preferred_next_label": "Changes", "context_updates": {"second_review_notes": "crashes on an empty MR"}}`;
+    const { runner, rec } = thorough({ llm: { review: [changes, APPROVE], second_review: [breaks, APPROVE] }, commands: { checks: [0, 1, 0] } });
     const final = await runner.run();
     assert.equal(final.status, "succeeded", final.error);
     assert.deepEqual(
       final.history.map((s) => `${s.nodeId}:${s.status}`),
       [
-        "start:succeeded", "implement:succeeded", "checks:succeeded", "review:succeeded",
+        "start:succeeded", "implement:succeeded", "checks:succeeded", "review:succeeded", "second_review:succeeded",
         "implement:succeeded", "checks:failed", "fix:succeeded", "checks:succeeded", "review:succeeded", "second_review:succeeded",
         "resolve:succeeded", "exit:succeeded",
       ],
     );
     assert.equal(final.context.review_notes, "add MR");
     // implement and fix share the thread "impl" (one session), each review opens its own
-    assert.deepEqual(rec.sessionsOpened, ["implement", "review", "review", "second_review"]);
+    assert.deepEqual(rec.sessionsOpened, ["implement", "review", "second_review", "review", "second_review"]);
     const prompts = (id: string) => rec.prompts.filter((p) => p.nodeId === id);
     assert.equal(prompts("implement")[1]!.options, prompts("implement")[0]!.options, "second pass in the same session");
     assert.notEqual(prompts("review")[1]!.options, prompts("review")[0]!.options);
@@ -297,7 +299,8 @@ describe("WorkflowRunner", () => {
     assert.match(prompts("review")[0]!.text, /Context from the run so far[\s\S]*Last response from implement/, "a review gets the preamble");
     assert.match(prompts("review")[0]!.text, /## Routing/);
     // what the review found and the failed check reach the running session via the delta block
-    assert.match(prompts("implement")[1]!.text, /New since your last stage[\s\S]*review \(agent\): succeeded[\s\S]*add MR/);
+    assert.match(prompts("implement")[1]!.text, /New since your last stage[\s\S]*review \(agent\): succeeded[\s\S]*Response from review:[\s\S]*add MR[\s\S]*Response from second_review:[\s\S]*crashes on an empty MR/);
+    assert.ok(prompts("implement")[1]!.text.length < 12_000, "the long answer is cut in the middle");
     assert.match(prompts("fix")[0]!.text, /New since your last stage[\s\S]*checks \(command\): failed/);
     // commands and sessions know run and base branch, under both names: AGENT_FAB_* and, for
     // scripts written for pi-fab, PI_FAB_*

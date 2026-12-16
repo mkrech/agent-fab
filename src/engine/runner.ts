@@ -3,7 +3,7 @@
 // ordering, context, visit counters, retries, human gates and cancellation.
 
 import { randomUUID } from "node:crypto";
-import { buildGate, matchOption } from "../workflow/human.ts";
+import { buildGate, edgeMatchesLabel, matchOption } from "../workflow/human.ts";
 import { type Workflow, type WorkflowEdge, type WorkflowNode, agentOf, bool, graphAttrs, int, outgoing, parseDuration, startNode, str } from "../workflow/model.ts";
 import { type Outcome, type RoutingDirective, extractDirective } from "../workflow/routing.ts";
 import { type StageOutcome, retryTarget, selectNext } from "../workflow/select.ts";
@@ -305,6 +305,10 @@ export class WorkflowRunner {
           if (result.outcome.preferredLabel !== undefined) this.state.context.preferred_label = result.outcome.preferredLabel;
           else delete this.state.context.preferred_label;
         }
+        // for an edge further on that depends on this verdict, e.g. of the first of two reviews
+        const label = result.outcome.preferredLabel;
+        if (label === undefined) delete this.state.context[`internal.label.${node.id}`];
+        else this.state.context[`internal.label.${node.id}`] = outgoing(this.workflow, node.id).find((e) => edgeMatchesLabel(e, label))?.label ?? label;
         stage.route = selection.reason;
         if (result.summary !== undefined) stage.summary = result.summary;
         if (result.model !== undefined) stage.model = result.model;
@@ -977,7 +981,7 @@ export class WorkflowRunner {
       // new session; after a lost thread session, as in Fabro, with a detailed summary
       const house = innermostHouse(node);
       const sub = house ? { name: this.workflow.subflows?.get(house)?.name ?? house, goal: this.templateScope(true, node).goal ?? this.state.goal } : undefined;
-      head.push(buildPreamble(this.state, resumeToken ? "summary:high" : fidelity, sub));
+      head.push(buildPreamble(this.state, resumeToken ? "summary:high" : fidelity, sub, resumeToken ? (saved?.lastIndex ?? stageIndex) + 1 : undefined));
     } else {
       // everything since this thread's last stage (also across a restart)
       const delta = buildDelta(this.state, (saved?.lastIndex ?? stageIndex) + 1, stageIndex);

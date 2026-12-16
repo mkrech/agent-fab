@@ -9,4 +9,6 @@ Ticket: `{{ inputs.ticket }}` (a Markdown file in this repo, written by /to-tick
 5. Write or extend tests for every acceptance criterion and run them.
 6. In the ticket file, tick each acceptance criterion you met (`- [ ]` → `- [x]`). Change nothing else in the ticket: the workflow sets its Status at the end.
 
+If a review above asked for changes, the ticket is built already: fix everything the reviews list, with a test where one was missing, and leave the rest as it is.
+
 At the end, list the acceptance criteria with how each is met (test or change), and anything you could not meet.
