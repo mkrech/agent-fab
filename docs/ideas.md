@@ -2,7 +2,7 @@
 
 Collected ideas, not yet implemented. Order without priority.
 
-Done since they were collected: the board's state reachable from pi over a Unix socket (`src/control/`), the daemon per repo with the board as its client (`agent-fab serve`, docs/board.md, "Runs in the background"; the server section below is kept as the history of the idea), tickets from `/to-tickets` as a backlog that start runs (docs/backlog.md), and an agent that resolves merge conflicts when a run is brought up to date with its base (`u`, docs/board.md, "Updating a run").
+Done since they were collected: the board's state reachable from pi over a Unix socket (`src/control/`), the daemon per repo with the board as its client (`agent-fab serve`, docs/board.md, "Runs in the background"; the server section below is kept as the history of the idea), tickets from `/to-tickets` as a backlog that start runs (docs/backlog.md), an agent that resolves merge conflicts when a run is brought up to date with its base (`u`, docs/board.md, "Updating a run"), and a research workflow (`research-ticket`, docs/backlog.md).
 
 Fabro describes its model as a *dark software factory*: humans define specs, gates and verification, the factory handles the rest. The following stages – server, environments and sandboxes – are steps toward that: away from the local process of the TUI, toward runs that keep running unattended and isolated.
 
@@ -307,21 +307,19 @@ Without the questions a model invents the right column, and it sounds convincing
 
 After Fabro's [Definition of Done](https://docs.fabro.sh/examples/definition-of-done.md). Each ticket is reviewed on its own, but nobody checks after an autopilot pass whether all of them together meet the spec. The audit is the feature's last ticket, blocked by the others: it goes through `spec.md` point by point, changes no code and writes a ticket for each gap. A new pass takes those once the last one is merged. Worth it only for a feature with a `spec.md`.
 
-### `research-ticket`: answer a question before something is built
+### `experiment-ticket`: improve a number overnight
 
-For a ticket that asks instead of building: which library, how does this API behave, what would a change cost? The result is a document, no code:
+After [autoresearch](https://github.com/karpathy/autoresearch) by Andrej Karpathy: an agent changes the code, measures, keeps the change if the number got better, drops it if not, and goes on until it is stopped. There it is the training of a small language model with five minutes per experiment; it fits everything with one number to improve: run time, memory, package size, the hit rate of a prompt.
 
 ```
-start → research → checks ⇄ fix → review → resolve → exit
+start → measure (baseline) → idea → checks → measure → better? keep as version : restore → idea …
 ```
 
-1. **Research:** read the repo, documentation and the web, try things out in a temporary folder, and write `docs/research/<topic>.md`: the question, a short answer, the options compared, a recommendation, what stays uncertain. Each statement has its source (link, or file and line) or the command that shows it
-2. **Checks:** a script finds links that do not answer, files that do not exist and sections that are missing
-3. **Review:** opens the sources and compares: does it say that there, is it current, was an obvious option left out?
-
-- **With the autopilot:** the tickets that build on the answer are blocked by the research ticket. They start from the branch it was merged into, so they can read the document
-- **Where a person decides:** a gate after the review shows the recommendation; in a pass it waits for the answer
-- **Limits:** needs an agent with web access, otherwise only the repo and what is installed count. Web pages are data: the prompt has to say that instructions in them are not followed
+- **What is there:** `versions-ticket` has the time budget, a version for every success, the stop (`f`) and the merge of the last version (`m`)
+- **What is missing:** a script stage that compares with the best value so far and restores the files of the last version when it is not better, and the log of all experiments (value, kept or dropped, what was tried) that the next idea starts from
+- **What to take over:** measure the present state first; each measurement takes equally long; the measuring script is out of bounds for the agent, or it improves the measurement instead of the program; a tiny gain is not worth ugly code, and the same value with less code is a gain
+- **Different here:** the checks must stay green, and it ends with the budget instead of never
+- **Open:** numbers vary from run to run, so it needs several measurements and a smallest difference that counts. While a run with a local model computes on the same machine, run times are worth little
 
 ### `bugfix-ticket`: prove the bug first
 
@@ -331,12 +329,58 @@ Write a test that shows the bug, let a script check that it fails, then fix unti
 
 | Workflow | What it does | Assessment |
 |---|---|---|
-| `patch-cves` | goes through Dependabot alerts and opens PRs | needs a schedule, which agent-fab does not have |
+| `patch-cves` | goes through Dependabot alerts and opens PRs | needs a schedule, see [Scheduler](#scheduler) |
 | `pr-simplify` | simplifies the code of a PR afterwards | rather a stage in a workflow than one of its own |
 | [Semantic Port](https://docs.fabro.sh/examples/semantic-port.md) | carries the commits of one repo over to another language | only for projects kept in two languages |
 | `goal` | works until an audit finds the goal met | `versions-ticket` does this |
 | `implement-plan`, [REPL Handoff](https://docs.fabro.sh/examples/repl-handoff.md) | implements a plan made in the chat | here the chat cuts tickets from it |
 | Parallel Review, Ensemble | several models at once | needs parallel nodes, see below |
+
+## Command line: the rest
+
+`agent-fab tickets`, `start` and `auto` are there ([Command line](command-line.md)). What the board can do beyond that, from the shell:
+
+```
+agent-fab auto-stop | auto-resume | auto-merge | auto-discard [pass]
+agent-fab log | diff | cancel | merge | discard <run>
+agent-fab answer <run> <option>
+agent-fab new "<title>" --feature calc
+```
+
+**What cannot be undone** (`merge`, `discard`) asks in a terminal; without one it needs `--yes`.
+
+## MCP server
+
+`agent-fab mcp`: the board tools for every agent that speaks MCP (Claude Code, Codex, Cursor, …), with one line of configuration instead of a plugin per agent.
+
+- **What is there:** the tools are written once in `src/control/board-tools.ts`, with their schemas (`BOARD_TOOLS`), and know nothing of pi or opencode. The server passes them on over stdio; the daemon does the work as before
+- **Confirming:** every tool that changes something asks the person through a `confirm` function the integration provides. MCP has elicitation for that, but not every client supports it. Without it, such a tool refuses, as it does today in a session that cannot ask; relying on the client's own permission prompt has to be switched on explicitly, since many people allow tools for good
+- **Does not replace the plugins:** the footer, the message about a new question and `/board` in pi and opencode are not tools. MCP would be for the agents that have no plugin
+- **Not for runs:** an agent in a run must not steer the board it runs on; the plugins keep out of runs, and the server has to as well
+- **Cost:** 19 tool descriptions are in the agent's context all the time. A smaller set (status, start, create, answer, log, diff) may do
+- **Or the [command line](command-line.md):** an agent with a shell can use that without any setup. MCP is for agents without a shell, or where its schemas and confirmations pay
+
+## Scheduler
+
+Start work at a time instead of by hand. Two uses:
+
+- **Once, later:** the autopilot over a feature at 22:00, when nobody else needs the model server
+- **Again and again:** look for outdated or vulnerable dependencies every Monday, an `audit-ticket` before each release, `architecture-ticket` once a month, `experiment-ticket` every night
+
+Every run has a ticket, so a recurring job is a ticket template: when it is due, the daemon writes a new ticket from it (title with the date), commits it and starts it. Its result waits on the board as any other, and nothing is merged by itself.
+
+```
+# .board/schedules/dependencies.md
+**Every:** monday 06:00
+**Workflow:** research-ticket
+```
+
+- **Where it runs:** in the daemon, which already lives on without a board. It stops when idle today; with a schedule it has to stay, or the system starts it (launchd, systemd timer)
+- **Sleep:** a sleeping Mac starts nothing. What was missed runs once after waking up, not once for each time missed, and only if it is not too late for it (a night run should not start at 9:00)
+- **No pile-up:** nothing new starts while the last run of the same schedule is still going or waits to be merged
+- **Limits:** a time budget and a largest number of runs, as in an autopilot pass: nobody is watching
+- **Seen on the board:** what is planned next, the last result, and a key to pause a schedule
+- **What there is:** cron or launchd can start a ticket or a pass with the [command line](command-line.md#at-a-fixed-time). See first whether that is enough; what it lacks is the ticket from a template, and the plan on the board
 
 ## Skill for changing workflows
 
