@@ -12,7 +12,11 @@ todo=$(awk '
   fence { next }
   /^## / { on = ($0 ~ /^## Points/); gap = 0; next }
   on && /^### / { gap = (tolower($2) ~ /^(gap|open)[^a-z]*$/); next }
-  on && gap && /^\**Tickets?:/ { gsub(/[^0-9]+/, "\n"); print }' "$audit" | grep -E '^[0-9]+$' | sort -un | paste -sd, - | sed 's/,/, /g') || true
+  on && gap && /^[ \t*_-]*Tickets?[*_]*:/ {
+    sub(/^[^:]*:/, "")
+    k = split($0, part, /,|;|&| and /)
+    for (i = 1; i <= k; i++) if (match(part[i], /[0-9]+/)) print substr(part[i], RSTART, RLENGTH)
+  }' "$audit" | grep -E '^[0-9]+$' | sort -un | paste -sd, - | sed 's/,/, /g') || true
 if [ -z "$todo" ]; then
   echo "No gap: the feature does what its spec promises, as far as the audit could check"
   exit 0

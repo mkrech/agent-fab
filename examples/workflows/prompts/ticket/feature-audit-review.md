@@ -4,7 +4,7 @@ The audit was written by a model that likes to find things done. Do not judge ho
 
 1. Try to prove each `met` wrong. Take the point apart: every thing it names, every "all", "always" and "each". Look for the one input, order or second call for which it does not hold, and run it. The proof in the audit shows the easy case; take another one.
 2. Run each `gap`: does it happen, and does the spec really ask for it? Would its ticket close it, and can its criteria be checked by someone who has not read the audit?
-3. Is an `unchecked` or `none` an excuse? Try what can be tried.
+3. Is an `unchecked` or `none` an excuse? Try what can be tried. Does the ticket of an `open` or `declined` really cover the whole gap?
 4. Read the text of the spec between the lists: is there a promise the audit left out?
 5. Use the program across its tickets: what one part writes, the other reads.
 

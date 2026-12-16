@@ -1,6 +1,6 @@
 # Audit a feature against its spec
 
-Ticket: `{{ inputs.ticket }}` (a Markdown file in this repo). The feature's tickets were built and reviewed one by one. You find out whether all of them together do what the spec promises. The output above names the spec, the place of your audit and the tickets that are still open. You change no code.
+Ticket: `{{ inputs.ticket }}` (a Markdown file in this repo). The feature's tickets were built and reviewed one by one. You find out whether all of them together do what the spec promises. The output above names the spec, the place of your audit, the tickets that are still open and those a person declined. You change no code.
 
 1. Read the spec, `spec.md` of the feature, and its tickets. Read `GLOSSARY.md` and ADRs under `docs/adr/` if they exist.
 2. Run the checks (`.board/check.sh`) and get the program to run.
@@ -35,6 +35,7 @@ The verdicts:
 - `met`: you tried it and it does what the point says, all of it. That a ticket is resolved or a test exists proves nothing by itself. For a point that cannot be run, such as a decision about the structure, the proof is the place in the code (`src/app.py:12`)
 - `gap`: something of it is missing or does something else. Partly met is a gap. `Ticket:` names the ticket you write for it
 - `open`: missing, but an open ticket covers it already. `Ticket:` names that one; write no new one
+- `declined`: missing, and a ticket for exactly this is in the list of declined ones above: a person decided against it. `Ticket:` names that one; write no new one
 - `unchecked`: you could not find out here. `Reason:` says why and what it would take
 - `none`: nothing to check, such as background or what the spec leaves out of scope. `Reason:` in a few words
 

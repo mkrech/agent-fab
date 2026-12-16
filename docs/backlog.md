@@ -46,7 +46,7 @@ A ticket that should not run the default says so in a line of its own, best belo
 - **Web access:** opencode has a web search of its own. pi needs an extension for it (one that offers a search and a fetch tool; agent-fab loads pi's extensions). Without a search the document says so under "Uncertain".
 - **Privacy:** the search queries go to the search provider, also with a local model. Keep what is confidential out of the ticket.
 
-`audit-ticket` goes through `.scratch/<feature>/spec.md` point by point, tries each on the running program, and writes `audit.md` next to it: every point word for word, with a verdict (met, gap, open, unchecked, none) and the command that shows it. Each gap gets a ticket. A script checks that no list item of the spec is left out and that nothing else changed; the review tries to prove each `met` wrong. Without a `spec.md` the run fails at once.
+`audit-ticket` goes through `.scratch/<feature>/spec.md` point by point, tries each on the running program, and writes `audit.md` next to it: every point word for word, with a verdict (met, gap, open, declined, unchecked, none) and the command that shows it. Each gap gets a ticket. A script checks that no list item of the spec is left out and that nothing else changed (what the spec promises in plain text is left to the agents, so a list is the safer form); the review tries to prove each `met` wrong. Without a `spec.md` the run fails at once.
 
 ```
 # 06: Audit the feature
@@ -61,7 +61,7 @@ A ticket that should not run the default says so in a line of its own, best belo
 ```
 
 - **When it runs:** last, so block it by the feature's other tickets. In an autopilot pass it sees what the pass has built so far. A point that an open ticket covers is marked `open` and gets no second one.
-- **After it:** read `audit.md` (`D` shows it) and merge. Only then are the new tickets in the backlog; delete the ones you do not want. If something was missing, there is also a ticket for the next audit, blocked by the others, so `A` on the feature closes the gaps and audits again.
+- **After it:** read `audit.md` (`D` shows it) and merge. Only then are the new tickets in the backlog. Set the status of one you do not want to `wontfix` instead of deleting it: the next audit waits for its number, and takes the gap for decided. If something was missing, there is also a ticket for the next audit, blocked by the others, so `A` on the feature closes the gaps and audits again.
 
 ## From spec to code
 

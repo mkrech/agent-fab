@@ -430,13 +430,13 @@ describe("audit-ticket", () => {
   const GAP_PATH = `${DIR}/issues/04-say-error.md`;
   const run = (agent: Agent, repo = auditRepo(), outputs: string[] = []) => runTicket("audit-ticket", agent, repo, outputs, AUDIT_TICKET);
   /** What the check says about an audit and other files the agent wrote (fixed afterwards); "" if it was content */
-  const complaint = async (text: string, also: Record<string, string> = {}, repo = auditRepo()) => {
+  const complaint = async (text: string, also: Record<string, string> = {}, repo = auditRepo(), fixed = audit(ADD, ERRORS, OFFLINE)) => {
     const outputs: string[] = [];
     const { run: state, stages } = await run((node, _visit, cwd) => {
       if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: text, ...also });
       if (node === "fix") {
         git(cwd, "reset", "-q", "--hard", "main");
-        files(cwd, { [`${DIR}/audit.md`]: audit(ADD, ERRORS, OFFLINE) });
+        files(cwd, { [`${DIR}/audit.md`]: fixed });
       }
       return node === "review" ? APPROVE : "done";
     }, repo, outputs);
@@ -455,7 +455,7 @@ describe("audit-ticket", () => {
     assert.equal(status, "resolved");
     assert.match(outputs[0]!, /Open ticket: \.scratch\/calc\/issues\/02-errors\.md \(ready-for-agent\)/);
     assert.doesNotMatch(outputs[0]!, /01-add|03-audit/);
-    assert.match(outputs[1]!, /3 points: 2 met, 0 gap, 0 open, 1 unchecked, 0 none; 0 new ticket/);
+    assert.match(outputs[1]!, /3 points: 2 met, 0 gap, 0 open, 0 declined, 1 unchecked, 0 none; 0 new ticket/);
     assert.ok(!existsSync(join(state.worktree, `${DIR}/issues/04-audit-calc-again.md`)));
   });
 
@@ -485,7 +485,7 @@ describe("audit-ticket", () => {
 
   it("sends an audit back that leaves out a point of the spec, but not for an example in code", async () => {
     const output = await complaint(audit(ADD, OFFLINE));
-    assert.match(output, /not in the audit, word for word: Says error for/);
+    assert.match(output, /no block of its own in the audit that quotes it word for word: Says error for letters/);
     assert.doesNotMatch(output, /an example|Adds two/);
   });
 
@@ -515,6 +515,75 @@ describe("audit-ticket", () => {
   it("wants tickets the board can read", async () => {
     const output = await complaint(audit(ADD, GAP, OFFLINE), { [GAP_PATH]: "# Say error\n\nStatus: open\n" });
     for (const part of [/does not begin with "# 04: <title>"/, /no line "\*\*Status:/, /no line "\*\*Blocked by:/, /no acceptance criterion/]) assert.match(output, part);
+  });
+
+  it("finds a short point left out that is part of a longer one, and one that is there twice", async () => {
+    const repo = auditRepo("# Calc\n\n- Adds\n- Adds two numbers\n- Says error\n- Says error\n");
+    const output = await complaint(audit(ADD, point("met", "Says error", "Proof: `calc a b` → error")), {}, repo, audit(
+      point("met", "Adds", "Proof: `x`"), ADD, point("met", "Says error", "Proof: `x`"), point("met", "Says error", "Proof: `x`"),
+    ));
+    assert.match(output, /word for word: Adds$/m);
+    assert.match(output, /word for word: Says error$/m);
+    assert.doesNotMatch(output, /Adds two numbers/);
+  });
+
+  it("wants the whole point, also the lines it goes on in", async () => {
+    assert.match(await complaint(audit(ADD, point("met", "Says `error` for", "Proof: `calc a b` → error"), OFFLINE)), /word for word: Says error for letters/);
+  });
+
+  it("reads the lines of a point however they are set, and a ticket with its title", async () => {
+    const points = [
+      point("met", "Adds two numbers", "- **Proof**: `calc 2 3` → 5"),
+      point("gap", "Says error for letters", "**Proof:** `calc a b` → NaN\n- **Ticket**: 04 – Say error (story 2)"),
+      point("unchecked", "Runs offline", "**Reason**: no network to cut"),
+    ];
+    const { run: state, stages } = await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(...points), [GAP_PATH]: gapTicket });
+      return node === "review" ? APPROVE : "done";
+    });
+    assert.deepEqual(stages, ["start", "spec", "inspect", "points", "review", "again", "resolve", "exit"]);
+    const next = (await loadTickets(state.worktree)).find((t) => t.number === "05")!;
+    assert.deepEqual(next.blockedBy, ["04"]);
+  });
+
+  it("wants a number of its own for each new ticket", async () => {
+    const output = await complaint(audit(ADD, GAP.replace("04", "02"), OFFLINE), { [`${DIR}/issues/02-a-second.md`]: gapTicket.replace("04", "02") });
+    assert.match(output, /number 02 is taken by .*02-errors\.md/);
+  });
+
+  it("counts a ticket as done however its status is written", async () => {
+    const repo = auditRepo();
+    files(repo, { [`${DIR}/issues/02-errors.md`]: "# 02: Errors\n\nStatus: `Resolved`\n" });
+    git(repo, "commit", "-qam", "done");
+    const outputs: string[] = [];
+    await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD, ERRORS, OFFLINE) });
+      return node === "review" ? APPROVE : "done";
+    }, repo, outputs);
+    assert.doesNotMatch(outputs[0]!, /Open ticket/);
+  });
+
+  it("says so when the spec has no list to check against", async () => {
+    const outputs: string[] = [];
+    await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD) });
+      return node === "review" ? APPROVE : "done";
+    }, auditRepo("# Calc\n\nAdds two numbers.\n"), outputs);
+    assert.match(outputs[1]!, /The spec has no list: whether a point is left out is the review's part/);
+  });
+
+  it("takes a declined gap for decided: the next audit is not blocked by it", async () => {
+    const outputs: string[] = [];
+    const repo = auditRepo();
+    files(repo, { [`${DIR}/issues/02-errors.md`]: "# 02: Errors\n\n**Status:** wontfix\n" });
+    git(repo, "commit", "-qam", "declined");
+    const { stages } = await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD, point("declined", "Says error for letters", "Ticket: 02"), OFFLINE) });
+      return node === "review" ? APPROVE : "done";
+    }, repo, outputs);
+    assert.deepEqual(stages, ["start", "spec", "inspect", "points", "review", "again", "resolve", "exit"], outputs[1]);
+    assert.match(outputs[0]!, /Declined ticket: .*02-errors\.md/);
+    assert.match(await complaint(audit(ADD, point("declined", "Says error for letters", "Ticket: 02"), OFFLINE)), /declined.*02-errors\.md, whose status is not wontfix/);
   });
 
   it("takes no change to the code, the spec or other tickets", async () => {

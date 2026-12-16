@@ -62,6 +62,6 @@
   <text x="520" y="196" text-anchor="middle" class="l">a session of its own:</text>
   <text x="520" y="211" text-anchor="middle" class="l">tries to prove</text>
   <text x="520" y="226" text-anchor="middle" class="l">each verdict wrong</text>
-  <text x="28" y="300" text-anchor="start" class="l">audit.md: every point of spec.md word for word, its verdict (met, gap, open, unchecked, none), and the command that shows it.</text>
+  <text x="28" y="300" text-anchor="start" class="l">audit.md: every point of spec.md word for word, its verdict (such as met or gap), and the command that shows it.</text>
   <text x="28" y="318" text-anchor="start" class="l">Not shown: without a spec.md the run fails at once; if something is missing, it also writes the ticket for the next audit.</text>
 </svg>
