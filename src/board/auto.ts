@@ -116,6 +116,16 @@ export interface AutoPass {
   only?: string[];
 }
 
+/** Why a pass passes a ticket over, in short; `elsewhere`: merged in or requested by another pass, or no workflow can run it */
+export type SkipKind = "elsewhere" | "not ready" | "not committed" | "blocked" | "own run";
+
+/** A ticket a pass passes over, and why */
+export interface Skipped {
+  ticket: Ticket;
+  reason: string;
+  kind: SkipKind;
+}
+
 /** What a pass would do, before it starts: the tickets in the order they would run, and the others */
 export interface AutoPreview {
   feature: string;
@@ -125,7 +135,9 @@ export interface AutoPreview {
   hours: number;
   /** Planned as if each ticket merges (a failure stops the pass earlier) */
   order: { id: string; number: string; title: string; workflow?: string }[];
-  skipped: { id: string; number: string; title: string; reason: string }[];
+  skipped: { id: string; number: string; title: string; reason: string; kind: SkipKind }[];
+  /** Ready too, but the pass ends before them: the numbers of the tickets over maxTickets */
+  beyond: string[];
   /** The open pass that merged no ticket: starting discards it first (see emptyPass) */
   replaces?: { id: string; branch: string };
   /** The chosen tickets (ids), if the pass runs only these */
@@ -157,29 +169,29 @@ export function chooseNextTicket(
   /** Tickets merged in another pass or waiting in its request: why (see heldTickets) */
   held: ReadonlyMap<string, string> = new Map(),
   only?: ReadonlySet<string>,
-): { next?: Ticket; skipped: { ticket: Ticket; reason: string }[] } {
+): { next?: Ticket; skipped: Skipped[] } {
   const tickets = all
     .filter((t) => t.feature === feature && (!only || only.has(t.id)))
     .sort((a, b) => Number(a.number) - Number(b.number) || a.number.localeCompare(b.number));
-  const skipped: { ticket: Ticket; reason: string }[] = [];
+  const skipped: Skipped[] = [];
   const skippedNumbers = new Set<string>();
   for (const t of tickets) {
     if (isDone(t) || merged.has(t.id)) continue;
-    const skip = (reason: string) => {
-      skipped.push({ ticket: t, reason });
+    const skip = (kind: SkipKind, reason: string) => {
+      skipped.push({ ticket: t, reason, kind });
       skippedNumbers.add(t.number);
     };
     const elsewhere = held.get(t.id);
     if (elsewhere) {
-      skip(elsewhere);
+      skip("elsewhere", elsewhere);
       continue;
     }
     if (t.state === "waiting") {
-      skip(t.status ? `Status ${t.status}, not ready-for-agent` : "no Status, not ready-for-agent");
+      skip("not ready", t.status ? `Status ${t.status}, not ready-for-agent` : "no Status, not ready-for-agent");
       continue;
     }
     if (t.uncommitted) {
-      skip("not committed: runs see only committed files");
+      skip("not committed", "not committed: runs see only committed files");
       continue;
     }
     const open = t.openBlockers.filter((n) => !merged.has(`${feature}/${n}`));
@@ -187,6 +199,7 @@ export function chooseNextTicket(
       const passed = open.filter((n) => skippedNumbers.has(n));
       const outside = only ? open.filter((n) => !only.has(`${feature}/${n}`)) : [];
       skip(
+        "blocked",
         outside.length > 0
           ? `blocked by ${open.join(", ")} (${outside.join(", ")} not in this pass)`
           : passed.length > 0
@@ -197,7 +210,7 @@ export function chooseNextTicket(
     }
     const run = runForTicket(t, runs);
     if (run) {
-      skip(`has run ${run.id} (${run.status}) of its own`);
+      skip("own run", `has run ${run.id} (${run.status}) of its own`);
       continue;
     }
     return { next: t, skipped };
@@ -218,7 +231,7 @@ export function planPass(
   held: ReadonlyMap<string, string> = new Map(),
   inPass: Iterable<string> = [],
   only?: ReadonlySet<string>,
-): { order: Ticket[]; skipped: { ticket: Ticket; reason: string }[] } {
+): { order: Ticket[]; skipped: Skipped[] } {
   const merged = new Set<string>(inPass);
   const order: Ticket[] = [];
   for (;;) {
@@ -288,13 +301,24 @@ export function emptyPass(p: AutoPass): boolean {
   return !p.closed && p.status !== "running" && !p.tickets.some((t) => t.result === "merged");
 }
 
-/** The plan of a pass in words, for the confirmation before it starts */
+/** How many skipped tickets describePlan tells the reasons of */
+const MOST_SKIPPED = 10;
+
+/** "48, 49, 50 and 12 more" */
+export function someNumbers(numbers: readonly string[], most = 10): string {
+  return numbers.length > most ? `${numbers.slice(0, most).join(", ")} and ${numbers.length - most} more` : numbers.join(", ");
+}
+
+/** The plan of a pass in words, for the confirmation before it starts in pi or opencode (the board: AutopilotDialog) */
 export function describePlan(plan: AutoPreview): string[] {
-  const skipped = plan.skipped.map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
+  // a feature may have any number of tickets that are not ready, and this text does not scroll everywhere
+  const skipped = plan.skipped.slice(0, MOST_SKIPPED).map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
+  if (plan.skipped.length > MOST_SKIPPED) skipped.push(`  and ${plan.skipped.length - MOST_SKIPPED} more`);
   return [
     `Autopilot over ${plan.feature}${plan.only ? `, only the ${plan.only.length} chosen ticket(s)` : ""}, one ticket after another (if each succeeds):`,
     ...plan.order.map((t) => `  ${t.number} ${t.title}${t.workflow ? ` · ${t.workflow}` : ""}`),
     ...(skipped.length ? ["Not run:", ...skipped] : []),
+    ...(plan.beyond?.length ? [`Over the limit of ${plan.maxTickets}, not run either: ${someNumbers(plan.beyond)}`] : []),
     ...(plan.replaces ? [`Pass ${plan.replaces.id} merged no ticket: it is discarded first (its branch ${plan.replaces.branch} is deleted).`] : []),
     `Each run that resolves its ticket is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
     `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
@@ -495,15 +519,17 @@ export class AutoPilot {
   /** What a pass over the feature would do now, without starting it */
   async preview(feature: string, options: AutoStartOptions = {}): Promise<AutoPreview> {
     const { maxTickets, hours, from, tickets, replaces, only } = await this.check(feature, options);
-    const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets, await this.notRunnable(tickets), [], only ? new Set(only) : undefined);
+    // planned without the limit, so that the plan also tells which ready tickets it leaves out
+    const { order, skipped } = planPass(tickets, feature, this.manager.list(), Number.POSITIVE_INFINITY, await this.notRunnable(tickets), [], only ? new Set(only) : undefined);
     const brief = (t: Ticket) => ({ id: t.id, number: t.number, title: t.title });
     return {
       feature,
       from,
       maxTickets,
       hours,
-      order: order.map((t) => ({ ...brief(t), ...(t.workflow ? { workflow: t.workflow } : {}) })),
-      skipped: skipped.map((s) => ({ ...brief(s.ticket), reason: s.reason })),
+      order: order.slice(0, maxTickets).map((t) => ({ ...brief(t), ...(t.workflow ? { workflow: t.workflow } : {}) })),
+      skipped: skipped.map((s) => ({ ...brief(s.ticket), reason: s.reason, kind: s.kind })),
+      beyond: order.slice(maxTickets).map((t) => t.number),
       ...(replaces ? { replaces: { id: replaces.id, branch: replaces.branch } } : {}),
       ...(only ? { only } : {}),
     };
