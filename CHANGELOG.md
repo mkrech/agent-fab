@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: the README shows the workflows `implement-ticket` and `versions-ticket` as drawings
+
 ## [0.16.3] - 2026-12-16
 
 - Added: the plan of an autopilot pass names the ready tickets it leaves out because of its limit, also in pi and opencode
