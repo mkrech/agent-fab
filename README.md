@@ -78,7 +78,7 @@ All keys are in [The board](https://github.com/mkrech/agent-fab/blob/main/docs/b
 
 ## Workflows
 
-A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships four, and each ticket can name the one it runs:
+A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships five, and each ticket can name the one it runs:
 
 | Workflow | For | Flow |
 |---|---|---|
@@ -86,8 +86,9 @@ A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, s
 | `implement-ticket` | everything else: the default | implement → checks ⇄ fix → review → resolve |
 | `thorough-ticket` | work where a mistake is expensive | implement → checks ⇄ fix → review of the criteria → review of the code → resolve |
 | `versions-ticket` | larger work, step by step within a time budget | next version → checks ⇄ fix → audit → next version … → resolve |
+| `research-ticket` | a question to answer before something is built | research → check of the sources ⇄ fix → review → resolve; a document, no code |
 
-The default, the one for work where a mistake is expensive, and the one for larger work:
+The default, the one for work where a mistake is expensive, the one for larger work, and the one for a question:
 
 ![implement-ticket: implement, checks with a fix loop, a review that approves or sends the work back with its notes, then the ticket is resolved and the run waits to be merged](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/implement-ticket.svg)
 
@@ -95,7 +96,9 @@ The default, the one for work where a mistake is expensive, and the one for larg
 
 ![versions-ticket: next version, checks with a fix loop where every green check is a version, an audit that asks for the next version until the ticket is done or the time is up](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/versions-ticket.svg)
 
-`agent-fab init` copies all four into `.board/workflows/`, where you adapt them or add your own. Syntax and details: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
+![research-ticket: research in the repo and on the web writes one document, a script checks its sources with a fix loop, a review opens every source and approves or sends the work back with its notes, then the ticket is resolved and the run waits to be merged](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/research-ticket.svg)
+
+`agent-fab init` copies all five into `.board/workflows/`, where you adapt them or add your own. Syntax and details: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
 
 ## Documentation
 
@@ -107,6 +110,7 @@ The default, the one for work where a mistake is expensive, and the one for larg
 | [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, imports, checks, versions and time budget, models, pi resources |
 | [Pull and merge requests](https://github.com/mkrech/agent-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix |
 | [Autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md) | working through a feature's tickets unattended on a collection branch |
+| [Command line](https://github.com/mkrech/agent-fab/blob/main/docs/command-line.md) | `agent-fab tickets`, `start` and `auto` for scripts and cron, with exit codes and JSON |
 | [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets, merging, discarding and cancelling runs from a pi chat |
 | [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) | running stages with opencode, and the opencode plugin: board tools, status line and `/board` in opencode |
 | [Development](https://github.com/mkrech/agent-fab/blob/main/docs/development.md) | architecture, tests, source layout |

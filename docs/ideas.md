@@ -2,7 +2,7 @@
 
 Collected ideas, not yet implemented. Order without priority.
 
-Done since they were collected: the board's state reachable from pi over a Unix socket (`src/control/`), the daemon per repo with the board as its client (`agent-fab serve`, docs/board.md, "Runs in the background"; the server section below is kept as the history of the idea), tickets from `/to-tickets` as a backlog that start runs (docs/backlog.md), and an agent that resolves merge conflicts when a run is brought up to date with its base (`u`, docs/board.md, "Updating a run").
+Done since they were collected: the board's state reachable from pi over a Unix socket (`src/control/`), the daemon per repo with the board as its client (`agent-fab serve`, docs/board.md, "Runs in the background"; the server section below is kept as the history of the idea), tickets from `/to-tickets` as a backlog that start runs (docs/backlog.md), an agent that resolves merge conflicts when a run is brought up to date with its base (`u`, docs/board.md, "Updating a run"), and a research workflow (`research-ticket`, docs/backlog.md).
 
 Fabro describes its model as a *dark software factory*: humans define specs, gates and verification, the factory handles the rest. The following stages – server, environments and sandboxes – are steps toward that: away from the local process of the TUI, toward runs that keep running unattended and isolated.
 
@@ -275,6 +275,113 @@ Workaround without ACP: `opencode run "…"` or `kiro-cli chat --no-interactive 
 
 First step: a manual test whether the installed versions offer `acp` and which methods they support (`initialize`, a short prompt over stdin).
 
+## More ticket workflows
+
+Every run has a ticket, so a new workflow takes one, too. Each one more makes the choice in the dialog of `s` harder: it has to do something the others cannot, not be a variant of one.
+
+### `architecture-ticket`: document the architecture with arc42
+
+[arc42](https://arc42.org) has a fixed outline of 12 sections, which a workflow can work through and check:
+
+```
+start → read → questions (gate) → write → checks ⇄ fix → review → resolve → exit
+```
+
+1. **Read:** collect facts from the code, each with the file that proves it
+2. **Questions:** ask in one go what the code cannot answer; what stays unanswered is marked as open in the document
+3. **Write:** `docs/architecture/` with Mermaid diagrams, short; sections without content are left out
+4. **Checks:** a script finds files and links that do not exist, and text left over from the template
+5. **Review:** compares each statement with the code
+
+| The code shows | Only the user knows |
+|---|---|
+| context and interfaces (3), building blocks (5), runtime (6), deployment (7), crosscutting concepts (8), technical debt (11), glossary (12) | goals and stakeholders (1), constraints (2), the reasons for the strategy and the decisions (4, 9), quality goals (10), which risks matter (11) |
+
+Without the questions a model invents the right column, and it sounds convincing.
+
+- **Update:** run again after a feature, it looks only at what changed since and brings those sections up to date. `implement` and the code review could read the document and keep to it
+- **Limits:** not worth it for small projects; in an autopilot pass the questions wait for an answer
+- **First trial:** agent-fab itself, where `decisions.md` and `architecture.svg` show whether the result is right
+
+### `audit-ticket`: is the whole feature done?
+
+After Fabro's [Definition of Done](https://docs.fabro.sh/examples/definition-of-done.md). Each ticket is reviewed on its own, but nobody checks after an autopilot pass whether all of them together meet the spec. The audit is the feature's last ticket, blocked by the others: it goes through `spec.md` point by point, changes no code and writes a ticket for each gap. A new pass takes those once the last one is merged. Worth it only for a feature with a `spec.md`.
+
+### `experiment-ticket`: improve a number overnight
+
+After [autoresearch](https://github.com/karpathy/autoresearch) by Andrej Karpathy: an agent changes the code, measures, keeps the change if the number got better, drops it if not, and goes on until it is stopped. There it is the training of a small language model with five minutes per experiment; it fits everything with one number to improve: run time, memory, package size, the hit rate of a prompt.
+
+```
+start → measure (baseline) → idea → checks → measure → better? keep as version : restore → idea …
+```
+
+- **What is there:** `versions-ticket` has the time budget, a version for every success, the stop (`f`) and the merge of the last version (`m`)
+- **What is missing:** a script stage that compares with the best value so far and restores the files of the last version when it is not better, and the log of all experiments (value, kept or dropped, what was tried) that the next idea starts from
+- **What to take over:** measure the present state first; each measurement takes equally long; the measuring script is out of bounds for the agent, or it improves the measurement instead of the program; a tiny gain is not worth ugly code, and the same value with less code is a gain
+- **Different here:** the checks must stay green, and it ends with the budget instead of never
+- **Open:** numbers vary from run to run, so it needs several measurements and a smallest difference that counts. While a run with a local model computes on the same machine, run times are worth little
+
+### `bugfix-ticket`: prove the bug first
+
+Write a test that shows the bug, let a script check that it fails, then fix until everything is green. So no bug is "fixed" that never existed, and the test stays. (A `bugfix` without a ticket existed until 0.15.)
+
+### Looked at in Fabro
+
+| Workflow | What it does | Assessment |
+|---|---|---|
+| `patch-cves` | goes through Dependabot alerts and opens PRs | needs a schedule, see [Scheduler](#scheduler) |
+| `pr-simplify` | simplifies the code of a PR afterwards | rather a stage in a workflow than one of its own |
+| [Semantic Port](https://docs.fabro.sh/examples/semantic-port.md) | carries the commits of one repo over to another language | only for projects kept in two languages |
+| `goal` | works until an audit finds the goal met | `versions-ticket` does this |
+| `implement-plan`, [REPL Handoff](https://docs.fabro.sh/examples/repl-handoff.md) | implements a plan made in the chat | here the chat cuts tickets from it |
+| Parallel Review, Ensemble | several models at once | needs parallel nodes, see below |
+
+## Command line: the rest
+
+`agent-fab tickets`, `start` and `auto` are there ([Command line](command-line.md)). What the board can do beyond that, from the shell:
+
+```
+agent-fab auto-stop | auto-resume | auto-merge | auto-discard [pass]
+agent-fab log | diff | cancel | merge | discard <run>
+agent-fab answer <run> <option>
+agent-fab new "<title>" --feature calc
+```
+
+**What cannot be undone** (`merge`, `discard`) asks in a terminal; without one it needs `--yes`.
+
+## MCP server
+
+`agent-fab mcp`: the board tools for every agent that speaks MCP (Claude Code, Codex, Cursor, …), with one line of configuration instead of a plugin per agent.
+
+- **What is there:** the tools are written once in `src/control/board-tools.ts`, with their schemas (`BOARD_TOOLS`), and know nothing of pi or opencode. The server passes them on over stdio; the daemon does the work as before
+- **Confirming:** every tool that changes something asks the person through a `confirm` function the integration provides. MCP has elicitation for that, but not every client supports it. Without it, such a tool refuses, as it does today in a session that cannot ask; relying on the client's own permission prompt has to be switched on explicitly, since many people allow tools for good
+- **Does not replace the plugins:** the footer, the message about a new question and `/board` in pi and opencode are not tools. MCP would be for the agents that have no plugin
+- **Not for runs:** an agent in a run must not steer the board it runs on; the plugins keep out of runs, and the server has to as well
+- **Cost:** 19 tool descriptions are in the agent's context all the time. A smaller set (status, start, create, answer, log, diff) may do
+- **Or the [command line](command-line.md):** an agent with a shell can use that without any setup. MCP is for agents without a shell, or where its schemas and confirmations pay
+
+## Scheduler
+
+Start work at a time instead of by hand. Two uses:
+
+- **Once, later:** the autopilot over a feature at 22:00, when nobody else needs the model server
+- **Again and again:** look for outdated or vulnerable dependencies every Monday, an `audit-ticket` before each release, `architecture-ticket` once a month, `experiment-ticket` every night
+
+Every run has a ticket, so a recurring job is a ticket template: when it is due, the daemon writes a new ticket from it (title with the date), commits it and starts it. Its result waits on the board as any other, and nothing is merged by itself.
+
+```
+# .board/schedules/dependencies.md
+**Every:** monday 06:00
+**Workflow:** research-ticket
+```
+
+- **Where it runs:** in the daemon, which already lives on without a board. It stops when idle today; with a schedule it has to stay, or the system starts it (launchd, systemd timer)
+- **Sleep:** a sleeping Mac starts nothing. What was missed runs once after waking up, not once for each time missed, and only if it is not too late for it (a night run should not start at 9:00)
+- **No pile-up:** nothing new starts while the last run of the same schedule is still going or waits to be merged
+- **Limits:** a time budget and a largest number of runs, as in an autopilot pass: nobody is watching
+- **Seen on the board:** what is planned next, the last result, and a key to pause a schedule
+- **What there is:** cron or launchd can start a ticket or a pass with the [command line](command-line.md#at-a-fixed-time). See first whether that is enough; what it lacks is the ticket from a template, and the plan on the board
+
 ## Skill for changing workflows
 
 A pi skill that safely changes or creates workflow graphs:
@@ -316,5 +423,8 @@ Extensions:
 ## Further ideas from the tests
 
 - **Resume runs after a restart** instead of marking them "interrupted" (reopen the pi session).
-- **Parallel nodes** (`component` / `tripleoctagon`), e.g. several research or review stages at once.
-- **Research workflow** as a bundled example (research stage before the implementation, result in `docs/research.md`).
+- **Parallel nodes** (`component` / `tripleoctagon`), e.g. several research or review stages at once. Looked at for the two reviews of `thorough-ticket` and set aside, they stay one after the other:
+  - With one model server it would have saved about 6 of 46 minutes; fewer rounds save more.
+  - Reviews do not only read: they start the program and break code to try the tests. Side by side in one worktree they would disturb each other.
+  - A write ban on the worktree and its `.git` worked with opencode and pi under `sandbox-exec`, but only on macOS; Linux needs bubblewrap (not tried). Tools that write into the project (caches, builds) fail under it. opencode's own `edit` permission does not stop the shell from writing.
+- **Wait for subagents:** opencode always runs its subagents in the background, pi did so in the trial. agent-fab takes the agent's answer as the end of the stage, before their results are in; the bundled workflows use none.

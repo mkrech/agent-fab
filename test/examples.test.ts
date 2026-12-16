@@ -15,7 +15,7 @@ describe("bundled workflows", () => {
   it("include lib/deliver-pr.dot", () => assert.ok(files.includes(join("lib", "deliver-pr.dot"))));
   it("are the ones a ticket can name", () => {
     const names = listWorkflowsOf(join(BUNDLED_WORKFLOWS, "none")).map((w) => [workflowFileName(w), isTicketWorkflow(w)]);
-    assert.deepEqual(names.sort(), [["implement-ticket", true], ["quick-ticket", true], ["thorough-ticket", true], ["versions-ticket", true]]);
+    assert.deepEqual(names.sort(), [["implement-ticket", true], ["quick-ticket", true], ["research-ticket", true], ["thorough-ticket", true], ["versions-ticket", true]]);
   });
   for (const file of files) {
     it(`${file} is valid without errors or warnings`, () => {

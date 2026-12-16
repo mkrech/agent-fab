@@ -14,7 +14,7 @@ import { formatPass, shownPasses } from "../src/board/auto.ts";
 import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
-import { type StartOptions, startDaemonProcess } from "../src/control/start.ts";
+import { type StartOptions, boardRunning, startDaemonProcess } from "../src/control/start.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
@@ -25,6 +25,7 @@ import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { validateAgents } from "../src/workflow/validate.ts";
 import { BUILTIN_AGENTS } from "../src/exec/agents.ts";
 import { fabEnv } from "../src/env.ts";
+import { CLI_COMMANDS, type CliCommand, parseCli, runCli } from "../src/cli.ts";
 
 const HELP = `agent-fab – a board that runs your tickets through workflows with a coding agent (pi, opencode)
 
@@ -44,6 +45,18 @@ Usage:
     -y, --yes              take every default without asking
     --node, --python, --plain
                            project skeleton when init creates a new repo (default: asks, plain)
+
+From the shell, for scripts and cron (the daemon starts on demand):
+  agent-fab tickets [feature]      the open tickets
+  agent-fab start <ticket>         start a ticket's run, e.g. calc/03
+  agent-fab auto <feature>         start the autopilot over a feature's ready tickets
+    --only <03,05>                 auto: only these tickets
+    --max <n>, --hours <n>         auto: end after n tickets (default 10), after n hours (default 8)
+    --dry-run                      auto: show what it would run, start nothing
+    --wait                         start, auto: until it has ended; exit code 0 succeeded, 1 failed
+                                   or stopped, 3 a run waits for an answer
+    --json                         the result as JSON on stdout
+    --repo <dir>                   the git repo (default: current directory)
 
 Daemon: it serves the runs on a socket in ~/.agent-fab/boards (AGENT_FAB_SOCKET_DIR), to the
 board and to the pi extension and opencode plugin of this package, logs to .board/daemon.log, and
@@ -392,6 +405,16 @@ async function main(): Promise<number> {
   if (args[0] === "check") return check(args.slice(1));
   if (args[0] === "init") return init(args.slice(1), flagAgent ?? envAgent);
 
+  let cli: CliCommand | undefined;
+  if ((CLI_COMMANDS as readonly string[]).includes(args[0] ?? "")) {
+    try {
+      cli = parseCli(args);
+    } catch (err) {
+      console.error(`${(err as Error).message} (see agent-fab --help)`);
+      return 2;
+    }
+  }
+
   const noDaemon = args.includes("--no-daemon") || fabEnv("DAEMON") === "0" || fabEnv("CONTROL") === "0";
   const rest = args.filter((a) => a !== "--no-daemon");
   if (rest.includes("--demo")) {
@@ -400,11 +423,11 @@ async function main(): Promise<number> {
   }
 
   const command = ["serve", "stop", "status"].includes(rest[0] ?? "") ? rest.shift() : undefined;
-  if (rest.length > 1) {
+  if (!cli && rest.length > 1) {
     console.error(`Too many arguments: ${rest.join(" ")} (see agent-fab --help)`);
     return 2;
   }
-  const repo = await findRepo(rest[0]);
+  const repo = await findRepo(cli ? cli.repo : rest[0]);
   if (!repo) return 1;
   // --agent, then AGENT_FAB_AGENT, then the repo's .board/config.json, then pi
   let agent: string | undefined;
@@ -423,6 +446,22 @@ async function main(): Promise<number> {
     agentFrom = chosen.from;
   }
   const options = { ...(piCommand ? { piCommand } : {}), ...(agent ? { agent } : {}), ...(worktreeDir ? { worktreeDir } : {}) };
+  if (cli) {
+    return runCli(cli, {
+      connect: async () => {
+        if (noDaemon && !(await boardRunning(repo))) {
+          throw new Error(`No agent-fab runs for ${repo}, and none is started: AGENT_FAB_DAEMON or AGENT_FAB_CONTROL is 0`);
+        }
+        await startDaemonProcess(repo, options);
+        return BoardClient.connect(socketPath(repo));
+      },
+      io: { out: (text) => console.log(text), err: (text) => console.error(text) },
+      note: (info) =>
+        info.version !== VERSION
+          ? `the daemon runs agent-fab ${info.version ?? "(older)"}, this is ${VERSION}: agent-fab stop, once no run is active, makes the next command start the new one`
+          : agentMismatch(info.agent, agent ?? "pi", agentFrom),
+    });
+  }
   if (command === "serve") return serve(repo, options);
   if (command === "stop") return stopCommand(repo);
   if (command === "status") return statusCommand(repo);
@@ -461,9 +500,14 @@ async function main(): Promise<number> {
   return -1;
 }
 
+/** process.exit drops what a pipe has not taken yet (from 64 KB on, e.g. tickets --json) */
+const flushed = () => Promise.all([process.stdout, process.stderr].map((s) => new Promise<void>((done) => s.write("", () => done()))));
+
 main().then(
-  (code) => {
-    if (code >= 0) process.exit(code);
+  async (code) => {
+    if (code < 0) return;
+    await flushed();
+    process.exit(code);
   },
   (err: Error) => {
     console.error(err.message);
