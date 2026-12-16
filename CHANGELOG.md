@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.16.3] - 2026-12-16
 
 - Added: the plan of an autopilot pass names the ready tickets it leaves out because of its limit, also in pi and opencode
 - Changed: the dialog that starts the autopilot on the board shows the limits and the branch first, then a line per ticket with its workflow. A long list scrolls (`↑`/`↓`, `j`/`k`), and the keys stay in sight; they were cut off when the list was longer than the window. There `j` moves down, and only `y` starts the pass
