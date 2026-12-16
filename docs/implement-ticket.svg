@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="312" viewBox="0 0 860 312" role="img" aria-label="The implement-ticket workflow: implement, checks with a fix loop, a review that can send the work back, then the ticket is resolved and the run waits to be merged" font-family="Helvetica, Arial, sans-serif" font-size="13">
+  <title>The implement-ticket workflow: implement, checks with a fix loop, a review that can send the work back, then the ticket is resolved and the run waits to be merged</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b1bac4"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
+    <style>
+      text{fill:#e6edf3}
+      .t{font-weight:bold;font-size:14px}
+      .s{fill:#b1bac4;font-size:12px}
+      .l{fill:#b1bac4;font-size:11px}
+      .w{fill:#e3b341;font-size:11px}
+      .go{stroke:#b1bac4;stroke-width:1.6;fill:none;marker-end:url(#a)}
+      .back{stroke:#d29922;stroke-width:1.5;fill:none;stroke-dasharray:5 4;marker-end:url(#b)}
+      .agent{fill:#122338;stroke:#58a6ff;stroke-width:1.5}
+      .script{fill:#13261a;stroke:#3fb950;stroke-width:1.5}
+      .end{fill:#21262d;stroke:#b1bac4;stroke-width:1.5}
+    </style>
+  </defs>
+  <rect width="860" height="312" rx="10" fill="#0d1117"/>
+  <text x="28" y="36" font-size="18" font-weight="bold">implement-ticket</text>
+  <text x="28" y="56" class="s">The default: one ticket is built, checked and reviewed.</text>
+  <rect x="664" y="24" width="16" height="12" rx="4" class="agent"/><text x="687" y="34" class="l">agent</text>
+  <rect x="734" y="24" width="16" height="12" class="script"/><text x="757" y="34" class="l">shell script</text>
+  <polygon points="40,138 52,150 40,162 28,150" class="end"/>
+  <text x="40" y="180" text-anchor="middle" class="l">Start</text>
+  <rect x="810" y="138" width="24" height="24" class="end"/>
+  <rect x="814" y="142" width="16" height="16" fill="none" stroke="#b1bac4"/>
+  <text x="822" y="128" text-anchor="middle" class="l">merge: m</text>
+  <rect x="84" y="124" width="130" height="52" rx="9" class="agent"/>
+  <text x="149" y="147" text-anchor="middle" class="t">Implement</text>
+  <text x="149" y="164" text-anchor="middle" class="l">only this ticket</text>
+  <rect x="270" y="124" width="130" height="52" class="script"/>
+  <text x="335" y="147" text-anchor="middle" class="t">Checks</text>
+  <text x="335" y="164" text-anchor="middle" class="l">.board/check.sh</text>
+  <rect x="456" y="124" width="120" height="52" rx="9" class="agent"/>
+  <text x="516" y="147" text-anchor="middle" class="t">Review</text>
+  <text x="516" y="164" text-anchor="middle" class="l">against the criteria</text>
+  <rect x="652" y="124" width="130" height="52" class="script"/>
+  <text x="717" y="147" text-anchor="middle" class="t">Resolve ticket</text>
+  <text x="717" y="164" text-anchor="middle" class="l">Status: resolved</text>
+  <rect x="270" y="222" width="130" height="46" rx="9" class="agent"/>
+  <text x="335" y="242" text-anchor="middle" class="t">Fix</text>
+  <text x="335" y="259" text-anchor="middle" class="l">in the same session</text>
+  <path d="M52,150 L84,150" class="go"/>
+  <path d="M214,150 L270,150" class="go"/>
+  <path d="M400,150 L456,150" class="go"/>
+  <path d="M576,150 L652,150" class="go"/>
+  <path d="M782,150 L810,150" class="go"/>
+  <text x="428" y="142" text-anchor="middle" class="l">passed</text>
+  <text x="614" y="142" text-anchor="middle" class="l">Approve</text>
+  <path d="M313,176 L313,222" class="back"/>
+  <text x="305" y="203" text-anchor="end" class="w">failed</text>
+  <path d="M357,222 L357,176" class="back"/>
+  <text x="365" y="203" text-anchor="start" class="w">again</text>
+  <path d="M516,124 L516,96 L149,96 L149,124" class="back"/>
+  <text x="332.5" y="89" text-anchor="middle" class="w">Changes: back with the review's notes</text>
+  <text x="28" y="294" text-anchor="start" class="l">Not shown: a review that changed files itself goes back to the checks, and one without a verdict is repeated.</text>
+</svg>
