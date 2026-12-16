@@ -13,6 +13,7 @@
 // (shape=house) is no longer supported since 0.8.0.
 
 import type { Attrs } from "../dot/parse.ts";
+import { labelNodes, renameLabelNodes } from "./condition.ts";
 import { type Workflow, type WorkflowEdge, type WorkflowNode, str } from "./model.ts";
 import { parseStylesheet, resolveStyle } from "./stylesheet.ts";
 
@@ -145,6 +146,10 @@ function copyChild(parent: Workflow, child: Workflow, opts: CopyOptions): void {
     const copy: WorkflowEdge = { ...edge, from: id(edge.from), to: edge.to === childExit.id ? opts.end : id(edge.to) };
     if (opts.line !== undefined) copy.line = opts.line;
     if (edge.threadId !== undefined) copy.threadId = id(edge.threadId);
+    if (edge.condition && labelNodes(edge.condition).length > 0) {
+      copy.condition = renameLabelNodes(edge.condition, id);
+      copy.conditionText = edge.conditionText!.replace(/(\binternal\.label\.)([\w.-]+)/g, (_, prefix: string, node: string) => prefix + id(node));
+    }
     parent.edges.push(copy);
   }
 }

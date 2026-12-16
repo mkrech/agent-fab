@@ -2,7 +2,7 @@
 // Fabro distinguishes compact, summary:high|medium|low and truncate. agent-fab v1 builds the same
 // compact preamble for all summary levels; truncate contains only the goal and run ID.
 
-import type { RunState } from "./types.ts";
+import type { RunState, StageRecord } from "./types.ts";
 
 const HIDDEN_PREFIXES = ["internal.", "current", "graph.", "thread.", "response.", "command.output", "last_response"];
 
@@ -11,13 +11,31 @@ function clip(text: string, max: number, fromEnd = false): string {
   return fromEnd ? `…${text.slice(text.length - max)}` : `${text.slice(0, max)}…`;
 }
 
+/** An answer ends with what it decided (the routing JSON with a review's notes): cut the middle */
+function clipAnswer(text: string): string {
+  const max = 4000;
+  return text.length <= max ? text : `${text.slice(0, max / 4)}\n[…]\n${text.slice(text.length - (max * 3) / 4)}`;
+}
+
+/** The answers of these stages, the latest one per node: two reviews in a row both have their say */
+function answers(state: RunState, stages: StageRecord[], title: string): string[] {
+  const nodes = [...new Set(stages.filter((s) => s.type === "agent" || s.type === "prompt").map((s) => s.nodeId).reverse())].reverse();
+  return nodes.flatMap((node) => {
+    const response = state.context[`response.${node}`];
+    return typeof response === "string" && response.trim() ? ["", `${title} ${node}:`, "```", clipAnswer(response.trim()), "```"] : [];
+  });
+}
+
 function formatValue(value: unknown): string {
   const s = typeof value === "string" ? value : JSON.stringify(value);
   return clip(s.replace(/\s+/g, " "), 300);
 }
 
-/** sub: name and goal of the delivery or update the stage belongs to */
-export function buildPreamble(state: RunState, fidelity: string, sub?: { name: string; goal: string }): string {
+/**
+ * sub: name and goal of the delivery or update the stage belongs to. since: for a thread whose
+ * session is lost, the history index from which on it has not seen the answers of other stages.
+ */
+export function buildPreamble(state: RunState, fidelity: string, sub?: { name: string; goal: string }, since?: number): string {
   const lines: string[] = [];
   lines.push(`## Context from the run so far (agent-fab, workflow ${state.workflowName}, run ${state.id})`);
   lines.push(`Goal: ${state.goal}`);
@@ -41,11 +59,8 @@ export function buildPreamble(state: RunState, fidelity: string, sub?: { name: s
   }
 
   // Last LLM response and last command output, so follow-up stages can build on them
-  const lastLlm = [...done].reverse().find((s) => s.type === "agent" || s.type === "prompt");
-  const lastResponse = lastLlm ? state.context[`response.${lastLlm.nodeId}`] : undefined;
-  if (typeof lastResponse === "string" && lastResponse.trim()) {
-    lines.push("", `Last response from ${lastLlm!.nodeId}:`, "```", clip(lastResponse.trim(), 4000), "```");
-  }
+  const missed = since === undefined ? [] : answers(state, state.history.slice(since).filter((s) => done.includes(s)), "Last response from");
+  lines.push(...(missed.length > 0 ? missed : answers(state, done.filter((s) => s.type === "agent" || s.type === "prompt").slice(-1), "Last response from")));
   const lastCommand = [...done].reverse().find((s) => s.type === "command");
   const commandOutput = state.context["command.output"];
   if (lastCommand && typeof commandOutput === "string" && commandOutput.trim()) {
@@ -72,11 +87,7 @@ export function buildDelta(state: RunState, sinceIndex: number, currentIndex: nu
   if (lastCommand && typeof output === "string" && output.trim()) {
     lines.push("", `Output of ${lastCommand.nodeId} (tail):`, "```", clip(output.trim(), 3000, true), "```");
   }
-  const lastOther = [...between].reverse().find((s) => s.type === "agent" || s.type === "prompt");
-  const response = lastOther ? state.context[`response.${lastOther.nodeId}`] : undefined;
-  if (typeof response === "string" && response.trim()) {
-    lines.push("", `Response from ${lastOther!.nodeId}:`, "```", clip(response.trim(), 3000), "```");
-  }
+  lines.push(...answers(state, between, "Response from"));
   return lines.join("\n");
 }
 

@@ -52,7 +52,7 @@ Bundled in `examples/workflows/`:
 |---|---|
 | `implement-ticket` | implement → checks ⇄ fix → review against the acceptance criteria → resolve (sets the ticket's `Status:` to `resolved`); no gate, started with `s` on a [backlog](backlog.md) ticket |
 | `quick-ticket` | implement → checks ⇄ fix → resolve, no review; for tickets with the line [`Workflow: quick-ticket`](backlog.md#which-workflow-a-ticket-runs) |
-| `thorough-ticket` | like `implement-ticket`, with a second, independent review after the first; both check the acceptance criteria, and a change either asks for goes through the checks and both reviews again. Another model for the second one: `#second_review` in the stylesheet |
+| `thorough-ticket` | like `implement-ticket`, with two reviews that share the work: `review` checks the acceptance criteria and their tests, `second_review` the code (bugs, security, design), and runs the program like a hostile user to break it. Both always run, one after the other; if either asks for changes, `implement` gets the findings of both, and the checks and both reviews run again. Another model for the second one: `#second_review` in the stylesheet |
 | `versions-ticket` | next → checks ⇄ fix (green = version vN) → audit against the acceptance criteria → next version until every one is met (→ resolve), the budget is used up or stop (`f`); see [below](#versions-and-time-budget) |
 
 Every run belongs to a ticket, so a workflow of your own needs two things: it reads the ticket (`{{ inputs.ticket }}` somewhere in a prompt or script), which is how the board recognises it, and its last stage sets the ticket's `Status:` (`script="@scripts/ticket/resolve.sh"`). A `.dot` file without `inputs.ticket` can still be a building block for [imports](#imports).
@@ -71,6 +71,7 @@ Edges choose the next stage with `condition=`, e.g. `checks -> exit [condition="
 | `outcome`, `preferred_label` | outcome and chosen label of the previous stage |
 | `context.KEY` (or `KEY`) | a value in the run's context, e.g. set by `context_updates` |
 | `internal.stage_changed` | true if the previous stage changed files (agent-fab); e.g. to check again after a review that did: `review -> checks [condition="preferred_label!=Changes && internal.stage_changed", weight=2]` |
+| `internal.label.NODE` | the label the stage NODE chose last, empty if none (agent-fab); lets a later stage's edge depend on it, e.g. after two reviews in a row: `second_review -> implement [condition="internal.label.review!=Approve", weight=3]` |
 | other `internal.*` | budget and versions, see [Versions and time budget](#versions-and-time-budget) |
 
 | Operator | Compares |

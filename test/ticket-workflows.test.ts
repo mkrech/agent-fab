@@ -152,6 +152,50 @@ describe("thorough-ticket", () => {
     assert.equal(status, "resolved");
   });
 
+  it("runs the second review also when the first asks for changes, then goes back once with both", async () => {
+    for (const second of [APPROVE, CHANGES]) {
+      const { run, stages, status } = await runTicket("thorough-ticket", (node, visit, cwd) => {
+        if (node === "implement") write(cwd, `v${visit}`);
+        if (node === "review") return visit === 1 ? CHANGES : APPROVE;
+        return node === "second_review" ? (visit === 1 ? second : APPROVE) : "done";
+      });
+      assert.equal(run.status, "succeeded", run.error);
+      const round = ["implement", "checks", "review", "second_review"];
+      assert.deepEqual(stages, ["start", ...round, ...round, "resolve", "exit"]);
+      assert.equal(status, "resolved");
+    }
+  });
+
+  it("keeps the first review's changes when the second one approves and changed files", async () => {
+    const { stages } = await runTicket("thorough-ticket", (node, visit, cwd) => {
+      if (node === "implement" || (node === "second_review" && visit === 1)) write(cwd, `${node} ${visit}`);
+      if (node === "review") return visit === 1 ? CHANGES : APPROVE;
+      return node === "second_review" ? APPROVE : "done";
+    });
+    const round = ["implement", "checks", "review", "second_review"];
+    assert.deepEqual(stages, ["start", ...round, ...round, "resolve", "exit"]);
+  });
+
+  it("the second review cannot skip the first one's changes by naming the next stage", async () => {
+    const { stages } = await runTicket("thorough-ticket", (node, visit, cwd) => {
+      if (node === "implement") write(cwd, `v${visit}`);
+      if (node === "review") return visit === 1 ? CHANGES : APPROVE;
+      return node === "second_review" ? (visit === 1 ? '{"outcome": "succeeded", "suggested_next_ids": ["resolve"]}' : APPROVE) : "done";
+    });
+    const round = ["implement", "checks", "review", "second_review"];
+    assert.deepEqual(stages, ["start", ...round, ...round, "resolve", "exit"]);
+  });
+
+  it("a first review that chose no label is no approval", async () => {
+    const { stages } = await runTicket("thorough-ticket", (node, visit, cwd) => {
+      if (node === "implement") write(cwd, `v${visit}`);
+      if (node === "review") return visit === 1 ? '{"outcome": "succeeded"}' : '{"outcome": "succeeded", "preferred_next_label": "approve"}';
+      return node === "second_review" ? APPROVE : "done";
+    });
+    const round = ["implement", "checks", "review", "second_review"];
+    assert.deepEqual(stages, ["start", ...round, ...round, "resolve", "exit"], "approve in lower case is one");
+  });
+
   it("checks and reviews again what the second review changed", async () => {
     const { stages } = await runTicket("thorough-ticket", (node, visit, cwd) => {
       if (node === "implement" || (node === "second_review" && visit === 1)) write(cwd, node);

@@ -1,5 +1,6 @@
 // Validation following Fabro's rules plus agent-fab v1 limits.
 
+import { labelNodes } from "./condition.ts";
 import { type Workflow, type WorkflowNode, SUPPORTED_TYPES, agentOf, bool, graphAttrs, isLlmNode, outgoing, parseDuration, str } from "./model.ts";
 import { PHASES } from "../engine/types.ts";
 import { PI_RESOURCE_ATTRS } from "./pi-resources.ts";
@@ -35,6 +36,9 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
     if (to?.type === "start") error(`Edge ${edge.from} -> ${edge.to}: the start node must not have incoming edges`, edge.line);
     if (from?.type === "exit") error(`Edge ${edge.from} -> ${edge.to}: the exit node must not have outgoing edges`, edge.line);
     if (edge.conditionError) error(edge.conditionError, edge.line);
+    for (const id of edge.condition ? labelNodes(edge.condition) : []) {
+      if (!workflow.nodes.has(id)) error(`Edge ${edge.from} -> ${edge.to}: internal.label.${id} names no node of this workflow`, edge.line);
+    }
     const fidelity = str(edge.attrs, "fidelity");
     if (fidelity !== undefined && !FIDELITIES.has(fidelity)) error(`Unknown fidelity "${fidelity}"`, edge.line);
     if (bool(edge.attrs, "loop_restart")) warn(`loop_restart is ignored in v1 (${edge.from} -> ${edge.to})`, edge.line);
