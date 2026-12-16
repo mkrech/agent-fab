@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
@@ -34,15 +34,33 @@ async function setup(dir: string, options: { yes?: boolean; prompt?: Prompter; i
   return { code, out: lines.join("\n") };
 }
 
+/** Run `fn` with a PATH that has git and sh but no ruff, or a fake one that reports `findings` */
+async function withRuff<T>(findings: number | undefined, fn: () => Promise<T>): Promise<T> {
+  const bin = mkdtempSync(join(root, "bin-"));
+  const gitDir = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+  if (findings !== undefined) {
+    writeFileSync(join(bin, "ruff"), `#!/bin/sh\necho '${JSON.stringify(Array(findings).fill({}))}'\n`);
+    chmodSync(join(bin, "ruff"), 0o755);
+  }
+  const before = process.env.PATH;
+  process.env.PATH = [bin, gitDir, "/usr/bin", "/bin"].join(":");
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = before;
+  }
+}
+
 describe("agent-fab init (guided setup)", () => {
   it("creates a repo with a skeleton in an empty directory, shows check.sh and commits .board/", async () => {
     const dir = join(root, "calc");
-    const prompt = scripted(true, "python", "opencode", true);
+    const prompt = scripted(true, "python", false, "opencode", true);
     const r = await setup(dir, { prompt });
     assert.equal(r.code, 0, r.out);
-    assert.equal(prompt.asked.length, 4);
+    assert.equal(prompt.asked.length, 5);
     assert.match(prompt.asked[0]!, /No git repository/);
-    assert.match(prompt.asked[2]!, /Coding agent for this repo's runs/);
+    assert.match(prompt.asked[2]!, /Run ruff in the checks/);
+    assert.match(prompt.asked[3]!, /Coding agent for this repo's runs/);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, ".board", "config.json"), "utf8")), { agent: "opencode" });
     assert.match(readFileSync(join(dir, "pyproject.toml"), "utf8"), /name = "calc"/);
     assert.ok(existsSync(join(dir, ".board", "workflows", "implement-ticket.dot")));
@@ -158,5 +176,82 @@ describe("agent-fab init (guided setup)", () => {
     assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\ninit");
     const bad = spawnSync(process.execPath, [BIN, "init", "--rust", dir], { encoding: "utf8" });
     assert.equal(bad.status, 2);
+  });
+
+  describe("ruff in the checks of a Python project", () => {
+    const checkSh = (dir: string) => readFileSync(join(dir, ".board", "check.sh"), "utf8");
+    const RUFF = /^ruff check --select E9,F \.$/m;
+    /** A prompter that takes every default and records them */
+    const recording = () => {
+      const asked: Array<[string, boolean]> = [];
+      const prompt: Prompter = {
+        confirm: async (q, d) => (asked.push([q, d]), d),
+        choose: async (_q, _o, d) => d,
+      };
+      return { prompt, ruff: () => asked.filter(([q]) => /^Run ruff/.test(q)).map(([, d]) => d) };
+    };
+
+    it("is proposed when ruff is installed", async () => {
+      const dir = join(root, "ruff-yes");
+      const p = recording();
+      const r = await withRuff(0, () => setup(dir, { prompt: p.prompt, stack: "python" }));
+      assert.equal(r.code, 0, r.out);
+      assert.deepEqual(p.ruff(), [true]);
+      assert.match(checkSh(dir), RUFF);
+      assert.match(r.out, /template for python, with ruff/);
+      assert.doesNotMatch(r.out, /place\(s\)/);
+    });
+
+    it("is not the default when ruff is missing, but can be chosen", async () => {
+      const dir = join(root, "ruff-missing");
+      const p = recording();
+      const r = await withRuff(undefined, () => setup(dir, { prompt: p.prompt, stack: "python" }));
+      assert.deepEqual(p.ruff(), [false]);
+      assert.doesNotMatch(checkSh(dir), /ruff/);
+      assert.match(r.out, /not installed \(brew install ruff/);
+
+      const chosen = join(root, "ruff-chosen");
+      const r2 = await withRuff(undefined, () => setup(chosen, { prompt: scripted(true, "python", true, "pi", true) }));
+      assert.match(checkSh(chosen), RUFF);
+      assert.match(r2.out, /checks fail until ruff is installed/);
+    });
+
+    it("--yes takes it only if it is installed", async () => {
+      const [a, b] = [join(root, "ruff-a"), join(root, "ruff-b")];
+      await withRuff(0, () => setup(a, { yes: true, stack: "python" }));
+      await withRuff(undefined, () => setup(b, { yes: true, stack: "python" }));
+      assert.match(checkSh(a), RUFF);
+      assert.doesNotMatch(checkSh(b), /ruff/);
+    });
+
+    it("says what ruff finds in the code there is, and leaves an existing check.sh alone", async () => {
+      const dir = join(root, "ruff-found");
+      mkdirSync(dir);
+      writeFileSync(join(dir, "test_calc.py"), "import os\n");
+      const r = await withRuff(3, () => setup(dir, { yes: true }));
+      assert.match(r.out, /ruff reports 3 place\(s\)/);
+      writeFileSync(join(dir, ".board", "check.sh"), "#!/bin/sh\nexit 0\n");
+      const p = recording();
+      await withRuff(3, () => setup(dir, { prompt: p.prompt }));
+      assert.deepEqual(p.ruff(), [], "not asked again");
+      assert.equal(checkSh(dir), "#!/bin/sh\nexit 0\n");
+    });
+
+    it("with uv counts the ruff the project locks and runs it through uv", async () => {
+      const dir = join(root, "ruff-uv");
+      mkdirSync(dir);
+      writeFileSync(join(dir, "uv.lock"), '[[package]]\nname = "ruff"\n');
+      const r = await withRuff(undefined, () => setup(dir, { yes: true }));
+      assert.equal(r.code, 0, r.out);
+      assert.match(checkSh(dir), /^uv sync --locked\n# ruff: .*\nuv run ruff check --select E9,F \.$/m);
+    });
+
+    it("is not asked for other projects", async () => {
+      const dir = join(root, "ruff-node");
+      const p = recording();
+      await withRuff(0, () => setup(dir, { prompt: p.prompt, stack: "node" }));
+      assert.deepEqual(p.ruff(), []);
+      assert.doesNotMatch(checkSh(dir), /ruff/);
+    });
   });
 });

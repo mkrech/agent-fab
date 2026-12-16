@@ -33,6 +33,19 @@ const HEADER = `#!/bin/sh
 set -e
 `;
 
+export function isPython(stack: Stack): boolean {
+  return stack === "python" || stack === "python-uv";
+}
+
+/** What ruff checks: syntax errors, unknown names, unused imports and variables; no style rules */
+export const RUFF_ARGS = ["check", "--select", "E9,F"] as const;
+
+function ruffLines(command: string): string {
+  return `# ruff: real errors only (syntax, unknown names, unused imports and variables), no style rules
+${command} ${RUFF_ARGS.join(" ")} .
+`;
+}
+
 /** Shared part for Python: pytest if installed, otherwise unittest; detect an empty test set */
 function python(py: string, prepare: string): string {
   return `${HEADER}${prepare}
@@ -55,7 +68,8 @@ exit $rc
 `;
 }
 
-export function checkTemplate(stack: Stack): string {
+/** `ruff`: the checks of a Python project run ruff before the tests */
+export function checkTemplate(stack: Stack, options: { ruff?: boolean } = {}): string {
   switch (stack) {
     case "node":
       // node --test ends green without any test file; count that as "no tests found" like
@@ -75,9 +89,9 @@ fi
 exit $rc
 `;
     case "python-uv":
-      return python("uv run python", "uv sync --locked");
+      return python("uv run python", `uv sync --locked\n${options.ruff ? ruffLines("uv run ruff") : ""}`);
     case "python":
-      return python("python3", "");
+      return python("python3", options.ruff ? ruffLines("ruff") : "");
     case "rust":
       return `${HEADER}cargo build --all-targets
 cargo test
