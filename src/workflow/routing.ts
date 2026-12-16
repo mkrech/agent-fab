@@ -54,6 +54,60 @@ export interface DirectiveResult {
   directive?: RoutingDirective;
   /** Error if an object with routing fields was found but is mistyped */
   error?: string;
+  /** Without a directive: why the object that was meant as one is no valid JSON */
+  invalid?: string;
+}
+
+/** Where an object with a routing field as its first key begins */
+const DIRECTIVE_START = new RegExp(`\\{\\s*"(?:${ROUTING_FIELDS.join("|")})"\\s*:`, "g");
+
+/**
+ * The object at the end of the text whose last closing brackets are missing, completed: models
+ * forget one after a nested object, and do so again when asked to correct it. Only for a text that
+ * ends with a closing bracket; one that ends elsewhere was cut off, and what it lacks is unknown.
+ */
+function completedObject(text: string): string | undefined {
+  const end = text.replace(/[\s`]+$/, "");
+  if (!/[}\]]$/.test(end)) return undefined;
+  for (const { index } of end.matchAll(DIRECTIVE_START)) {
+    const open: string[] = [];
+    let inString = false;
+    let balanced = false;
+    for (let i = index; i < end.length && !balanced; i++) {
+      const ch = end[i]!;
+      if (inString) {
+        if (ch === "\\") i++;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') inString = true;
+      else if (ch === "{") open.push("}");
+      else if (ch === "[") open.push("]");
+      else if (ch === open.at(-1)) {
+        open.pop();
+        balanced = open.length === 0;
+      }
+    }
+    if (balanced || inString) continue;
+    const completed = end.slice(index) + open.reverse().join("");
+    try {
+      JSON.parse(completed);
+      return completed;
+    } catch {
+      // not only its end is missing
+    }
+  }
+  return undefined;
+}
+
+/** What JSON.parse says about the last object that begins like a directive */
+function whyInvalid(text: string): string | undefined {
+  const start = [...text.matchAll(DIRECTIVE_START)].at(-1)?.index;
+  if (start === undefined) return undefined;
+  try {
+    JSON.parse(text.slice(start).replace(/[\s`]+$/, ""));
+    return undefined;
+  } catch (error) {
+    return (error as Error).message;
+  }
 }
 
 export function validateDirective(obj: Record<string, unknown>): string | undefined {
@@ -77,6 +131,8 @@ export function validateDirective(obj: Record<string, unknown>): string | undefi
 
 export function extractDirective(text: string): DirectiveResult {
   const candidates = findJsonObjects(text);
+  const completed = completedObject(text);
+  if (completed) candidates.push(completed);
   for (let k = candidates.length - 1; k >= 0; k--) {
     let parsed: unknown;
     try {
@@ -95,5 +151,6 @@ export function extractDirective(text: string): DirectiveResult {
     }
     return { directive };
   }
-  return {};
+  const invalid = whyInvalid(text);
+  return invalid ? { invalid } : {};
 }
