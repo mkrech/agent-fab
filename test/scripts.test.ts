@@ -52,7 +52,7 @@ describe("scripts/check.sh", () => {
 
 describe("script=\"@file\" in the loader", () => {
   it("loads the script relative to the workflow file", () => {
-    const { workflow, diagnostics } = loadWorkflowFile(join(BUNDLED_WORKFLOWS, "quick.dot"));
+    const { workflow, diagnostics } = loadWorkflowFile(join(BUNDLED_WORKFLOWS, "quick-ticket.dot"));
     assert.deepEqual(diagnostics, []);
     assert.equal(str(workflow!.nodes.get("checks")!.attrs, "script"), readFileSync(join(BUNDLED_WORKFLOWS, "scripts", "check.sh"), "utf8"));
   });

@@ -241,6 +241,8 @@ export interface TicketSummary {
   /** Open blockers (numbers) */
   blockedBy: string[];
   criteria: { done: number; total: number };
+  /** The workflow its Workflow: line names; without, implement-ticket */
+  workflow?: string;
   path: string;
   uncommitted: boolean;
   warnings: string[];
@@ -263,6 +265,7 @@ export function summarizeTicket(t: Ticket, runs: readonly RunState[], startBlock
     state: t.state,
     blockedBy: t.openBlockers,
     criteria: { ...t.criteria },
+    ...(t.workflow ? { workflow: t.workflow } : {}),
     path: t.path,
     uncommitted: t.uncommitted,
     warnings: [...t.warnings],
@@ -290,6 +293,8 @@ export interface CreateTicketParams {
   criteria?: string[];
   /** Numbers of the tickets of the same feature it depends on */
   blockedBy?: string[];
+  /** Ticket workflow it runs, e.g. "quick-ticket"; without, implement-ticket */
+  workflow?: string;
 }
 
 export interface CreateTicketResult {

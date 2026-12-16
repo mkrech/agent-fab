@@ -5,8 +5,9 @@ import { type AutoPass, type AutoPilot, type AutoPreview, type AutoStartOptions,
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
-import { type Backlog, TICKET_WORKFLOW, type Ticket, ticketStartBlocker } from "../board/backlog.ts";
+import { type Backlog, type Ticket, ticketStartBlocker } from "../board/backlog.ts";
 import type { RunManager } from "../board/manager.ts";
+import { findTicketWorkflow, workflowFileName, workflowOf, workflowProblem } from "../board/ticket-workflow.ts";
 import { DEFAULT_FEATURE, createTicket, ticketFeatures } from "../board/new-ticket.ts";
 import type { QuestionAnswer, RunState } from "../engine/types.ts";
 import { VERSION } from "../version.ts";
@@ -74,7 +75,6 @@ export function findTicket(tickets: readonly Ticket[], query: string): Ticket {
   throw new Error(`No ticket ${q} in the backlog`);
 }
 
-/** Start the workflow implement-ticket for a ticket, as s on the board does with ⏎ */
 const stringList = (value: unknown, name: string): string[] | undefined => {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) throw new Error(`create_ticket: ${name} must be a list of strings`);
@@ -92,17 +92,18 @@ export async function createTicketOnBoard(
   options: { demo?: boolean } = {},
 ): Promise<CreateTicketResult> {
   if (typeof params.title !== "string" || !params.title.trim()) throw new Error("create_ticket needs a title");
-  for (const key of ["feature", "what"] as const) {
+  for (const key of ["feature", "what", "workflow"] as const) {
     if (params[key] !== undefined && typeof params[key] !== "string") throw new Error(`create_ticket: ${key} must be a string`);
   }
   const blockedBy = stringList(params.blockedBy, "blockedBy")?.map((b) => b.replace(/^#/, ""));
   for (const b of blockedBy ?? []) {
     if (!/^\d+$/.test(b)) throw new Error(`create_ticket: blockedBy takes ticket numbers of the same feature (e.g. "02"), not "${b}"`);
   }
+  const workflow = params.workflow?.trim() ? workflowFileName(findTicketWorkflow(params.workflow, manager.listWorkflows())) : undefined;
   const feature = params.feature?.trim() || ticketFeatures(manager.repo)[0] || DEFAULT_FEATURE;
   const created = await createTicket(
     manager.repo,
-    { feature, title: params.title, what: params.what, criteria: stringList(params.criteria, "criteria"), blockedBy },
+    { feature, title: params.title, what: params.what, criteria: stringList(params.criteria, "criteria"), blockedBy, ...(workflow ? { workflow } : {}) },
     { noGit: options.demo },
   );
   await backlog.refresh();
@@ -115,6 +116,7 @@ export async function createTicketOnBoard(
   };
 }
 
+/** Start the run of a ticket with its workflow, as s on the board does with ⏎ */
 export async function startTicket(manager: RunManager, backlog: Backlog, query: string, auto?: AutoPilot): Promise<{ run: RunSummary; ticket: Ticket }> {
   await backlog.refresh();
   const ticket = findTicket(backlog.all(), query);
@@ -122,11 +124,19 @@ export async function startTicket(manager: RunManager, backlog: Backlog, query: 
   const elsewhere = new Map([...((await auto?.held()) ?? []), ...((await auto?.planned()) ?? [])]);
   const blocker = ticketStartBlocker(ticket, manager.list(), elsewhere);
   if (blocker) throw new Error(blocker);
-  const workflow = manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW && !w.load.diagnostics.some((d) => d.level === "error"));
-  if (!workflow) throw new Error(`Workflow ${TICKET_WORKFLOW} not found or invalid`);
+  const workflow = ticketsWorkflow(ticket, manager);
   const title = `${ticket.number}: ${ticket.title}`;
   const state = await manager.createRun(workflow.path, title, { task: title, ticket: ticket.path });
   return { run: summarizeRun(state), ticket };
+}
+
+/** The workflow a ticket runs; the error names the ticket */
+function ticketsWorkflow(ticket: Ticket, manager: RunManager) {
+  try {
+    return workflowOf(ticket, manager.listWorkflows());
+  } catch (err) {
+    throw new Error(`Ticket ${ticket.number}: ${(err as Error).message}`);
+  }
 }
 
 /** Is something listening on the socket? (false for a file left over from a crash) */
@@ -294,8 +304,14 @@ export async function startControlServer(manager: RunManager, options: ControlSe
             async () => {
               const runs = manager.list();
               const held = await options.auto?.held();
+              const workflows = manager.listWorkflows();
+              const blocker = (t: Ticket) => {
+                const why = ticketStartBlocker(t, runs, held);
+                const problem = why ? undefined : workflowProblem(t, workflows);
+                return problem ? `Ticket ${t.number}: ${problem}` : why;
+              };
               const tickets = which ? [findTicket(backlog.all(), which)] : backlog.open();
-              send(socket, { id, result: tickets.map((t) => summarizeTicket(t, runs, ticketStartBlocker(t, runs, held), which !== undefined)) });
+              send(socket, { id, result: tickets.map((t) => summarizeTicket(t, runs, blocker(t), which !== undefined)) });
             },
           ).catch((err: Error) => send(socket, { id, error: { message: err.message } }));
           return;

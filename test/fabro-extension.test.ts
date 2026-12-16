@@ -35,7 +35,7 @@ function oldRepo(name: string): string {
 describe("workflow file extensions", () => {
   it("the bundled workflows are .dot files", () => {
     const files = readdirSync(BUNDLED_WORKFLOWS, { recursive: true }).map(String);
-    assert.ok(files.includes("feature.dot") && files.includes(join("lib", "deliver-pr.dot")));
+    assert.ok(files.includes("implement-ticket.dot") && files.includes(join("lib", "deliver-pr.dot")));
     assert.ok(!files.some((f) => f.endsWith(".fabro")));
   });
 
@@ -53,10 +53,10 @@ describe("workflow file extensions", () => {
     const repo = oldRepo("board");
     const manager = new RunManager({ repo, executors: () => { throw new Error("no runs"); } });
     const listed = manager.listWorkflows();
-    const feature = listed.filter((w) => w.name === "Feature");
+    const feature = listed.filter((w) => w.name === "ImplementTicket");
     assert.equal(feature.length, 1);
     assert.equal(feature[0]!.bundled, false);
-    assert.ok(feature[0]!.path.endsWith("feature.fabro"));
+    assert.ok(feature[0]!.path.endsWith("implement-ticket.fabro"));
     assert.ok(manager.deliveryPath().endsWith(join(".board", "workflows", "lib", "deliver-pr.fabro")));
     assert.ok(manager.updatePath().endsWith(join(".board", "workflows", "lib", "update.fabro")));
   });
@@ -64,7 +64,7 @@ describe("workflow file extensions", () => {
   it("init adds no .dot copy of a workflow the repo has as .fabro", () => {
     const repo = oldRepo("init");
     installBoardFiles(repo, () => {});
-    assert.equal(existsSync(join(repo, ".board", "workflows", "feature.dot")), false);
+    assert.equal(existsSync(join(repo, ".board", "workflows", "implement-ticket.dot")), false);
     assert.equal(existsSync(join(repo, ".board", "workflows", "lib", "update.dot")), false);
   });
 });

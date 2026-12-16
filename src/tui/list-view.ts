@@ -458,7 +458,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
     }
   } else if (row?.kind === "done") own.push(row.shown ? "t hide done" : "t show done", ...overChecked);
   else if (row?.kind === "run") own.push(...forRun(row.run), ...overChecked);
-  const all = ["tab next for you", "n new ticket", "N new run", "/ search", ctx.daemon ? "q detach  Q stop" : "q quit"];
+  const all = ["tab next for you", "n new ticket", "/ search", ctx.daemon ? "q detach  Q stop" : "q quit"];
   return ` ${[...own, ...all].join("  ")}`;
 }
 
@@ -534,6 +534,7 @@ export function rowDetail(row: ListRow | undefined, now = Date.now()): string {
       const parts = [c.white(`${t.number} ${t.title}`)];
       if (t.blockedBy.length > 0) parts.push(c.gray(`after ${t.blockedBy.join(", ")}`));
       if (t.criteria.total > 0) parts.push(c.gray(`criteria ${t.criteria.done}/${t.criteria.total}`));
+      if (t.workflow) parts.push(c.gray(t.workflow));
       parts.push(c.gray(t.status || "no status"), c.darkGray(t.path));
       return parts.join(dot);
     }
@@ -619,7 +620,7 @@ export function renderList(model: ListModel, width: number, height: number): str
     out.push(zebra && i === model.selected ? withBg(line, SELECTED_BG) : stripes[i] ? withBg(line, STRIPE_BG) : line);
   }
   if (end < model.rows.length) out.push(fit(c.darkGray(`   ↓ ${model.rows.length - end} more`), width));
-  if (model.rows.length === 0) out.push(fit(c.darkGray(model.filter ? "   nothing matches the search" : "   no tickets (.scratch/*/issues/*.md) and no runs: n new ticket, N new run"), width));
+  if (model.rows.length === 0) out.push(fit(c.darkGray(model.filter ? "   nothing matches the search" : "   no tickets (.scratch/*/issues/*.md) and no runs: n new ticket"), width));
   while (out.length < height - 4) out.push(" ".repeat(width));
   out.push(c.darkGray("─".repeat(width)));
   out.push(fit(` ${rowDetail(model.selected >= 0 ? model.rows[model.selected] : undefined, model.now)}`, width));

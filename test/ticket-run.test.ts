@@ -12,7 +12,8 @@ import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
-import { NewRunDialog } from "../src/tui/dialogs.ts";
+import { isTicketWorkflow } from "../src/board/ticket-workflow.ts";
+import { StartTicketDialog } from "../src/tui/dialogs.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { str } from "../src/workflow/model.ts";
 import { render, shellQuote } from "../src/workflow/template.ts";
@@ -105,7 +106,7 @@ describe("implement-ticket workflow", () => {
     const nodes = [...workflow!.nodes.values()];
     assert.equal(nodes.filter((n) => n.type === "human").length, 0);
     const edges = workflow!.edges.map((e) => `${e.from}->${e.to}`);
-    for (const e of ["start->implement", "implement->checks", "checks->review", "checks->fix", "fix->checks", "review->resolve", "review->implement", "resolve->exit"]) {
+    for (const e of ["start->implement", "implement->checks", "checks->review", "checks->fix", "fix->checks", "review->resolve", "review->implement", "review->checks", "resolve->exit"]) {
       assert.ok(edges.includes(e), e);
     }
   });
@@ -147,10 +148,10 @@ describe("starting a ticket", () => {
     assert.equal(runForTicket(ticket({ path: "y.md" }), runs), undefined);
   });
 
-  it("prefills the new-run dialog with implement-ticket, the title as task and the ticket path", () => {
+  it("prefills the start dialog with implement-ticket, the title as task and the ticket path", () => {
     const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
     let submitted: { workflowPath: string; title: string; inputs: Record<string, string> } | undefined;
-    const dialog = new NewRunDialog(manager.listWorkflows(), (req) => (submitted = req), () => {}, {
+    const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), (req) => (submitted = req), () => {}, {
       workflow: TICKET_WORKFLOW,
       inputs: { task: "01: Add", ticket: ".scratch/calc/issues/01-add.md" },
     });
@@ -167,14 +168,14 @@ describe("starting a ticket", () => {
   it("keeps the ticket when another workflow is chosen, and fills its fields of the same name", () => {
     const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
     let submitted: { workflowPath: string; inputs: Record<string, string> } | undefined;
-    const dialog = new NewRunDialog(manager.listWorkflows(), (req) => (submitted = req), () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
-    // to the workflow field, then to a workflow that only takes a task (Quick)
+    const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), (req) => (submitted = req), () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
+    // to the workflow field, then to another one
     for (let i = 0; i < 5; i++) dialog.handleInput("\x1b[A");
-    for (let i = 0; i < 20 && !/◀ Quick/.test(strip(dialog.render(120))); i++) dialog.handleInput("\x1b[C");
-    assert.match(strip(dialog.render(120)), /◀ Quick/);
+    for (let i = 0; i < 20 && !/◀ QuickTicket/.test(strip(dialog.render(120))); i++) dialog.handleInput("\x1b[C");
+    assert.match(strip(dialog.render(120)), /◀ QuickTicket/);
     dialog.handleInput("\x13"); // ctrl+s
-    assert.match(submitted!.workflowPath, /quick\.dot$/);
-    assert.deepEqual(submitted!.inputs, { task: "01: Add" });
+    assert.match(submitted!.workflowPath, /quick-ticket\.dot$/);
+    assert.deepEqual(submitted!.inputs, { task: "01: Add", ticket: "t.md" });
   });
 });
 
@@ -207,10 +208,10 @@ describe("starting a ticket twice", () => {
     await manager.shutdown();
   });
 
-  it("the new-run dialog ignores a second ⏎ while the run is being started, and accepts input again after a failure", () => {
+  it("the start dialog ignores a second ⏎ while the run is being started, and accepts input again after a failure", () => {
     const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
     let submits = 0;
-    const dialog = new NewRunDialog(manager.listWorkflows(), () => submits++, () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
+    const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), () => submits++, () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
     dialog.handleInput("\r");
     dialog.handleInput("\r");
     dialog.handleInput("\x13");

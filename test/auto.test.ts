@@ -14,7 +14,7 @@ import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { startControlServer, startTicket } from "../src/control/server.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
-import { commitAll } from "../src/exec/git.ts";
+import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-auto-")));
@@ -93,6 +93,8 @@ function executors(agent: Agent): (run: RunState) => Executors {
     },
     runCommand: runShell,
     checkpoint: commitAll,
+    head: headCommit,
+    tag: tagHead,
   });
 }
 
@@ -209,6 +211,72 @@ describe("AutoPilot", () => {
     pass = await settled(pilot, await pilot.resume(pass.id));
     assert.equal(pass.status, "finished");
     assert.deepEqual(results(pass), ["01 merged", "02 merged", "03 merged"]);
+  });
+
+  it("runs each ticket with the workflow it names, and passes over one that names none there is", async () => {
+    const named = (text: string, workflow: string) => text.replace("\n\n- [ ]", `\n**Workflow:** ${workflow}\n\n- [ ]`);
+    const repo = makeRepo({
+      ".board/workflows/quick-ticket.dot": WORKFLOW.replace("ImplementTicket", "QuickTicket"),
+      ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
+      ".scratch/feat/issues/02-b.md": named(ticket("02", "B", "ready-for-agent"), "quick-ticket"),
+      ".scratch/feat/issues/03-c.md": named(ticket("03", "C", "ready-for-agent"), "slow-ticket"),
+      ".scratch/feat/issues/04-d.md": ticket("04", "D", "ready-for-agent", "03"),
+    });
+    const { manager, pilot } = pilotFor(repo, { failing: new Set() });
+    const ran: string[] = [];
+    manager.subscribe(() => {
+      for (const r of manager.list()) if (!ran.includes(`${r.title} ${r.workflowName}`)) ran.push(`${r.title} ${r.workflowName}`);
+    });
+    const plan = await pilot.preview("feat");
+    assert.deepEqual(plan.order.map((t) => [t.number, t.workflow]), [["01", undefined], ["02", "quick-ticket"]]);
+    assert.match(describePlan(plan).join("\n"), /^ {2}01 A\n {2}02 B · quick-ticket\nNot run:\n {2}03 C: no workflow slow-ticket; there are [^\n]*\n {2}04 D: blocked by 03 \(skipped\)$/m);
+    const pass = await settled(pilot, await pilot.start("feat"));
+    assert.deepEqual(pass.tickets.map((t) => `${t.number} ${t.result}`), ["01 merged", "02 merged", "03 skipped", "04 skipped"]);
+    assert.deepEqual(ran, ["01: A ImplementTicket", "02: B QuickTicket"]);
+  });
+
+  it("halts at a run that ended without resolving its ticket, and goes on once it is merged by hand", async () => {
+    const repo = makeRepo({
+      // ends well, but leaves the ticket open, as versions-ticket does when its time is up
+      ".board/workflows/part.dot": `digraph Part { graph [goal="{{ inputs.ticket }}"] start [shape=Mdiamond] exit [shape=Msquare]
+        work [script="echo part > part.txt"] start -> work -> exit }`,
+      ".scratch/feat/issues/01-a.md": `${ticket("01", "A", "ready-for-agent")}\nWorkflow: part\n`,
+      ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "01"),
+    });
+    const { manager, pilot } = pilotFor(repo, { failing: new Set() });
+    const pass = await settled(pilot, await pilot.start("feat"));
+    assert.equal(pass.status, "halted");
+    assert.match(pass.reason!, /^Run \w+ \(01: A\) ended, but its ticket is not resolved \(Status ready-for-agent\): merge it by hand .* or discard it .*, then resume the pass$/);
+    assert.deepEqual(results(pass), ["01 failed: its ticket is not resolved (Status ready-for-agent)"]);
+    assert.equal(manager.list().length, 1, "the run stays on the board");
+    assert.throws(() => git(repo, "show", `${pass.branch}:part.txt`), "nothing is merged");
+
+    await pilot.resume(pass.id);
+    assert.equal((await settled(pilot, pass)).status, "halted", "still not resolved");
+
+    await manager.merge(pass.current!);
+    await pilot.resume(pass.id);
+    const done = await settled(pilot, pass);
+    assert.equal(done.status, "finished");
+    assert.deepEqual(results(done), ["01 merged: merged by hand", "02 merged"]);
+    assert.equal(git(repo, "show", `${pass.branch}:part.txt`), "part");
+  });
+
+  it("judges a run with versions by its last version, which is what it would merge", async () => {
+    const repo = makeRepo({
+      // the ticket is resolved after the last version: m would not bring that in
+      ".board/workflows/late.dot": `digraph Late { graph [goal="{{ inputs.ticket }}"] start [shape=Mdiamond] exit [shape=Msquare]
+        work [script="echo part > part.txt", version=true]
+        resolve [script="sed -i.bak 's/ready-for-agent/resolved/' .scratch/feat/issues/01-a.md && rm .scratch/feat/issues/*.bak"] start -> work -> resolve -> exit }`,
+      ".scratch/feat/issues/01-a.md": `${ticket("01", "A", "ready-for-agent")}\nWorkflow: late\n`,
+    });
+    const { manager, pilot } = pilotFor(repo, { failing: new Set() });
+    const pass = await settled(pilot, await pilot.start("feat"));
+    const run = manager.get(pass.current!)!.state;
+    assert.match(readFileSync(join(run.worktree, ".scratch/feat/issues/01-a.md"), "utf8"), /resolved/);
+    assert.equal(run.versions?.length, 1);
+    assert.equal(pass.status, "halted");
+    assert.match(pass.reason!, /its ticket is not resolved \(Status ready-for-agent\)/);
   });
 
   it("ends after maxTickets merged tickets, and once its time is up", async () => {
@@ -442,7 +510,6 @@ describe("AutoPilot", () => {
       feature: "feat",
       branch: "auto/feat-2026-12-14",
       from: "main",
-      workflowPath: join(repo, ".board", "workflows", "implement-ticket.dot"),
       maxTickets: 10,
       deadline: Date.now() + 3_600_000,
       startedAt: Date.now(),

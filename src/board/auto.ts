@@ -1,12 +1,14 @@
 // The ticket autopilot. A pass works through the ready tickets of one feature (a folder under
-// .scratch), one after another, in number order: each ticket runs implement-ticket on a collection
-// branch auto/<feature>-<date>, and a run that succeeds (checks green, review approved, ticket
-// resolved) is merged into that branch, so the next ticket builds on it. The repo's checkout and
-// its branch are not touched; what the pass did is taken over (or not) by hand afterwards.
+// .scratch), one after another, in number order: each ticket runs its workflow (implement-ticket,
+// or the one its Workflow: line names) on a collection branch auto/<feature>-<date>, and a run that
+// succeeds (its ticket is resolved) is merged into that branch, so the next ticket builds on it.
+// The repo's checkout and its branch are not touched; what the pass did is taken over (or not) by
+// hand afterwards.
 //
-// The pass halts at the first run that fails, is cancelled or cannot be merged, and skips nothing
-// it could have done: tickets that are not ready-for-agent, not committed or blocked by such a
-// ticket are skipped and listed. A run that asks a question waits for the person, as any run does.
+// The pass halts at the first run that fails, is cancelled, cannot be merged or ends without
+// resolving its ticket, and skips nothing it could have done: tickets that are not
+// ready-for-agent, not committed, name a workflow there is not, or are blocked by such a ticket
+// are skipped and listed. A run that asks a question waits for the person, as any run does.
 // It ends after maxTickets merged tickets or once its time is up (a running ticket may finish).
 // One pass runs at a time; its state is saved in .board/auto/<id>.json.
 
@@ -18,9 +20,10 @@ import { formatDuration } from "../duration.ts";
 import type { RunState, RunStats } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import { runShell } from "../exec/local.ts";
-import { TICKET_WORKFLOW, type Ticket, isDone, loadTickets, runForTicket } from "./backlog.ts";
+import { type Ticket, isDone, loadTickets, parseTicket, runForTicket } from "./backlog.ts";
 import { BOARD_DIR, BUNDLED_WORKFLOWS, type RunManager } from "./manager.ts";
 import { closedAs, readSavedRun } from "./saved-runs.ts";
+import { workflowOf, workflowProblem } from "./ticket-workflow.ts";
 
 export const AUTO_DIR = "auto";
 export const DEFAULT_MAX_TICKETS = 10;
@@ -85,7 +88,6 @@ export interface AutoPass {
   branch: string;
   /** The branch it was created from (checked out in the repo at the start) */
   from: string;
-  workflowPath: string;
   maxTickets: number;
   /** No ticket starts after this (ms) */
   deadline: number;
@@ -114,7 +116,7 @@ export interface AutoPreview {
   maxTickets: number;
   hours: number;
   /** Planned as if each ticket merges (a failure stops the pass earlier) */
-  order: { id: string; number: string; title: string }[];
+  order: { id: string; number: string; title: string; workflow?: string }[];
   skipped: { id: string; number: string; title: string; reason: string }[];
   /** The open pass that merged no ticket: starting discards it first (see emptyPass) */
   replaces?: { id: string; branch: string };
@@ -283,10 +285,10 @@ export function describePlan(plan: AutoPreview): string[] {
   const skipped = plan.skipped.map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
   return [
     `Autopilot over ${plan.feature}${plan.only ? `, only the ${plan.only.length} chosen ticket(s)` : ""}, one ticket after another (if each succeeds):`,
-    ...plan.order.map((t) => `  ${t.number} ${t.title}`),
+    ...plan.order.map((t) => `  ${t.number} ${t.title}${t.workflow ? ` · ${t.workflow}` : ""}`),
     ...(skipped.length ? ["Not run:", ...skipped] : []),
     ...(plan.replaces ? [`Pass ${plan.replaces.id} merged no ticket: it is discarded first (its branch ${plan.replaces.branch} is deleted).`] : []),
-    `Each run that succeeds (checks, review) is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
+    `Each run that resolves its ticket is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
     `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
   ];
 }
@@ -453,7 +455,7 @@ export class AutoPilot {
    */
   async start(feature: string, options: AutoStartOptions = {}): Promise<AutoPass> {
     if (this.closed) throw new Error("The board is stopping");
-    const { maxTickets, hours, workflowPath, from, replaces, only } = await this.check(feature, options);
+    const { maxTickets, hours, from, replaces, only } = await this.check(feature, options);
     if (replaces) await this.discard(replaces.id);
 
     const start = this.now();
@@ -467,7 +469,6 @@ export class AutoPilot {
       feature,
       branch,
       from,
-      workflowPath,
       maxTickets,
       deadline: start + hours * 3_600_000,
       startedAt: start,
@@ -486,14 +487,14 @@ export class AutoPilot {
   /** What a pass over the feature would do now, without starting it */
   async preview(feature: string, options: AutoStartOptions = {}): Promise<AutoPreview> {
     const { maxTickets, hours, from, tickets, replaces, only } = await this.check(feature, options);
-    const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets, await this.held(), [], only ? new Set(only) : undefined);
+    const { order, skipped } = planPass(tickets, feature, this.manager.list(), maxTickets, await this.notRunnable(tickets), [], only ? new Set(only) : undefined);
     const brief = (t: Ticket) => ({ id: t.id, number: t.number, title: t.title });
     return {
       feature,
       from,
       maxTickets,
       hours,
-      order: order.map(brief),
+      order: order.map((t) => ({ ...brief(t), ...(t.workflow ? { workflow: t.workflow } : {}) })),
       skipped: skipped.map((s) => ({ ...brief(s.ticket), reason: s.reason })),
       ...(replaces ? { replaces: { id: replaces.id, branch: replaces.branch } } : {}),
       ...(only ? { only } : {}),
@@ -501,13 +502,13 @@ export class AutoPilot {
   }
 
   /**
-   * The limits, the workflow and the branch a pass over the feature starts from, and the empty
+   * The limits and the branch a pass over the feature starts from, and the empty
    * pass it discards first (see emptyPass); throws what stands in the way
    */
   private async check(
     feature: string,
     options: AutoStartOptions,
-  ): Promise<{ maxTickets: number; hours: number; workflowPath: string; from: string; tickets: Ticket[]; replaces?: AutoPass; only?: string[] }> {
+  ): Promise<{ maxTickets: number; hours: number; from: string; tickets: Ticket[]; replaces?: AutoPass; only?: string[] }> {
     if (!this.manager.usesGit) throw new Error("The autopilot needs a git repo");
     const active = this.active;
     if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
@@ -538,10 +539,8 @@ export class AutoPilot {
     const only = options.tickets ? chosenTickets(tickets, feature, options.tickets) : undefined;
     const maxTickets = options.maxTickets ?? only?.length ?? DEFAULT_MAX_TICKETS;
     if (!Number.isInteger(maxTickets) || maxTickets < 1) throw new Error("maxTickets must be a whole number of at least 1");
-    const workflow = this.manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW && !w.load.diagnostics.some((d) => d.level === "error"));
-    if (!workflow) throw new Error(`Workflow ${TICKET_WORKFLOW} not found or invalid`);
     const from = await gitOps.currentBranch(this.manager.repo);
-    return { maxTickets, hours, workflowPath: workflow.path, from, tickets, ...(open ? { replaces: open } : {}), ...(only ? { only } : {}) };
+    return { maxTickets, hours, from, tickets, ...(open ? { replaces: open } : {}), ...(only ? { only } : {}) };
   }
 
   /**
@@ -629,7 +628,7 @@ export class AutoPilot {
   /** Tickets a running pass will still take, and why they are not to be started by hand (see plannedTickets) */
   async planned(): Promise<Map<string, string>> {
     if (!this.active) return new Map();
-    return plannedTickets(this.list(), await this.tickets(), this.manager.list(), await this.held());
+    return plannedTickets(this.list(), await this.tickets(), this.manager.list(), await this.notRunnable(await this.tickets()));
   }
 
   /**
@@ -648,6 +647,18 @@ export class AutoPilot {
       if (known) open.add(pass.id);
     }
     return heldTickets(this.passes.values(), (p) => open.has(p.id));
+  }
+
+  /** The tickets a pass passes over, with why: held ones, and those whose Workflow: line names none that can run them */
+  private async notRunnable(tickets: readonly Ticket[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const workflows = this.manager.listWorkflows();
+    for (const t of tickets) {
+      const why = isDone(t) ? undefined : workflowProblem(t, workflows);
+      if (why) out.set(t.id, why);
+    }
+    for (const [id, why] of await this.held()) out.set(id, why);
+    return out;
   }
 
   /** Refuse to touch a pass while its delivery pushes the branch and opens the request */
@@ -769,7 +780,7 @@ export class AutoPilot {
     let held: Map<string, string>;
     try {
       tickets = await this.tickets();
-      held = await this.held();
+      held = await this.notRunnable(tickets);
     } catch (err) {
       if (this.stillRunning(pass)) this.end(pass, "halted", `Could not read the backlog: ${(err as Error).message}`);
       return;
@@ -786,7 +797,7 @@ export class AutoPilot {
 
     const title = `${next.number}: ${next.title}`;
     try {
-      const run = await this.manager.createRun(pass.workflowPath, title, { task: title, ticket: next.path }, { base: pass.branch });
+      const run = await this.manager.createRun(workflowOf(next, this.manager.listWorkflows()).path, title, { task: title, ticket: next.path }, { base: pass.branch });
       pass.current = run.id;
       this.record(pass, next, { result: "running", run: run.id, startedAt: run.createdAt });
       this.log(`pass ${pass.id}: ticket ${next.id} runs as ${run.id}`);
@@ -830,6 +841,18 @@ export class AutoPilot {
       this.end(pass, "halted", `Run ${runId} (${run.title}) cannot be merged: ${blocker}`);
       return false;
     }
+    // a run may succeed without finishing its ticket, e.g. versions-ticket when its time is up
+    const unresolved = await this.unresolved(run);
+    if (!this.stillRunning(pass)) return false;
+    if (unresolved) {
+      if (entry) this.update(pass, entry, { result: "failed", reason: unresolved, endedAt: run.finishedAt ?? this.now(), stats: { ...run.stats } });
+      this.end(
+        pass,
+        "halted",
+        `Run ${runId} (${run.title}) ended, but ${unresolved}: merge it by hand to keep what it has (m on its line, or board_merge) or discard it (d, board_discard), then resume the pass`,
+      );
+      return false;
+    }
     try {
       await this.manager.merge(runId);
     } catch (err) {
@@ -842,6 +865,21 @@ export class AutoPilot {
     this.changed(pass);
     this.log(`pass ${pass.id}: merged ${runId} into ${pass.branch}`);
     return true;
+  }
+
+  /** Why a finished run did not finish its ticket, judged by the ticket's Status in what would be merged; undefined: it did */
+  private async unresolved(run: RunState): Promise<string | undefined> {
+    const path = run.inputs.ticket;
+    if (!path) return undefined;
+    const ref = this.manager.mergeTarget(run.id)?.ref ?? run.branch;
+    const file = join(run.worktree, path);
+    let text: string | undefined;
+    // without versions, the merge takes what is in the worktree, also what was changed there by hand
+    if (!run.versions?.length && existsSync(run.worktree)) text = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    else text = await gitOps.git(this.manager.repo, ["show", `${ref}:${path}`]).catch(() => undefined);
+    if (text === undefined) return `its ticket ${path} is gone`;
+    const { status } = parseTicket(text, "", "");
+    return isDone({ status }) ? undefined : `its ticket is not resolved (${status ? `Status ${status}` : "no Status"})`;
   }
 
   // ---------------------------------------------------------------- bookkeeping

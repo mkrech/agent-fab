@@ -63,7 +63,6 @@ function pass(over: Partial<AutoPass> = {}): AutoPass {
     feature: "aoc",
     branch: "auto/aoc-x",
     from: "main",
-    workflowPath: "",
     maxTickets: 4,
     deadline: Date.now() + 3_600_000,
     startedAt: 0,

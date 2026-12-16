@@ -1,7 +1,7 @@
 // Templates for .board/check.sh, depending on the repo's detected stack.
 // The workflows only call .board/check.sh; what a project checks belongs in the repo.
 // Convention: the check fails if no tests are found, unless AGENT_FAB_ALLOW_NO_TESTS=1 (or PI_FAB_ALLOW_NO_TESTS=1)
-// (create-plan uses this to validate new checks before any code exists).
+// (for a repo that has no code yet).
 
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -29,7 +29,7 @@ function hasTestPy(repo: string): boolean {
 const HEADER = `#!/bin/sh
 # Checks for agent-fab runs (runs in the run's worktree). Adapt and commit.
 # Convention: fails if tests fail or no tests are found;
-# with AGENT_FAB_ALLOW_NO_TESTS=1 (or PI_FAB_ALLOW_NO_TESTS=1) (check in create-plan) missing tests are allowed.
+# with AGENT_FAB_ALLOW_NO_TESTS=1 (or PI_FAB_ALLOW_NO_TESTS=1) missing tests are allowed.
 set -e
 `;
 

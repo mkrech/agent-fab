@@ -54,15 +54,15 @@ The runs live in a daemon per repo, which `agent-fab` starts on demand. The boar
 ## How it works
 
 1. **Write tickets.** `n` on the board, `/to-tickets` from [Matt Pocock's skills](https://github.com/mattpocock/skills), or ask pi. They are Markdown files in `.scratch/<feature>/issues/` and show up in the backlog.
-2. **Start a run.** `s` on a ready ticket runs `implement-ticket` in its own worktree: implement, checks with fix loop, review against the acceptance criteria. `N` starts any other workflow without a ticket. Close the board whenever you like; the run goes on.
+2. **Start a run.** `s` on a ready ticket runs `implement-ticket` in its own worktree: implement, checks with fix loop, review against the acceptance criteria. A line `Workflow: quick-ticket` in the ticket picks another [workflow](#workflows). Close the board whenever you like; the run goes on.
 3. **Step in where needed.** A run waiting for an answer is marked `?` (`tab` goes to the next line that waits for you, `a` answers), `w` watches a run live and steers it, `D` shows its diff.
-4. **Merge or deliver.** `m` merges a finished run into your branch, `p` opens it as a GitHub PR or GitLab MR and waits for CI. `implement-ticket` resolves the ticket on the run's branch, so it joins the feature's done tickets once the run is merged.
+4. **Merge or deliver.** `m` merges a finished run into your branch, `p` opens it as a GitHub PR or GitLab MR and waits for CI. The workflow resolves the ticket on the run's branch, so it joins the feature's done tickets once the run is merged.
 
 | Key | Effect |
 |---|---|
 | `↑↓` | select a line: a ticket with its run, or a feature with its autopilot pass |
 | `tab` | the next line that waits for you |
-| `n` / `N` | new ticket / new run without a ticket |
+| `n` | new ticket |
 | `s` | start a ticket; on a feature: the autopilot over it; on a run: watch and steer |
 | `space` | check a ticket; `s` then runs the autopilot over the checked ones |
 | `⏎` | details of a run or ticket |
@@ -78,11 +78,16 @@ All keys are in [The board](https://github.com/mkrech/agent-fab/blob/main/docs/b
 
 ## Workflows
 
-A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. This is the bundled [`implement-plan`](https://github.com/mkrech/agent-fab/blob/main/examples/workflows/implement-plan.dot), which implements a `plan.md` written by `create-plan`:
+A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships four, and each ticket can name the one it runs:
 
-![The implement-plan workflow: preflight checks, implement, two simplify rounds, verify with a fixup loop](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/implement-plan.svg)
+| Workflow | For | Flow |
+|---|---|---|
+| `quick-ticket` | trivial work the checks can judge | implement → checks ⇄ fix → resolve |
+| `implement-ticket` | everything else: the default | implement → checks ⇄ fix → review → resolve |
+| `thorough-ticket` | work where a mistake is expensive | implement → checks ⇄ fix → review → second review → resolve |
+| `versions-ticket` | larger work, step by step within a time budget | next version → checks ⇄ fix → audit → next version … → resolve |
 
-agent-fab ships nine such workflows (`quick`, `feature`, `bugfix`, `implement-ticket`, `implement-plan`, …); `agent-fab init` copies them into `.board/workflows/`, where you adapt them. Syntax and the full list: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
+`agent-fab init` copies them into `.board/workflows/`, where you adapt them or add your own. Syntax and details: [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md).
 
 ## Documentation
 

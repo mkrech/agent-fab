@@ -129,10 +129,10 @@ describe("lib/update.dot", () => {
     const { workflow, diagnostics } = loadWorkflowFile(join(BUNDLED_WORKFLOWS, "lib", "update.dot"));
     assert.deepEqual(diagnostics, []);
     const edges = workflow!.edges.map((e) => `${e.from}->${e.to}`);
-    for (const e of ["start->merge_base", "merge_base->checks", "merge_base->resolve", "resolve->no_markers", "no_markers->checks", "no_markers->resolve", "checks->review", "checks->fix", "review->exit", "review->fix"]) {
+    for (const e of ["start->merge_base", "merge_base->checks", "merge_base->resolve", "resolve->no_markers", "no_markers->checks", "no_markers->resolve", "checks->review", "checks->fix", "review->exit", "review->fix", "review->checks"]) {
       assert.ok(edges.includes(e), e);
     }
-    const run = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "feature.dot"), join(BUNDLED_WORKFLOWS, "lib", "deliver-pr.dot"), join(BUNDLED_WORKFLOWS, "lib", "update.dot"));
+    const run = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "implement-ticket.dot"), join(BUNDLED_WORKFLOWS, "lib", "deliver-pr.dot"), join(BUNDLED_WORKFLOWS, "lib", "update.dot"));
     assert.equal(run.workflow!.update, "update");
     assert.equal(run.workflow!.delivery, "deliver");
     assert.ok(run.workflow!.nodes.has("update/resolve"));

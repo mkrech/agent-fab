@@ -99,7 +99,7 @@ function setup(
 
 describe("delivery: attached at load time", () => {
   it("adds an unreachable house node with the child and an edge to the exit", () => {
-    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick.dot"), BUNDLED_DELIVERY);
+    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick-ticket.dot"), BUNDLED_DELIVERY);
     assert.deepEqual(load.diagnostics, []);
     const wf = load.workflow!;
     assert.equal(wf.delivery, "deliver");
@@ -116,13 +116,13 @@ describe("delivery: attached at load time", () => {
   });
 
   it("a missing delivery file is a warning; the workflow loads without delivery", () => {
-    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick.dot"), "/nonexistent/deliver-pr.dot");
+    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick-ticket.dot"), "/nonexistent/deliver-pr.dot");
     assert.equal(load.workflow!.delivery, undefined);
     assert.match(load.diagnostics.map((d) => `${d.level}: ${d.message}`).join("\n"), /^warning: Delivery as PR\/MR unavailable/);
   });
 
-  it("the New Run dialog and agent-fab check see the workflow without delivery", () => {
-    assert.equal(loadWorkflowFile(join(BUNDLED_WORKFLOWS, "quick.dot")).workflow!.delivery, undefined);
+  it("the start dialog and agent-fab check see the workflow without delivery", () => {
+    assert.equal(loadWorkflowFile(join(BUNDLED_WORKFLOWS, "quick-ticket.dot")).workflow!.delivery, undefined);
   });
 
   it("pull_request must be true or false", () => {
@@ -347,7 +347,7 @@ describe("delivery: load edge cases", () => {
     roots.push(dir);
     const path = join(dir, "deliver.dot");
     writeFileSync(path, `digraph D { graph [pull_request=true] start [shape=Mdiamond] exit [shape=Msquare] start -> exit }`);
-    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick.dot"), path);
+    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick-ticket.dot"), path);
     assert.ok(load.workflow!.delivery, "attached anyway");
     assert.match(load.diagnostics.map((d) => d.message).join("\n"), /pull_request=true in .* is ignored/);
   });
@@ -364,7 +364,7 @@ describe("delivery: load edge cases", () => {
   it("a directory instead of a delivery file is a warning, not a crash", () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-delivery-")));
     roots.push(dir);
-    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick.dot"), dir);
+    const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick-ticket.dot"), dir);
     assert.equal(load.workflow!.delivery, undefined);
     assert.match(load.diagnostics.map((d) => d.message).join("\n"), /Delivery as PR\/MR unavailable/);
   });

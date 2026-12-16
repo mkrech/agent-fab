@@ -21,7 +21,7 @@ npm run build               # tsc into dist/, for the published package (npm pac
 node scripts/snapshot.ts    # render the TUI headless with demo data as text
 node scripts/pi-smoke.ts    # verify the real pi RPC connection (few tokens), further pi arguments possible
 node scripts/acp-smoke.ts [dir] [provider/model]   # verify opencode over ACP step by step (few tokens); trace in dir/acp-trace.log
-node scripts/e2e.ts         # quick workflow with real pi in a throwaway repo
+node scripts/e2e.ts         # a ticket with quick-ticket and real pi in a throwaway repo
 ```
 
 | Path | Content |
@@ -38,4 +38,4 @@ node scripts/e2e.ts         # quick workflow with real pi in a throwaway repo
 | `extension/` | pi extension: `board_status`, `board_answer`, `board_start_ticket`, `board_create_ticket`, `board_merge`, `board_discard`, `board_cancel`, `board_diff`, `board_log`, `board_update`, `board_resume`, `board_steer`, `board_deliver`, `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_deliver`, `board_auto_discard`, `/board`, footer and notifications |
 | `scripts/new-repo.sh` | older script version of `agent-fab init --yes` for a checkout (`scripts/new-repo.sh ~/calc --python`) |
 | `examples/workflows/` | example workflows, `prompts/`, `scripts/` and the building blocks `lib/deliver-pr.dot` (delivery) and `lib/update.dot` (update with the base) |
-| `docs/` | the documentation (linked from the README), `decisions.md` (deviations from Fabro), `ideas.md` (ideas without order), `architecture.svg`, `implement-plan.svg` |
+| `docs/` | the documentation (linked from the README), `decisions.md` (deviations from Fabro), `ideas.md` (ideas without order), `architecture.svg` |

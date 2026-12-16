@@ -131,25 +131,6 @@ async function run(script: string, ctx: ReturnType<typeof setup>, env: Record<st
   return { ...result, calls: readFileSync(ctx.log, "utf8") };
 }
 
-describe("forge: plan-path.sh", () => {
-  it("puts the plan.md of the run branch into the context", async () => {
-    const r = await run("plan-path.sh", setup());
-    assert.equal(r.exitCode, 0, r.output);
-    assert.deepEqual(extractDirective(r.output).directive?.context_updates, { plan_path: ".scratch/calc/plan.md" });
-  });
-
-  it("fails if several plan.md changed", async () => {
-    const ctx = setup();
-    mkdirSync(join(ctx.repo, ".scratch", "other"), { recursive: true });
-    writeFileSync(join(ctx.repo, ".scratch", "other", "plan.md"), "# Other\n");
-    git(ctx.repo, "add", ".");
-    git(ctx.repo, "commit", "-q", "-m", "second plan");
-    const r = await run("plan-path.sh", ctx);
-    assert.equal(r.exitCode, 1);
-    assert.match(r.output, /^FAIL: several plan\.md changed/m);
-  });
-});
-
 describe("forge: pr-create.sh", () => {
   it("refuses a branch without changes before pushing", async () => {
     const ctx = setup("github");

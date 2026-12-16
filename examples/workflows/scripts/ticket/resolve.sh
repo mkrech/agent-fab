@@ -1,4 +1,4 @@
-# Marks the run's ticket as done (implement-ticket): sets its "Status:" line to resolved (kept bold
+# Marks the run's ticket as done (last stage of the ticket workflows): sets its "Status:" line to resolved (kept bold
 # if it was), or adds one below the title. The run commits it; the merge brings it into the base
 # branch, and the board then counts the ticket as done, which frees the tickets it blocked.
 # The path comes from the ticket field (agent-fab quotes the value itself).

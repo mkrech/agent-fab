@@ -205,7 +205,8 @@ describe("n on the board", () => {
     assert.match(screen, /▾ web[\s\S]*▶ ○ +02 {2}Dark mode/);
     assert.match(git(root, "log", "-1", "--format=%s"), /add ticket web\/02: Dark mode/);
 
+    // every run has a ticket: N, which started one without, does nothing any more
     app.handleInput("N");
-    assert.match(strip(app.render(160)), /New run/);
+    assert.equal(strip(app.render(160)), screen);
   });
 });

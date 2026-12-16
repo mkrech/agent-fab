@@ -45,7 +45,7 @@ describe("agent-fab init (guided setup)", () => {
     assert.match(prompt.asked[2]!, /Coding agent for this repo's runs/);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, ".board", "config.json"), "utf8")), { agent: "opencode" });
     assert.match(readFileSync(join(dir, "pyproject.toml"), "utf8"), /name = "calc"/);
-    assert.ok(existsSync(join(dir, ".board", "workflows", "feature.dot")));
+    assert.ok(existsSync(join(dir, ".board", "workflows", "implement-ticket.dot")));
     assert.match(r.out, /4\. \.board\/check\.sh/);
     assert.match(r.out, /unittest/, "the content of check.sh is shown");
     assert.equal(git(dir, "log", "--format=%s"), "Set up agent-fab\ninit");

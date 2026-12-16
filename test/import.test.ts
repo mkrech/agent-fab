@@ -141,14 +141,14 @@ describe("import: loading", () => {
     assert.ok(workflow.edges.some((e) => e.from === "work" && e.to === "checks.inner.lint"));
   });
 
-  it("the bundled create-plan-from-task and implement-plan import as they are", () => {
+  it("the bundled ticket workflows import as they are", () => {
     const parent = `digraph P { graph [goal="{{ inputs.task }}"]
       start [shape=Mdiamond] exit [shape=Msquare]
-      plan [import="${join(BUNDLED_WORKFLOWS, "create-plan-from-task.dot")}"]
-      implement [import="${join(BUNDLED_WORKFLOWS, "implement-plan.dot")}"]
-      start -> plan
-      plan -> implement [condition="outcome=succeeded"]
-      implement -> exit [condition="outcome=succeeded"] }`;
+      build [import="${join(BUNDLED_WORKFLOWS, "versions-ticket.dot")}"]
+      polish [import="${join(BUNDLED_WORKFLOWS, "thorough-ticket.dot")}"]
+      start -> build
+      build -> polish [condition="outcome=succeeded"]
+      polish -> exit [condition="outcome=succeeded"] }`;
     const { errors } = load(files({ "parent.dot": parent }));
     assert.deepEqual(errors, []);
   });

@@ -48,6 +48,7 @@ export function renderTicket(
     facts.push(`${c.gray("blocked by")} ${blockers.join(c.darkGray(", "))}`);
   }
   if (ticket.criteria.total > 0) facts.push(c.gray(`criteria ${ticket.criteria.done}/${ticket.criteria.total}`));
+  if (ticket.workflow) facts.push(c.gray(`workflow ${ticket.workflow}`));
   if (ticket.uncommitted) facts.push(c.orange("not committed: runs see only committed files"));
   for (const w of ticket.warnings) facts.push(c.orange(`⚠ ${w}`));
   out.push(fit(` ${facts.join(c.darkGray("  ·  "))}`, width));

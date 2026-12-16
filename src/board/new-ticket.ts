@@ -23,6 +23,8 @@ export interface NewTicket {
   criteria?: string[];
   /** Numbers of the tickets it depends on ("03", "3") */
   blockedBy?: string[];
+  /** The workflow it runs; without, implement-ticket */
+  workflow?: string;
 }
 
 export interface CreatedTicket {
@@ -97,6 +99,7 @@ export function ticketMarkdown(number: string, ticket: NewTicket): string {
     `**Blocked by:** ${blockers}`,
     "",
     "**Status:** ready-for-agent",
+    ...(ticket.workflow ? ["", `**Workflow:** ${ticket.workflow}`] : []),
     ...(criteria.length > 0 ? ["", ...criteria] : []),
     "",
   ].join("\n");

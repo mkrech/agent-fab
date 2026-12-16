@@ -280,7 +280,7 @@ First step: a manual test whether the installed versions offer `acp` and which m
 A pi skill that safely changes or creates workflow graphs:
 
 ```
-/skill:agent-fab-workflow In the feature workflow, insert a research stage before the plan
+/skill:agent-fab-workflow In implement-ticket, insert a research stage at the start
 ```
 
 Flow the skill prescribes:
@@ -289,8 +289,7 @@ Flow the skill prescribes:
 2. Ask briefly on ambiguities (e.g. gate afterwards? result as a file?)
 3. Show the planned flow as an ASCII sketch, only write after OK:
    ```
-   start → research → plan → [Accept plan?] ─A→ implement → checks ⇄ fix → review → exit
-                                            └R→ plan
+   start → research → implement → checks ⇄ fix → review → resolve → exit
    ```
 4. Change the file, run `agent-fab check`, fix errors until green
 5. Show the diff, commit only after asking
@@ -318,4 +317,4 @@ Extensions:
 
 - **Resume runs after a restart** instead of marking them "interrupted" (reopen the pi session).
 - **Parallel nodes** (`component` / `tripleoctagon`), e.g. several research or review stages at once.
-- **Research workflow** as a bundled example (research stage before the plan, result in `docs/research.md`).
+- **Research workflow** as a bundled example (research stage before the implementation, result in `docs/research.md`).

@@ -31,6 +31,7 @@ describe("demo backlog", () => {
       ".scratch/cli/issues/02-add-verbose-flag-to-the-run-command.md",
       ".scratch/cli/issues/03-fix-config-parsing-for-nested-values.md",
     ]);
+    assert.deepEqual(starts.map((s) => s.workflow), ["thorough-ticket", undefined, undefined], "as the tickets' Workflow: lines say");
     for (const s of starts) assert.equal(tickets.find((t) => t.path === s.path)?.state, "ready");
     // tickets left for s: ready and not started by the demo
     const startable = tickets.filter((t) => t.state === "ready" && !starts.some((s) => s.path === t.path));

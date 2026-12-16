@@ -147,6 +147,6 @@ Board (one terminal or Herdr pane):
 pi with the board extension (another pane):
   cd "$dir" && pi -e "$EXTENSION"
 
-On the board: n, choose a workflow (feature, quick, bugfix, …), describe the task.
+On the board: n writes a ticket, s starts it.
 Check .board/check.sh: it decides whether a run's checks pass (fails without tests).
 EOF

@@ -1,6 +1,6 @@
 // Deliver PR: delivers the work of a run as a pull request (GitHub) or merge request (GitLab)
-// instead of a local merge. A building block, not a workflow of its own (it is in lib/, so the
-// "New Run" dialog does not list it). agent-fab runs it
+// instead of a local merge. A building block, not a workflow of its own (it is in lib/, so
+// no ticket can name it). agent-fab runs it
 //   - when you press p on a finished run,
 //   - automatically after a successful run of a workflow with graph [pull_request=true].
 //

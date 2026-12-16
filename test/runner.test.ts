@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
 import { type CommandOptions, type Executors, type LlmSessionOptions, type LogEntry, ModelError, type RunState } from "../src/engine/types.ts";
@@ -243,92 +243,92 @@ describe("WorkflowRunner", () => {
     assert.equal(final.visits.implement, 2);
   });
 
-  it("goal with Kiro stylesheet: work with Sonnet, audit with Opus", async () => {
-    const source = readFileSync(join(BUNDLED_WORKFLOWS, "goal.dot"), "utf8").replace(
-      "max_node_visits=14",
-      'max_node_visits=14, model_stylesheet="* { model: kiro/claude-sonnet-5-5; reasoning_effort: high; } #audit { model: kiro/claude-opus-5-5; }"',
-    );
-    const { workflow, diagnostics } = loadWorkflowSource(source, join(BUNDLED_WORKFLOWS, "goal.dot"));
+  /** A run of the bundled thorough-ticket with mocked agents; `graph`: further graph attributes */
+  function thorough(script: Script, graph = "") {
+    const path = join(BUNDLED_WORKFLOWS, "thorough-ticket.dot");
+    const { workflow, diagnostics } = loadWorkflowSource(readFileSync(path, "utf8").replace("graph [goal=", `graph [${graph}goal=`), path);
     assert.deepEqual(diagnostics, []);
     const state = createRunState({
-      id: "g2", title: "x", workflow: workflow!, workflowPath: "", repo: "", repoName: "", worktree: "/tmp/g", branch: "run/g2", baseBranch: "main", inputs: { task: "x" },
+      id: "t1", title: "01: Memory", workflow: workflow!, workflowPath: "", repo: "", repoName: "", worktree: "/tmp/g", branch: "run/t1", baseBranch: "main",
+      inputs: { task: "01: Memory", ticket: ".scratch/calc/issues/01-memory.md" },
     });
-    const { executors, rec } = mockExecutors({ llm: { audit: ['{"outcome": "succeeded", "preferred_next_label": "Done"}'] } }, () => state.currentNode ?? "");
-    const final = await new WorkflowRunner(workflow!, state, executors).run();
+    const text = (id: string) => String(workflow!.nodes.get(id)!.attrs.script!.text);
+    const commands = Object.fromEntries(Object.entries(script.commands ?? {}).map(([id, codes]) => [text(id), codes]));
+    const { executors, rec } = mockExecutors({ ...script, commands }, () => state.currentNode ?? "");
+    return { runner: new WorkflowRunner(workflow!, state, executors), rec };
+  }
+  const APPROVE = '{"outcome": "succeeded", "preferred_next_label": "Approve"}';
+
+  it("a stylesheet gives the second review another model", async () => {
+    const { runner, rec } = thorough(
+      { llm: { review: [APPROVE], second_review: [APPROVE] } },
+      'model_stylesheet="* { model: kiro/claude-sonnet-5-5; } #second_review { model: kiro/claude-opus-5-5; }", ',
+    );
+    const final = await runner.run();
     assert.equal(final.status, "succeeded", final.error);
-    const model = (id: string) => rec.prompts.find((p) => p.nodeId === id)!.options.model;
-    assert.equal(model("work"), "kiro/claude-sonnet-5-5");
-    assert.equal(model("audit"), "kiro/claude-opus-5-5");
-    assert.equal(final.history.find((s) => s.nodeId === "audit")?.model, "kiro/claude-opus-5-5");
+    const options = (id: string) => rec.prompts.find((p) => p.nodeId === id)!.options;
+    assert.equal(options("implement").model, "kiro/claude-sonnet-5-5");
+    assert.equal(options("review").model, "kiro/claude-sonnet-5-5");
+    assert.equal(options("second_review").model, "kiro/claude-opus-5-5");
+    assert.equal(options("implement").thinking, "high");
+    assert.equal(final.history.find((s) => s.nodeId === "second_review")?.model, "kiro/claude-opus-5-5");
   });
 
-  it("runs the bundled goal workflow (audit loop, verify ⇄ fixup)", async () => {
-    const source = readFileSync(join(BUNDLED_WORKFLOWS, "goal.dot"), "utf8");
-    const { workflow, diagnostics } = loadWorkflowSource(source, join(BUNDLED_WORKFLOWS, "goal.dot"));
-    assert.deepEqual(diagnostics, []);
-    const state = createRunState({
-      id: "g1", title: "Calculator with memory", workflow: workflow!, workflowPath: "", repo: "", repoName: "", worktree: "/tmp/g", branch: "run/g1", baseBranch: "main",
-      inputs: { task: "Calculator with memory" },
-    });
-    const verifyScript = String(workflow!.nodes.get("verify")!.attrs.script!.text);
-    const { executors, rec } = mockExecutors(
-      {
-        llm: {
-          audit: [
-            'Memory is still missing.\n{"outcome": "failed", "preferred_next_label": "Continue", "failure_reason": "MR missing", "context_updates": {"goal_status": "incomplete", "goal_remaining_work": "add MR"}}',
-            '{"outcome": "succeeded", "preferred_next_label": "Done", "context_updates": {"goal_status": "complete", "goal_remaining_work": ""}}',
-          ],
-        },
-        commands: { [verifyScript]: [1, 0] },
-      },
-      () => state.currentNode ?? "",
-    );
-    const final = await new WorkflowRunner(workflow!, state, executors).run();
+  it("runs the bundled thorough-ticket: one session to build, a fresh one for each review", async () => {
+    const changes = 'Memory is still missing.\n{"outcome": "succeeded", "preferred_next_label": "Changes", "context_updates": {"review_notes": "add MR"}}';
+    const { runner, rec } = thorough({ llm: { review: [changes, APPROVE], second_review: [APPROVE] }, commands: { checks: [0, 1, 0] } });
+    const final = await runner.run();
     assert.equal(final.status, "succeeded", final.error);
     assert.deepEqual(
       final.history.map((s) => `${s.nodeId}:${s.status}`),
-      ["start:succeeded", "work:succeeded", "audit:failed", "work:succeeded", "audit:succeeded", "verify:failed", "fixup:succeeded", "verify:succeeded", "exit:succeeded"],
+      [
+        "start:succeeded", "implement:succeeded", "checks:succeeded", "review:succeeded",
+        "implement:succeeded", "checks:failed", "fix:succeeded", "checks:succeeded", "review:succeeded", "second_review:succeeded",
+        "resolve:succeeded", "exit:succeeded",
+      ],
     );
-    assert.equal(final.context.goal_status, "complete");
-    // work runs in thread "goal" (one session), audit in a separate session on every visit
-    assert.equal(rec.sessionsOpened.filter((n) => n === "work").length, 1);
-    assert.equal(rec.sessionsOpened.filter((n) => n === "audit").length, 2);
-    const firstWork = rec.prompts.find((p) => p.nodeId === "work")!;
-    assert.match(firstWork.text, /<goal>\nCalculator with memory\n<\/goal>/, "@prompts file loaded, {{ goal }} replaced");
-    const workPrompts = rec.prompts.filter((p) => p.nodeId === "work");
-    const auditPrompts = rec.prompts.filter((p) => p.nodeId === "audit");
-    assert.equal(workPrompts[1]!.options, workPrompts[0]!.options, "second work pass in the same session");
-    assert.notEqual(auditPrompts[0]!.options, workPrompts[0]!.options, "audit in a separate session");
-    assert.match(auditPrompts[0]!.text, /Context from the run so far[\s\S]*Last response from work/, "audit gets the preamble");
-    assert.match(auditPrompts[0]!.text, /## Routing/);
-    // The audit feedback reaches the second work pass via the delta block
-    assert.match(workPrompts[1]!.text, /New since your last stage[\s\S]*audit \(agent\): failed[\s\S]*MR missing/);
-    // fixup is a separate session and gets the verify output via the preamble
-    const fixup = rec.prompts.find((p) => p.nodeId === "fixup")!;
-    assert.match(fixup.text, /Output of verify/);
+    assert.equal(final.context.review_notes, "add MR");
+    // implement and fix share the thread "impl" (one session), each review opens its own
+    assert.deepEqual(rec.sessionsOpened, ["implement", "review", "review", "second_review"]);
+    const prompts = (id: string) => rec.prompts.filter((p) => p.nodeId === id);
+    assert.equal(prompts("implement")[1]!.options, prompts("implement")[0]!.options, "second pass in the same session");
+    assert.notEqual(prompts("review")[1]!.options, prompts("review")[0]!.options);
+    assert.match(prompts("implement")[0]!.text, /Implement the ticket[\s\S]*01-memory\.md/, "@prompts file loaded, {{ inputs.ticket }} replaced");
+    assert.match(prompts("review")[0]!.text, /Context from the run so far[\s\S]*Last response from implement/, "a review gets the preamble");
+    assert.match(prompts("review")[0]!.text, /## Routing/);
+    // what the review found and the failed check reach the running session via the delta block
+    assert.match(prompts("implement")[1]!.text, /New since your last stage[\s\S]*review \(agent\): succeeded[\s\S]*add MR/);
+    assert.match(prompts("fix")[0]!.text, /New since your last stage[\s\S]*checks \(command\): failed/);
+    // commands and sessions know run and base branch, under both names: AGENT_FAB_* and, for
+    // scripts written for pi-fab, PI_FAB_*
+    const vars = { RUN_ID: "t1", TITLE: "01: Memory", BRANCH: "run/t1", BASE_BRANCH: "main" };
+    const env = Object.fromEntries(Object.entries(vars).flatMap(([k, v]) => [[`AGENT_FAB_${k}`, v], [`PI_FAB_${k}`, v]]));
+    assert.deepEqual(rec.envs[0], env);
+    assert.deepEqual(prompts("review")[0]!.options.env, env);
   });
 
-  it("runs the Fabro port ImplementPlan (lint loop, two simplify models, verify ⇄ fixup)", async () => {
-    const wfPath = join(BUNDLED_WORKFLOWS, "implement-plan.dot");
-    const stylesheet =
-      'model_stylesheet="* { model: kiro/claude-opus-4-8; } #implement { model: github-copilot/gpt-5.6-sol; } #simplify_sol { model: github-copilot/gpt-5.6-sol; }"';
-    const source = readFileSync(wfPath, "utf8").replace("graph [goal=", `graph [${stylesheet}, goal=`);
-    const { workflow, diagnostics } = loadWorkflowSource(source, wfPath);
-    assert.deepEqual(diagnostics, []);
-    const state = createRunState({
-      id: "f1", title: "Calculator", workflow: workflow!, workflowPath: wfPath, repo: "", repoName: "", worktree: "/tmp/f", branch: "run/f1", baseBranch: "main",
-      inputs: { task: "Calculator", plan: ".scratch/calculator/spec.md" },
-    });
-    assert.equal(state.goal, "Implement and simplify the plan in .scratch/calculator/spec.md");
-    const script = (id: string) => String(workflow!.nodes.get(id)!.attrs.script!.text);
-    // scripts come from files (behavior: test/scripts.test.ts, test/sync.test.ts)
-    assert.equal(script("verify"), readFileSync(join(BUNDLED_WORKFLOWS, "scripts", "implement-plan", "verify.sh"), "utf8"));
-    const { executors, rec } = mockExecutors(
-      { commands: { [script("preflight_lint")]: [1, 0], [script("verify")]: [1, 0] } },
-      () => state.currentNode ?? "",
-    );
-    // column per node while it runs (phase="plan" keeps the preflight checks in Working)
+  it("phase=plan keeps checks before the implementation in Working; a node's effort wins over the stylesheet", async () => {
     const columns = new Map<string, Set<string>>();
+    const { workflow, diagnostics } = loadWorkflowSource(`digraph P {
+      graph [goal="x", model_stylesheet="* { model: a/b; reasoning_effort: low; }"]
+      start [shape=Mdiamond] exit [shape=Msquare]
+      preflight [script="lint", phase=plan]
+      fix_lints [prompt="fix"]
+      implement [prompt="implement", reasoning_effort=xhigh]
+      verify [script="verify"]
+      fixup [prompt="fixup"]
+      start -> preflight
+      preflight -> implement [condition="outcome=succeeded"]
+      preflight -> fix_lints -> preflight
+      implement -> verify
+      verify -> exit [condition="outcome=succeeded"]
+      verify -> fixup -> verify
+    }`);
+    assert.deepEqual(diagnostics.filter((d) => d.level === "error"), []);
+    const state = createRunState({
+      id: "p1", title: "x", workflow: workflow!, workflowPath: "", repo: "", repoName: "", worktree: "/tmp/p", branch: "run/p1", baseBranch: "main", inputs: { task: "x" },
+    });
+    const { executors, rec } = mockExecutors({ commands: { lint: [1, 0], verify: [1, 0] } }, () => state.currentNode ?? "");
     const final = await new WorkflowRunner(workflow!, state, executors, {
       onChange: (s) => {
         if (s.currentNode && s.status === "running") {
@@ -338,29 +338,12 @@ describe("WorkflowRunner", () => {
       },
     }).run();
     assert.equal(final.status, "succeeded", final.error);
-    assert.deepEqual(
-      final.history.map((s) => s.nodeId),
-      ["start", "toolchain", "preflight_compile", "preflight_lint", "fix_lints", "preflight_lint", "implement", "simplify_opus", "simplify_sol", "verify", "fixup", "verify", "exit"],
-    );
-    const opt = (id: string) => rec.prompts.find((p) => p.nodeId === id)!.options;
-    assert.equal(opt("implement").model, "github-copilot/gpt-5.6-sol");
-    assert.equal(opt("simplify_opus").model, "kiro/claude-opus-4-8");
-    assert.equal(opt("simplify_sol").model, "github-copilot/gpt-5.6-sol");
-    assert.equal(opt("simplify_sol").thinking, "max");
-    assert.equal(opt("implement").thinking, "xhigh");
-    const simplify = rec.prompts.find((p) => p.nodeId === "simplify_opus")!.text;
-    assert.match(simplify, /Use your tool for subagents/);
-    assert.match(simplify, /git diff "\$AGENT_FAB_BASE_BRANCH"\.\.\.HEAD/, "diff against the base, not against the last checkpoint");
-    assert.doesNotMatch(simplify, /Use the \$\{AGENT_TOOL_NAME\} tool/, "Fabro's placeholder is replaced");
-    const vars = { RUN_ID: "f1", TITLE: "Calculator", BRANCH: "run/f1", BASE_BRANCH: "main" };
-    // both names: AGENT_FAB_* and, for scripts written for pi-fab, PI_FAB_*
-    const env = Object.fromEntries(Object.entries(vars).flatMap(([k, v]) => [[`AGENT_FAB_${k}`, v], [`PI_FAB_${k}`, v]]));
-    assert.deepEqual(rec.envs[0], env, "commands know run and base branch");
-    assert.deepEqual(opt("simplify_opus").env, env, "pi sessions get the same environment");
-    for (const id of ["toolchain", "preflight_compile", "preflight_lint", "fix_lints", "implement", "simplify_opus", "simplify_sol"]) {
-      assert.deepEqual([...(columns.get(id) ?? [])], ["working"], `${id} runs in Working`);
-    }
+    assert.deepEqual(final.history.map((s) => s.nodeId), ["start", "preflight", "fix_lints", "preflight", "implement", "verify", "fixup", "verify", "exit"]);
+    for (const id of ["preflight", "fix_lints", "implement"]) assert.deepEqual([...(columns.get(id) ?? [])], ["working"], `${id} runs in Working`);
     for (const id of ["verify", "fixup"]) assert.deepEqual([...(columns.get(id) ?? [])], ["verify"], `${id} runs in Verify`);
+    const thinking = (id: string) => rec.prompts.find((p) => p.nodeId === id)!.options.thinking;
+    assert.equal(thinking("implement"), "xhigh");
+    assert.equal(thinking("fixup"), "low");
   });
 
   describe("versions with a time budget", () => {
@@ -373,13 +356,13 @@ describe("WorkflowRunner", () => {
       source?: string,
       hook?: (nodeId: string, state: RunState, runner: WorkflowRunner) => void,
     ) {
-      const wfPath = join(BUNDLED_WORKFLOWS, "versions.dot");
-      const { workflow, diagnostics } = loadWorkflowSource(source ?? readFileSync(wfPath, "utf8"), wfPath);
+      const wfPath = join(BUNDLED_WORKFLOWS, "versions-ticket.dot");
+      const { workflow, diagnostics } = loadWorkflowSource(source ?? readFileSync(wfPath, "utf8").replace('budget="60m"', 'budget="20m"'), wfPath);
       assert.deepEqual(diagnostics.filter((d) => d.level === "error"), []);
       let clock = 1_000_000;
       const state = createRunState({
         id: "v1x", title: "Calculator", workflow: workflow!, workflowPath: wfPath, repo: "", repoName: "", worktree: "/tmp/v", branch: "run/v1x", baseBranch: "main",
-        inputs: { task: "Calculator" },
+        inputs: { task: "Calculator", ticket: "t.md" },
       });
       const { executors, rec } = mockExecutors({ llm: answers }, () => state.currentNode ?? "");
       const checkScript = workflow!.nodes.get("checks")?.attrs.script?.text;
@@ -394,7 +377,7 @@ describe("WorkflowRunner", () => {
           hook?.(state.currentNode ?? "", state, runner);
           const r = await prompt(t);
           clock += (cost[state.currentNode ?? ""] ?? 1) * MIN;
-          sha++; // every LLM stage changes code
+          if (state.currentNode !== "audit") sha++; // next and fix change code
           return r;
         } };
       };
@@ -412,7 +395,7 @@ describe("WorkflowRunner", () => {
       const runner = new WorkflowRunner(workflow!, state, executors, { now: () => clock });
       return { runner, state, rec, tags, advance: (m: number) => (clock += m * MIN) };
     }
-    const incomplete = (next: string) => `{"outcome":"succeeded","preferred_next_label":"Next version","context_updates":{"goal_status":"incomplete","next_version":"${next}"}}`;
+    const incomplete = (next: string) => `{"outcome":"succeeded","preferred_next_label":"Next version","context_updates":{"next_version":"${next}"}}`;
 
     it("publishes versions until the budget is used up", async () => {
       const { runner, rec, tags } = versionsSetup(
@@ -428,29 +411,29 @@ describe("WorkflowRunner", () => {
           "start:succeeded",
           "next:succeeded", "checks:succeeded(exit 0 · v1)", "audit:succeeded",
           "next:succeeded", "checks:failed", "fix:succeeded", "checks:succeeded(exit 0 · v2)", "audit:succeeded",
-          "next:succeeded", "checks:succeeded(exit 0 · v3)",
+          "next:succeeded", "checks:succeeded(exit 0 · v3)", "audit:succeeded",
           "exit:succeeded",
         ],
       );
       assert.deepEqual(tags, ["run/v1x/v1", "run/v1x/v2", "run/v1x/v3"]);
       assert.deepEqual(final.versions?.map((v) => [v.n, Math.round(v.elapsedMs / MIN)]), [[1, 5], [2, 15], [3, 22]]);
       assert.equal(final.context["internal.budget_exhausted"], true);
-      assert.equal(final.history.at(-2)?.route, "condition outcome=succeeded && internal.budget_exhausted || outcome=succeeded && internal.stop_requested");
+      assert.equal(final.history.at(-2)?.route, "condition internal.budget_exhausted || internal.stop_requested");
       // budget and version state are in the prompts
       const nexts = rec.prompts.filter((p) => p.nodeId === "next");
       assert.match(nexts[0]!.text, /Time budget: 20 of 20 min left[\s\S]*No version published yet/);
       assert.match(nexts[1]!.text, /Time budget: 13 of 20 min left[\s\S]*Published versions: v1/);
       assert.match(nexts[1]!.text, /New since your last stage[\s\S]*parentheses/, "audit suggestion reaches next");
-      assert.equal(final.activeMs, 22 * MIN);
+      assert.equal(final.activeMs, 24 * MIN, "the audit of the last version still runs");
     });
 
-    it("ends after the goal without using up the budget", async () => {
-      const done = '{"outcome":"succeeded","preferred_next_label":"Goal reached","context_updates":{"goal_status":"complete","next_version":""}}';
+    it("ends once the ticket is done without using up the budget", async () => {
+      const done = '{"outcome":"succeeded","preferred_next_label":"Ticket done","context_updates":{"next_version":""}}';
       const { runner, tags } = versionsSetup({ audit: [incomplete("more"), done] }, [0, 0], { next: 2, audit: 1 });
       const final = await runner.run();
       assert.equal(final.status, "succeeded", final.error);
       assert.deepEqual(tags, ["run/v1x/v1", "run/v1x/v2"]);
-      assert.equal(final.history.at(-2)?.nodeId, "audit");
+      assert.equal(final.history.at(-2)?.nodeId, "resolve");
     });
 
     it("soft stop: finish the current version, then end", async () => {
@@ -714,6 +697,102 @@ describe("WorkflowRunner", () => {
     assert.deepEqual(rec.commands, [], "checks must not run after the model call failed");
     assert.equal(state.history.at(-1)?.nodeId, "implement");
     assert.equal(state.history.at(-1)?.status, "failed");
+  });
+
+  // the runner's timers do not keep the process alive; in these tests nothing else does
+  let alive: NodeJS.Timeout;
+  before(() => (alive = setInterval(() => {}, 1000)));
+  after(() => clearInterval(alive));
+
+  const LIMITED = `digraph L { start [shape=Mdiamond] exit [shape=Msquare]
+        work [prompt="work", timeout="60ms", thread_id="t", fidelity="full"]
+        after [prompt="after", thread_id="t", fidelity="full"]
+        start -> work
+        work -> exit [condition="outcome=succeeded"]
+        work -> after
+        after -> exit }`;
+
+  it("cancels an agent stage at its timeout, keeps its work and goes on in the same session", async () => {
+    const { runner, rec, logs } = setup(LIMITED, { hang: ["work"] });
+    const final = await runner.run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.deepEqual(final.history.map((s) => `${s.nodeId}:${s.status}`), ["start:succeeded", "work:failed", "after:succeeded", "exit:succeeded"]);
+    assert.equal(final.history[1]!.summary, "Timeout");
+    assert.ok(rec.checkpoints.some((m) => m.includes("work #1")), "what the agent did so far is committed");
+    assert.deepEqual(rec.sessionsOpened, ["work"], "the thread's session goes on");
+    assert.ok(logs.some((l) => /work: timeout after 60ms/.test(l.text)));
+  });
+
+  it("goes on without an agent that does not stop at its timeout, in a new session", async () => {
+    const { workflow } = loadWorkflowSource(LIMITED);
+    const state = createRunState({ id: "r1", title: "T", workflow: workflow!, workflowPath: "/w.dot", repo: "/r", repoName: "r", worktree: "/r-1", branch: "run/r1", baseBranch: "main", inputs: {} });
+    const { executors, rec } = mockExecutors({}, () => state.currentNode ?? "");
+    const stuck: Executors = {
+      ...executors,
+      async openSession(o) {
+        const session = await executors.openSession(o);
+        return o.nodeId === "work" ? { ...session, prompt: () => new Promise(() => {}), close: () => new Promise(() => {}) } : session;
+      },
+    };
+    const final = await new WorkflowRunner(workflow!, state, stuck, { abortGraceMs: 20 }).run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.deepEqual(rec.sessionsOpened, ["work", "after"]);
+  });
+
+  it("does not count the time a question of the agent waits for the person", async () => {
+    const { runner, state } = setup(LIMITED, {}, {}, (e) => ({
+      ...e,
+      async openSession(o) {
+        const session = await e.openSession(o);
+        return {
+          ...session,
+          async prompt(text) {
+            if (state.currentNode === "work") await o.onUiRequest({ id: "q", method: "confirm", title: "May I?" });
+            return session.prompt(text);
+          },
+        };
+      },
+    }));
+    const done = runner.run();
+    await waitFor(() => state.status === "waiting");
+    await new Promise((r) => setTimeout(r, 200));
+    runner.answer(state.pending!.id, { value: "yes" });
+    const final = await done;
+    assert.deepEqual(final.history.map((s) => s.nodeId), ["start", "work", "exit"]);
+  });
+
+  it("a timeout while the routing JSON is corrected is a timeout, not a cancelled run", async () => {
+    const { runner } = setup(
+      `digraph R { start [shape=Mdiamond] exit [shape=Msquare]
+        judge [prompt="judge", output_schema="routing", timeout="60ms"]
+        start -> judge
+        judge -> exit [condition="outcome=failed && !preferred_label"]
+        judge -> exit [label="Go"] }`,
+      {},
+      {},
+      (e) => ({
+        ...e,
+        async openSession(o) {
+          const session = await e.openSession(o);
+          let n = 0;
+          let release: (() => void) | undefined;
+          return {
+            ...session,
+            async prompt() {
+              if (++n === 1) return { text: "no json", aborted: false };
+              await new Promise<void>((r) => (release = r));
+              return { text: "", aborted: true };
+            },
+            async abort() {
+              release?.();
+            },
+          };
+        },
+      }),
+    );
+    const final = await runner.run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.equal(final.history[1]!.summary, "Timeout");
   });
 
   it("evaluates conditional nodes with the outcome of the previous stage", async () => {

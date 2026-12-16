@@ -119,7 +119,7 @@ export class BoardClient {
     return this.request("backlog", ticket ? { ticket } : undefined);
   }
 
-  /** Start implement-ticket for a ticket (id, path or number), as s on the board does */
+  /** Start the run of a ticket (id, path or number) with its workflow, as s on the board does */
   startTicket(ticket: string): Promise<{ run: RunSummary; ticket: TicketSummary }> {
     return this.request("start_ticket", { ticket }, 15_000);
   }
