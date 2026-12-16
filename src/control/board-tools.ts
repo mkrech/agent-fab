@@ -852,7 +852,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       "Use board_create_ticket when the user asks to add, create or write tickets for the agent-fab backlog; never write ticket files under .scratch yourself.",
       "Keep each ticket small enough for one run: one behaviour or change, with acceptance criteria that a reviewer can check (observable behaviour, a command and its output, a test that passes).",
       "For several dependent tickets, create them in order and pass the numbers returned for earlier tickets in blockedBy.",
-      "Leave workflow out unless the user names one, or the ticket is clearly trivial (a typo, a text, a constant: quick-ticket) or risky (data loss, security, money, a central interface: thorough-ticket).",
+      "Leave workflow out unless the user names one, or the ticket is clearly trivial (a typo, a text, a constant: quick-ticket) or risky (data loss, security, money, a central interface: thorough-ticket). versions-ticket only when the user wants to see it grow step by step.",
       "Do not start tickets after creating them unless the user asks; board_start_ticket does that.",
     ],
     parameters: Type.Object({
@@ -863,7 +863,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       workflow: Type.Optional(
         Type.String({
           description:
-            "Workflow the ticket runs, when it is not the default implement-ticket (one review): quick-ticket (only the checks, no review) for trivial work, thorough-ticket (two reviews) where a mistake is expensive; or a ticket workflow of the repo",
+            "Workflow the ticket runs, when it is not the default implement-ticket (one review): quick-ticket (only the checks, no review) for trivial work, thorough-ticket (two reviews) where a mistake is expensive, versions-ticket (version by version within a time budget) for large or open-ended work; or a ticket workflow of the repo",
         }),
       ),
       feature: Type.Optional(

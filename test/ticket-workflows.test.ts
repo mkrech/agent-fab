@@ -2,11 +2,11 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { RunManager } from "../src/board/manager.ts";
+import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
@@ -161,13 +161,71 @@ describe("thorough-ticket", () => {
   });
 });
 
+const DONE = '{"outcome": "succeeded", "preferred_next_label": "Ticket done", "context_updates": {"goal_status": "complete", "next_version": ""}}';
+const MORE = '{"outcome": "succeeded", "preferred_next_label": "Next version", "context_updates": {"goal_status": "incomplete", "next_version": "subtract"}}';
+
+describe("versions-ticket", () => {
+  it("builds version by version until the audit finds the ticket done, and resolves it in a last version", async () => {
+    const { run, stages, repo } = await runTicket("versions-ticket", (node, visit, cwd) => {
+      if (node === "next") write(cwd, `v${visit}`);
+      return node === "audit" ? (visit === 1 ? MORE : DONE) : "done";
+    });
+    assert.equal(run.status, "succeeded", run.error);
+    assert.deepEqual(stages, ["start", "next", "checks", "audit", "next", "checks", "audit", "resolve", "exit"]);
+    assert.deepEqual(run.versions!.map((v) => [v.n, v.nodeId]), [[1, "checks"], [2, "checks"], [3, "resolve"]]);
+    // what m merges: the last version, with the ticket's new Status
+    assert.match(git(repo, "show", `${run.versions!.at(-1)!.tag}:${TICKET_PATH}`), /Status:\*\* resolved/);
+    assert.equal(git(repo, "show", `${run.versions!.at(-1)!.tag}:code.txt`), "v2");
+  });
+
+  it("checks what the audit changed before the ticket counts as done", async () => {
+    const { stages } = await runTicket("versions-ticket", (node, visit, cwd) => {
+      if (node === "next") write(cwd, "a");
+      if (node === "audit" && visit === 1) write(cwd, "audit");
+      return node === "audit" ? DONE : "done";
+    });
+    assert.deepEqual(stages, ["start", "next", "checks", "audit", "checks", "audit", "resolve", "exit"]);
+  });
+
+  /** The bundled workflow with no time left from the start */
+  const outOfTime = () => {
+    const repo = makeRepo();
+    cpSync(BUNDLED_WORKFLOWS, join(repo, ".board", "workflows"), { recursive: true });
+    const file = join(repo, ".board", "workflows", "versions-ticket.dot");
+    writeFileSync(file, readFileSync(file, "utf8").replace('budget="60m"', 'budget="1ms"'));
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "workflows");
+    return repo;
+  };
+
+  it("keeps its versions and leaves the ticket open when the time is up before it is done", async () => {
+    const { run, stages, status } = await runTicket("versions-ticket", (node, _visit, cwd) => {
+      if (node === "next") write(cwd, "a");
+      return node === "audit" ? MORE : "done";
+    }, outOfTime());
+    assert.equal(run.status, "succeeded", run.error);
+    assert.deepEqual(stages, ["start", "next", "checks", "audit", "exit"]);
+    assert.equal(run.versions!.length, 1);
+    assert.equal(status, "ready-for-agent");
+  });
+
+  it("still resolves the ticket when the last version in time is the finished one", async () => {
+    const { stages, status } = await runTicket("versions-ticket", (node, _visit, cwd) => {
+      if (node === "next") write(cwd, "a");
+      return node === "audit" ? DONE : "done";
+    }, outOfTime());
+    assert.deepEqual(stages, ["start", "next", "checks", "audit", "resolve", "exit"]);
+    assert.equal(status, "resolved");
+  });
+});
+
 describe("the resolve stage", () => {
   it("fails the run when the ticket's file is gone, instead of ending it as done", async () => {
-    for (const workflow of ["implement-ticket", "quick-ticket", "thorough-ticket"]) {
+    for (const workflow of ["implement-ticket", "quick-ticket", "thorough-ticket", "versions-ticket"]) {
       const repo = makeRepo("true");
       const { run } = await runTicket(workflow, (node, _visit, cwd) => {
-        if (node === "implement") git(cwd, "rm", "-q", TICKET_PATH);
-        return node.endsWith("review") ? APPROVE : "done";
+        if (node === "implement" || node === "next") git(cwd, "rm", "-q", TICKET_PATH);
+        return node === "audit" ? DONE : node.endsWith("review") ? APPROVE : "done";
       }, repo);
       assert.equal(run.status, "failed");
       assert.match(run.error ?? "", /ticket not found/);

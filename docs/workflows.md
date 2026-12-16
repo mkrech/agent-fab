@@ -59,6 +59,7 @@ Bundled in `examples/workflows/`:
 | `implement-ticket` | implement → checks ⇄ fix → review against the acceptance criteria → resolve (sets the ticket's `Status:` to `resolved`); no gate, started with `s` on a [backlog](backlog.md) ticket | task, `ticket` |
 | `quick-ticket` | implement → checks ⇄ fix → resolve, no review; for tickets with the line [`Workflow: quick-ticket`](backlog.md#which-workflow-a-ticket-runs) | task, `ticket` |
 | `thorough-ticket` | like `implement-ticket`, with a second, independent review after the first; both check the acceptance criteria, and a change either asks for goes through the checks and both reviews again. Another model for the second one: `#second_review` in the stylesheet | task, `ticket` |
+| `versions-ticket` | next → checks ⇄ fix (green = version vN) → audit against the acceptance criteria → next version until every one is met (→ resolve), the budget is used up or stop (`f`); see [below](#versions-and-time-budget) | task, `ticket` |
 
 What the planning and implementation workflows do in detail:
 

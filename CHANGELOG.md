@@ -7,6 +7,8 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 - Added: a ticket can name its workflow with a line `Workflow: quick-ticket`. `s`, the autopilot and `board_start_ticket` go by it, `board_create_ticket` writes it, and the autopilot's plan shows it. Without the line a ticket runs `implement-ticket` as before
 - Added: the workflow `quick-ticket` for small tickets: implement, checks with fix loop, resolve, no review
 - Added: the workflow `thorough-ticket` for tickets where a mistake is expensive: two independent reviews, both against the acceptance criteria
+- Added: the workflow `versions-ticket`, which builds a ticket version by version within a time budget and resolves it once an audit finds every acceptance criterion met
+- Changed: the autopilot halts at a run that ended without resolving its ticket, instead of merging it as done
 - Added: `internal.stage_changed` for conditions: true if the previous stage changed files
 - Changed: the agent stages of `implement-ticket` and of the update (`u`) have a timeout: 60 minutes to implement, 30 to fix, resolve conflicts or review. Time in which a question waits for you does not count
 - Fixed: a review that changed files itself was approved without another check. `implement-ticket` and the update now run the checks and the review again. Repos with their own copy from `agent-fab init` keep the old flow until they take over the new file

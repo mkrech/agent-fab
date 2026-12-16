@@ -1,12 +1,14 @@
 // The ticket autopilot. A pass works through the ready tickets of one feature (a folder under
 // .scratch), one after another, in number order: each ticket runs its workflow (implement-ticket,
-// or the one its Workflow: line names) on a collection branch auto/<feature>-<date>, and a run that succeeds (checks green, review approved, ticket
-// resolved) is merged into that branch, so the next ticket builds on it. The repo's checkout and
-// its branch are not touched; what the pass did is taken over (or not) by hand afterwards.
+// or the one its Workflow: line names) on a collection branch auto/<feature>-<date>, and a run that
+// succeeds (its ticket is resolved) is merged into that branch, so the next ticket builds on it.
+// The repo's checkout and its branch are not touched; what the pass did is taken over (or not) by
+// hand afterwards.
 //
-// The pass halts at the first run that fails, is cancelled or cannot be merged, and skips nothing
-// it could have done: tickets that are not ready-for-agent, not committed or blocked by such a
-// ticket are skipped and listed. A run that asks a question waits for the person, as any run does.
+// The pass halts at the first run that fails, is cancelled, cannot be merged or ends without
+// resolving its ticket, and skips nothing it could have done: tickets that are not
+// ready-for-agent, not committed, name a workflow there is not, or are blocked by such a ticket
+// are skipped and listed. A run that asks a question waits for the person, as any run does.
 // It ends after maxTickets merged tickets or once its time is up (a running ticket may finish).
 // One pass runs at a time; its state is saved in .board/auto/<id>.json.
 
@@ -18,7 +20,7 @@ import { formatDuration } from "../duration.ts";
 import type { RunState, RunStats } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import { runShell } from "../exec/local.ts";
-import { type Ticket, isDone, loadTickets, runForTicket } from "./backlog.ts";
+import { type Ticket, isDone, loadTickets, parseTicket, runForTicket } from "./backlog.ts";
 import { BOARD_DIR, BUNDLED_WORKFLOWS, type RunManager } from "./manager.ts";
 import { closedAs, readSavedRun } from "./saved-runs.ts";
 import { workflowOf, workflowProblem } from "./ticket-workflow.ts";
@@ -839,6 +841,18 @@ export class AutoPilot {
       this.end(pass, "halted", `Run ${runId} (${run.title}) cannot be merged: ${blocker}`);
       return false;
     }
+    // a run may succeed without finishing its ticket, e.g. versions-ticket when its time is up
+    const unresolved = await this.unresolved(run);
+    if (!this.stillRunning(pass)) return false;
+    if (unresolved) {
+      if (entry) this.update(pass, entry, { result: "failed", reason: unresolved, endedAt: run.finishedAt ?? this.now(), stats: { ...run.stats } });
+      this.end(
+        pass,
+        "halted",
+        `Run ${runId} (${run.title}) ended, but ${unresolved}: merge it by hand to keep what it has (m on its line, or board_merge) or discard it (d, board_discard), then resume the pass`,
+      );
+      return false;
+    }
     try {
       await this.manager.merge(runId);
     } catch (err) {
@@ -851,6 +865,21 @@ export class AutoPilot {
     this.changed(pass);
     this.log(`pass ${pass.id}: merged ${runId} into ${pass.branch}`);
     return true;
+  }
+
+  /** Why a finished run did not finish its ticket, judged by the ticket's Status in what would be merged; undefined: it did */
+  private async unresolved(run: RunState): Promise<string | undefined> {
+    const path = run.inputs.ticket;
+    if (!path) return undefined;
+    const ref = this.manager.mergeTarget(run.id)?.ref ?? run.branch;
+    const file = join(run.worktree, path);
+    let text: string | undefined;
+    // without versions, the merge takes what is in the worktree, also what was changed there by hand
+    if (!run.versions?.length && existsSync(run.worktree)) text = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    else text = await gitOps.git(this.manager.repo, ["show", `${ref}:${path}`]).catch(() => undefined);
+    if (text === undefined) return `its ticket ${path} is gone`;
+    const { status } = parseTicket(text, "", "");
+    return isDone({ status }) ? undefined : `its ticket is not resolved (${status ? `Status ${status}` : "no Status"})`;
   }
 
   // ---------------------------------------------------------------- bookkeeping

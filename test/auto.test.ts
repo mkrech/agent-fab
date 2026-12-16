@@ -233,6 +233,33 @@ describe("AutoPilot", () => {
     assert.deepEqual(ran, ["01: A ImplementTicket", "02: B QuickTicket"]);
   });
 
+  it("halts at a run that ended without resolving its ticket, and goes on once it is merged by hand", async () => {
+    const repo = makeRepo({
+      // ends well, but leaves the ticket open, as versions-ticket does when its time is up
+      ".board/workflows/part.dot": `digraph Part { graph [goal="{{ inputs.ticket }}"] start [shape=Mdiamond] exit [shape=Msquare]
+        work [script="echo part > part.txt"] start -> work -> exit }`,
+      ".scratch/feat/issues/01-a.md": `${ticket("01", "A", "ready-for-agent")}\nWorkflow: part\n`,
+      ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "01"),
+    });
+    const { manager, pilot } = pilotFor(repo, { failing: new Set() });
+    const pass = await settled(pilot, await pilot.start("feat"));
+    assert.equal(pass.status, "halted");
+    assert.match(pass.reason!, /^Run \w+ \(01: A\) ended, but its ticket is not resolved \(Status ready-for-agent\): merge it by hand .* or discard it .*, then resume the pass$/);
+    assert.deepEqual(results(pass), ["01 failed: its ticket is not resolved (Status ready-for-agent)"]);
+    assert.equal(manager.list().length, 1, "the run stays on the board");
+    assert.throws(() => git(repo, "show", `${pass.branch}:part.txt`), "nothing is merged");
+
+    await pilot.resume(pass.id);
+    assert.equal((await settled(pilot, pass)).status, "halted", "still not resolved");
+
+    await manager.merge(pass.current!);
+    await pilot.resume(pass.id);
+    const done = await settled(pilot, pass);
+    assert.equal(done.status, "finished");
+    assert.deepEqual(results(done), ["01 merged: merged by hand", "02 merged"]);
+    assert.equal(git(repo, "show", `${pass.branch}:part.txt`), "part");
+  });
+
   it("ends after maxTickets merged tickets, and once its time is up", async () => {
     const tickets = {
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),

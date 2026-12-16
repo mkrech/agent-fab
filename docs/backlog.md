@@ -23,6 +23,7 @@ In the [list](board.md#the-list), each feature's tickets are a block: the ones i
 | `quick-ticket` | trivial work the checks can judge | implement → checks ⇄ fix → resolve |
 | `implement-ticket` | everything else: the default | implement → checks ⇄ fix → review → resolve |
 | `thorough-ticket` | work where a mistake is expensive: data, security, money, central interfaces | implement → checks ⇄ fix → review → second review → resolve |
+| `versions-ticket` | larger or open-ended work, step by step within a time budget (60 minutes) | next version → checks ⇄ fix (green = version vN) → audit → next version …; resolve once the audit finds every criterion met |
 
 A ticket that should not run the default says so in a line of its own, best below its status:
 
@@ -33,6 +34,8 @@ A ticket that should not run the default says so in a line of its own, best belo
 ```
 
 `s`, the [autopilot](autopilot.md) and `board_start_ticket` all go by this line; in the dialog of `s` you can still choose another one for that run. From pi, name it when you ask for the ticket ("add a ticket: fix the typo in the help, as quick-ticket"). The name is that of the file in `.board/workflows/` or of a bundled one; your own workflows count too, as long as they read the ticket (`{{ inputs.ticket }}`) and set its `Status:` at the end (`script="@scripts/ticket/resolve.sh"`). A ticket that names a workflow there is not cannot be started, and the autopilot passes over it; both say which ones there are.
+
+`versions-ticket` may end before the ticket is done: when its time is up (`b` changes the budget during the run) or after `f`. The run then has the versions it published, and the ticket stays open. Merge the last version with `m` and start the ticket again to go on from there. See [Versions and time budget](workflows.md#versions-and-time-budget).
 
 ## From spec to code
 
