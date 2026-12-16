@@ -28,7 +28,7 @@ digraph Update {
 
     no_markers [label="Check resolution", shape=parallelogram, phase="verify", script="@../scripts/update/check-resolved.sh"]
     checks     [label="Checks", shape=parallelogram, phase="verify", timeout="15m", script="@../scripts/check.sh"]
-    review     [label="Review", phase="verify", timeout="30m", output_schema="routing", prompt="This run was brought up to date with {{ inputs.base }} (git log --merges -1, git diff \"$AGENT_FAB_BASE_BRANCH\"...HEAD). Check that the run's own change still does what its task asked for ({{ inputs.task }}), and that nothing the base branch brought in was lost or broken while merging. Do not change anything yourself.\nChoose the label Approve if it can be merged, otherwise Changes and name what is wrong in context_updates.review_notes."]
+    review     [label="Review", phase="verify", timeout="30m", output_schema="routing", prompt="This run was brought up to date with {{ inputs.base }} (git log --merges -1, git diff \"$AGENT_FAB_BASE_BRANCH\"...HEAD). Check that the run's own change still does what its task asked for ({{ inputs.task }}), and that nothing the base branch brought in was lost or broken while merging. Do not change anything in the repo, not even for a moment; to try how the tests react to broken code, use a copy outside it, without its .git.\nChoose the label Approve if it can be merged, otherwise Changes and name what is wrong in context_updates.review_notes."]
 
     start -> merge_base
     merge_base -> checks  [condition="outcome=succeeded"]

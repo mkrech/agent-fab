@@ -17,6 +17,12 @@ describe("answers of earlier stages", () => {
     assert.match(buildDelta(state, 1, 4)!, /Response from review:\n```\ncriterion 2 open\n```\n\nResponse from second_review:\n```\nleaks a handle/);
   });
 
+  it("a new session sees all that an earlier review noted", () => {
+    const notes = Array.from({ length: 5 }, (_, i) => `src/a.ts: ${"what is wrong and how to see it ".repeat(15)}(point ${i + 1})`);
+    const text = buildPreamble({ ...state, context: { ...state.context, second_review_notes: notes } }, "compact");
+    for (let i = 1; i <= 5; i++) assert.ok(text.includes(`(point ${i})`), `point ${i}`);
+  });
+
   it("so does a thread whose session was lost; any other new session gets the last answer", () => {
     const lost = buildPreamble(state, "summary:high", undefined, 1);
     assert.match(lost, /Last response from review:[\s\S]*Last response from second_review:/);
