@@ -214,8 +214,8 @@ export class NewRunDialog implements Dialog {
   private readonly preset: Record<string, string>;
 
   /**
-   * `prefill`: start with this workflow (by name) and these values, e.g. for a ticket: the
-   * implement-ticket workflow, its title as the task and its path in the ticket field. The person
+   * `prefill`: start with this workflow (by name or path) and these values, e.g. for a ticket: its
+   * workflow, its title as the task and its path in the ticket field. The person
    * can still change all of it, also choose another workflow; the values then fill in its fields of
    * the same name.
    */
@@ -225,7 +225,7 @@ export class NewRunDialog implements Dialog {
     this.onClose = onClose;
     this.preset = { ...(prefill?.inputs ?? {}) };
     const valid = (w: WorkflowInfo) => !w.load.diagnostics.some((d) => d.level === "error");
-    const wanted = prefill?.workflow ? workflows.findIndex((w) => valid(w) && w.name === prefill.workflow) : -1;
+    const wanted = prefill?.workflow ? workflows.findIndex((w) => valid(w) && (w.name === prefill.workflow || w.path === prefill.workflow)) : -1;
     this.wfIndex = wanted >= 0 ? wanted : Math.max(0, workflows.findIndex(valid));
     if (this.preset.task) this.task.setValue(this.preset.task);
     this.syncInputs();
@@ -398,7 +398,7 @@ export interface NewTicketRequest {
   criteria: string;
   /** Blockers as typed: "03, 04" */
   blockedBy: string;
-  /** ctrl+s: start implement-ticket right after creating it */
+  /** ctrl+s: start its run right after creating it */
   start: boolean;
 }
 

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -69,8 +69,9 @@ async function runTicket(workflow: string, agent: Agent, repo = makeRepo()): Pro
     if (Date.now() - start > 20_000) throw new Error("Timeout");
     await new Promise((r) => setTimeout(r, 10));
   }
-  const text = readFileSync(join(state.worktree, TICKET_PATH), "utf8");
-  return { run: state, stages: state.history.map((s) => s.nodeId), status: /Status:\*\* (\S+)/.exec(text)![1]!, repo };
+  const path = join(state.worktree, TICKET_PATH);
+  const status = existsSync(path) ? /Status:\*\* (\S+)/.exec(readFileSync(path, "utf8"))![1]! : "gone";
+  return { run: state, stages: state.history.map((s) => s.nodeId), status, repo };
 }
 const write = (cwd: string, text: string) => writeFileSync(join(cwd, "code.txt"), text);
 
@@ -116,5 +117,38 @@ describe("implement-ticket", () => {
       return node === "review" ? (++prompts <= 3 ? "looks fine" : APPROVE) : "done";
     });
     assert.deepEqual(stages, ["start", "implement", "checks", "review", "review", "resolve", "exit"]);
+  });
+});
+
+describe("quick-ticket", () => {
+  it("implements, checks with a fix loop and resolves the ticket, without a review", async () => {
+    const { run, stages, status } = await runTicket("quick-ticket", (node, _visit, cwd) => {
+      if (node === "fix") write(cwd, "a");
+      return "done";
+    });
+    assert.equal(run.status, "succeeded", run.error);
+    assert.deepEqual(stages, ["start", "implement", "checks", "fix", "checks", "resolve", "exit"]);
+    assert.equal(status, "resolved");
+  });
+
+  it("does not check an implementation that failed as if it were done, and gives up after the second try", async () => {
+    const { run, stages, status } = await runTicket("quick-ticket", () => '{"outcome": "failed", "failure_reason": "no idea"}', makeRepo("true"));
+    assert.equal(run.status, "failed");
+    assert.deepEqual(stages, ["start", "implement", "implement"]);
+    assert.equal(status, "ready-for-agent");
+  });
+});
+
+describe("the resolve stage", () => {
+  it("fails the run when the ticket's file is gone, instead of ending it as done", async () => {
+    for (const workflow of ["implement-ticket", "quick-ticket"]) {
+      const repo = makeRepo("true");
+      const { run } = await runTicket(workflow, (node, _visit, cwd) => {
+        if (node === "implement") git(cwd, "rm", "-q", TICKET_PATH);
+        return node === "review" ? APPROVE : "done";
+      }, repo);
+      assert.equal(run.status, "failed");
+      assert.match(run.error ?? "", /ticket not found/);
+    }
   });
 });

@@ -105,7 +105,7 @@ describe("implement-ticket workflow", () => {
     const nodes = [...workflow!.nodes.values()];
     assert.equal(nodes.filter((n) => n.type === "human").length, 0);
     const edges = workflow!.edges.map((e) => `${e.from}->${e.to}`);
-    for (const e of ["start->implement", "implement->checks", "checks->review", "checks->fix", "fix->checks", "review->resolve", "review->implement", "resolve->exit"]) {
+    for (const e of ["start->implement", "implement->checks", "checks->review", "checks->fix", "fix->checks", "review->resolve", "review->implement", "review->checks", "resolve->exit"]) {
       assert.ok(edges.includes(e), e);
     }
   });
@@ -168,13 +168,13 @@ describe("starting a ticket", () => {
     const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
     let submitted: { workflowPath: string; inputs: Record<string, string> } | undefined;
     const dialog = new NewRunDialog(manager.listWorkflows(), (req) => (submitted = req), () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
-    // to the workflow field, then to a workflow that only takes a task (Quick)
+    // to the workflow field, then to another one
     for (let i = 0; i < 5; i++) dialog.handleInput("\x1b[A");
-    for (let i = 0; i < 20 && !/◀ Quick/.test(strip(dialog.render(120))); i++) dialog.handleInput("\x1b[C");
-    assert.match(strip(dialog.render(120)), /◀ Quick/);
+    for (let i = 0; i < 20 && !/◀ QuickTicket/.test(strip(dialog.render(120))); i++) dialog.handleInput("\x1b[C");
+    assert.match(strip(dialog.render(120)), /◀ QuickTicket/);
     dialog.handleInput("\x13"); // ctrl+s
-    assert.match(submitted!.workflowPath, /quick\.dot$/);
-    assert.deepEqual(submitted!.inputs, { task: "01: Add" });
+    assert.match(submitted!.workflowPath, /quick-ticket\.dot$/);
+    assert.deepEqual(submitted!.inputs, { task: "01: Add", ticket: "t.md" });
   });
 });
 

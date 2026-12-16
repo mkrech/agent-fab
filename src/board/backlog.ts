@@ -1,7 +1,8 @@
 // Backlog: tickets as Markdown files in the repo, as Matt Pocock's /to-tickets skill writes them for
 // the local tracker: .scratch/<feature>/issues/<NN>-<slug>.md, one ticket per file, numbered in
 // dependency order. Each file has a "# NN: Title" heading, a "Blocked by:" line and a "Status:"
-// line (bold or plain), and acceptance criteria as task-list items.
+// line (bold or plain), acceptance criteria as task-list items, and may name its workflow in a
+// "Workflow:" line.
 //
 // The board only reads them. A ticket is open until its Status says it is done; it is blocked while
 // a ticket it names under "Blocked by" is open. Tickets the main checkout has not committed are
@@ -14,7 +15,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 export const BACKLOG_DIR = ".scratch";
-/** Workflow (graph name) that s on a ticket preselects; its ticket field gets the ticket's path */
+/** Workflow (graph name) of a ticket that names none (see ticket-workflow.ts); its ticket field gets the ticket's path */
 export const TICKET_WORKFLOW = "ImplementTicket";
 /** Larger files are not tickets (or not ones the board should parse every few seconds) */
 const MAX_TICKET_BYTES = 256 * 1024;
@@ -45,6 +46,8 @@ export interface Ticket {
   /** Blockers that are still open (numbers) */
   openBlockers: string[];
   state: TicketState;
+  /** The workflow its Workflow: line names, as written; without one it runs implement-ticket */
+  workflow?: string;
   criteria: { done: number; total: number };
   /** Path relative to the repo */
   path: string;
@@ -67,6 +70,8 @@ export interface ParsedTicket {
   status: string;
   /** The parts of the Blocked by line, unresolved ("01", "Setup CLI", …); [] for none */
   blockedByRaw: string[];
+  /** The Workflow: line, if there is one */
+  workflow?: string;
   criteria: { done: number; total: number };
 }
 
@@ -92,9 +97,11 @@ export function parseTicket(text: string, fileNumber: string, fallbackTitle: str
         .map((p) => p.trim().replace(/^#/, ""))
         .filter(Boolean);
 
+  const workflow = (field(text, "Workflow") ?? "").replace(/`/g, "").replace(/\.(dot|fabro)$/, "").trim();
+
   const done = (text.match(/^[ \t]*[-*+][ \t]+\[[xX]\]/gm) ?? []).length;
   const open = (text.match(/^[ \t]*[-*+][ \t]+\[ \]/gm) ?? []).length;
-  return { number: fileNumber, title, status, blockedByRaw, criteria: { done, total: done + open } };
+  return { number: fileNumber, title, status, blockedByRaw, ...(workflow ? { workflow } : {}), criteria: { done, total: done + open } };
 }
 
 /** Normalised ticket number: "3", "03", "#03" → "03" style of the feature (two digits at least) */
@@ -147,6 +154,7 @@ export function resolveTickets(
         blockedBy,
         openBlockers,
         state,
+        ...(f.parsed.workflow ? { workflow: f.parsed.workflow } : {}),
         criteria: f.parsed.criteria,
         path: f.path,
         text: f.text,

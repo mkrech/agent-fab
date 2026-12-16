@@ -534,6 +534,7 @@ export function rowDetail(row: ListRow | undefined, now = Date.now()): string {
       const parts = [c.white(`${t.number} ${t.title}`)];
       if (t.blockedBy.length > 0) parts.push(c.gray(`after ${t.blockedBy.join(", ")}`));
       if (t.criteria.total > 0) parts.push(c.gray(`criteria ${t.criteria.done}/${t.criteria.total}`));
+      if (t.workflow) parts.push(c.gray(t.workflow));
       parts.push(c.gray(t.status || "no status"), c.darkGray(t.path));
       return parts.join(dot);
     }

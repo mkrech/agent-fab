@@ -53,6 +53,13 @@ describe("parseTicket", () => {
     assert.deepEqual(t.criteria, { done: 2, total: 3 });
   });
 
+  it("reads the workflow a ticket names, plain, bold or as code, with or without the file's extension", () => {
+    assert.equal(parseTicket("# A\n**Workflow:** quick-ticket\n", "01", "").workflow, "quick-ticket");
+    assert.equal(parseTicket("# A\nWorkflow: `quick-ticket.dot`\n", "01", "").workflow, "quick-ticket");
+    assert.equal(parseTicket("# A\nWorkflow:\n", "01", "").workflow, undefined);
+    assert.equal("workflow" in parseTicket(ticket("01", "A", "None"), "01", ""), false);
+  });
+
   it("takes plain and bold fields, None in its wordings, and numbers with titles", () => {
     assert.deepEqual(parseTicket("# 1: A\nBlocked by: None\nStatus: needs-info", "01", "").blockedByRaw, []);
     assert.deepEqual(parseTicket("# A\n**Blocked by**: None (can start immediately)\n", "01", "").blockedByRaw, []);

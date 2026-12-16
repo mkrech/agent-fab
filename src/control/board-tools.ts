@@ -73,8 +73,8 @@ export function ticketState(t: TicketSummary): string {
 
 export function formatTicket(t: TicketSummary): string {
   // ready, yet not startable for a reason its state does not show: e.g. merged in an autopilot pass
-  const held = t.state === "ready" && !t.run && !t.uncommitted && t.startBlocker ? t.startBlocker.replace(/^Ticket \S+ is /, "") : "";
-  const notes = [held, t.criteria.total > 0 ? `criteria ${t.criteria.done}/${t.criteria.total}` : "", t.uncommitted ? "not committed" : "", ...t.warnings].filter(Boolean);
+  const held = t.state === "ready" && !t.run && !t.uncommitted && t.startBlocker ? t.startBlocker.replace(/^Ticket \S+(?: is |: )/, "") : "";
+  const notes = [held, t.workflow ?? "", t.criteria.total > 0 ? `criteria ${t.criteria.done}/${t.criteria.total}` : "", t.uncommitted ? "not committed" : "", ...t.warnings].filter(Boolean);
   const startable = t.startBlocker ? "" : ", startable";
   return `  ticket ${t.id} ${t.title} (${ticketState(t)}${startable})${notes.length ? ` — ${notes.join(", ")}` : ""}`;
 }
@@ -303,12 +303,12 @@ const NO_CONFIRM = "needs the user's confirmation, and this session cannot ask";
 /** The person gave the answer themselves (e.g. in a dialog of the board or the TUI): nothing to confirm */
 export const answeredByPerson: Confirm = async () => true;
 
-/** Start the implement-ticket run of a backlog ticket, after the person confirms */
+/** Start the run of a backlog ticket, after the person confirms */
 export async function startTicket(params: { ticket: string; board?: string }, here: Here | undefined, confirm: Confirm | undefined): Promise<string> {
   const { board, ticket, started } = await findTicketBoard(params.ticket, params.board, here);
   if (ticket.startBlocker) throw new Error(ticket.startBlocker);
   if (!confirm) throw new Error(`Starting a ticket ${NO_CONFIRM}`);
-  const ok = await confirm("Start ticket?", `${board.label}: ${ticket.id} ${ticket.title}\nWorkflow implement-ticket in a new worktree. You merge the result on the board.`);
+  const ok = await confirm("Start ticket?", `${board.label}: ${ticket.id} ${ticket.title}\nWorkflow ${ticket.workflow ?? "implement-ticket"} in a new worktree. You merge the result on the board.`);
   if (!ok) return `The user declined to start ${ticket.id}.`;
   const { run } = await withClient(board, (c) => c.startTicket(ticket.id));
   return `Started run #${run.id} for ticket ${ticket.id} (${ticket.title}) on ${board.label}${startedNote(started)}.`;
@@ -331,6 +331,7 @@ export interface NewTicket {
   what?: string;
   criteria?: string[];
   blockedBy?: string[];
+  workflow?: string;
   feature?: string;
   board?: string;
 }
@@ -344,6 +345,7 @@ export async function createTicket(params: NewTicket, here: Here | undefined, co
     `Title: ${params.title}`,
     ...(params.what ? [`What to build: ${params.what}`] : []),
     `Blocked by: ${params.blockedBy?.length ? params.blockedBy.join(", ") : "None"}`,
+    ...(params.workflow ? [`Workflow: ${params.workflow}`] : []),
     ...(params.criteria ?? []).map((c) => `- [ ] ${c}`),
     "",
     "agent-fab writes the ticket and commits only that file.",
@@ -356,6 +358,7 @@ export async function createTicket(params: NewTicket, here: Here | undefined, co
       ...(params.what ? { what: params.what } : {}),
       ...(params.criteria ? { criteria: params.criteria } : {}),
       ...(params.blockedBy ? { blockedBy: params.blockedBy } : {}),
+      ...(params.workflow ? { workflow: params.workflow } : {}),
       ...(params.feature ? { feature: params.feature } : {}),
     }),
   );
@@ -821,8 +824,8 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     name: "board_start_ticket",
     label: "Board start ticket",
     description:
-      "Start a run for a ticket in a agent-fab's backlog: the workflow implement-ticket implements it, runs the checks, " +
-      "reviews it against the acceptance criteria and marks it resolved; the user merges it on the board. " +
+      "Start a run for a ticket in a agent-fab's backlog: the workflow its Workflow: line names, else implement-ticket, which " +
+      "implements it, runs the checks, reviews it against the acceptance criteria and marks it resolved; the user merges it on the board. " +
       "Asks the user first. Only tickets that are ready (not blocked, ready-for-agent, committed, no run yet) can start.",
     snippet: "Start a run for a agent-fab backlog ticket (asks the user first)",
     guidelines: [
@@ -842,13 +845,14 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       "Add a ticket to a running agent-fab board's backlog, as the key n on the board does: agent-fab writes it in the backlog's " +
       "format (.scratch/<feature>/issues/<NN>-<title>.md: title, What to build, Blocked by, Status ready-for-agent, " +
       "acceptance criteria as checkboxes) at the next free number of its feature and commits only that file. " +
-      "A ticket is one run of the implement-ticket workflow: it implements the ticket, runs the checks and reviews the result " +
+      "A ticket is one run of its workflow, by default implement-ticket: it implements the ticket, runs the checks and reviews the result " +
       "against the acceptance criteria. Asks the user first. Returns the new ticket's id (feature/NN).",
     snippet: "Add a ticket to a agent-fab board's backlog (asks the user first)",
     guidelines: [
       "Use board_create_ticket when the user asks to add, create or write tickets for the agent-fab backlog; never write ticket files under .scratch yourself.",
       "Keep each ticket small enough for one run: one behaviour or change, with acceptance criteria that a reviewer can check (observable behaviour, a command and its output, a test that passes).",
       "For several dependent tickets, create them in order and pass the numbers returned for earlier tickets in blockedBy.",
+      "Leave workflow out unless the user names one or the ticket is clearly trivial (a typo, a text, a constant): then quick-ticket.",
       "Do not start tickets after creating them unless the user asks; board_start_ticket does that.",
     ],
     parameters: Type.Object({
@@ -856,6 +860,12 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       what: Type.Optional(Type.String({ description: "What to build: the behaviour or change, in one to a few sentences; the title when missing" })),
       criteria: Type.Optional(Type.Array(Type.String(), { description: "Acceptance criteria, one checkable statement each" })),
       blockedBy: Type.Optional(Type.Array(Type.String(), { description: 'Numbers of tickets of the same feature that must be resolved first, e.g. ["02"]' })),
+      workflow: Type.Optional(
+        Type.String({
+          description:
+            "Workflow the ticket runs, when it is not the default implement-ticket (one review): quick-ticket (only the checks, no review) for trivial work; or a ticket workflow of the repo",
+        }),
+      ),
       feature: Type.Optional(
         Type.String({ description: "Feature folder under .scratch (lowercase, hyphens), e.g. calc; default: the most recently changed one, else backlog" }),
       ),
@@ -1021,7 +1031,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
     label: "Board autopilot start",
     description:
       "Start the agent-fab autopilot over one feature (a folder under .scratch, e.g. calc): it runs the feature's ready " +
-      "tickets one after another with implement-ticket, merges each that succeeds into a new collection branch " +
+      "tickets one after another, each with its workflow (implement-ticket unless it names another), merges each that succeeds into a new collection branch " +
       "auto/<feature>-<date> (the checked-out branch and the checkout stay as they are), halts at the first failure and " +
       "ends after maxTickets tickets or hours. With tickets, it runs only those (by number), and the limit is their count. " +
       "Shows the user the planned order first and asks.",

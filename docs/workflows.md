@@ -57,6 +57,7 @@ Bundled in `examples/workflows/`:
 | `versions` | next → checks ⇄ fix (green = version vN) → audit → next version until the goal is reached, budget is used up or stop (`f`); see [below](#versions-and-time-budget) | task |
 | `goal` | work ⇄ Completion Audit (Done/Continue) → verify ⇄ fixup; from [Fabro](https://github.com/fabro-sh/fabro/tree/main/.fabro/workflows/goal), the audit runs in its own session (`#audit` in the stylesheet) | task |
 | `implement-ticket` | implement → checks ⇄ fix → review against the acceptance criteria → resolve (sets the ticket's `Status:` to `resolved`); no gate, started with `s` on a [backlog](backlog.md) ticket | task, `ticket` |
+| `quick-ticket` | implement → checks ⇄ fix → resolve, no review; for tickets with the line [`Workflow: quick-ticket`](backlog.md#which-workflow-a-ticket-runs) | task, `ticket` |
 
 What the planning and implementation workflows do in detail:
 

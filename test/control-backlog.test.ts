@@ -209,6 +209,30 @@ describe("board_create_ticket", () => {
     assert.match(await call("board_status", { board: "work/app" }), /ticket calc\/04 Power operation \(x\^y\) \(blocked by 02\)/);
   });
 
+  it("writes the workflow a ticket is to run, and refuses one that takes no ticket", async () => {
+    const asked: string[] = [];
+    await call("board_create_ticket", { title: "Typo", feature: "texts", workflow: "QuickTicket", board: "work/app" }, confirming(true, asked));
+    assert.match(asked[0]!, /^Workflow: QuickTicket$/m);
+    assert.match(readFileSync(join(work.repo, ".scratch/texts/issues/01-typo.md"), "utf8"), /^\*\*Status:\*\* ready-for-agent\n\n\*\*Workflow:\*\* quick-ticket$/m);
+    assert.match(await call("board_status", { board: "work/app" }), /ticket texts\/01 Typo \(ready-for-agent, startable\) — quick-ticket/);
+    await assert.rejects(call("board_create_ticket", { title: "X", workflow: "nope", board: "work/app" }), /no workflow nope; there are .*implement-ticket.*quick-ticket/);
+    await assert.rejects(call("board_create_ticket", { title: "X", workflow: "deliver-pr", board: "work/app" }), /no workflow deliver-pr/);
+
+    const started = await call("board_start_ticket", { ticket: "texts/01" }, confirming(true, asked));
+    assert.match(started, /^Started run/);
+    assert.match(asked.at(-1)!, /Workflow quick-ticket in a new worktree/);
+    assert.equal(work.manager.list().find((r) => r.inputs.ticket?.includes("texts"))!.workflowName, "QuickTicket");
+  });
+
+  it("does not start a ticket whose workflow does not exist, and says why", async () => {
+    const path = join(work.repo, ".scratch/texts/issues/02-odd.md");
+    writeFileSync(path, "# 02: Odd\n\nBlocked by: None\nStatus: ready-for-agent\nWorkflow: slow-ticket\n");
+    git(work.repo, "add", path);
+    git(work.repo, "commit", "-qm", "odd");
+    await assert.rejects(call("board_start_ticket", { ticket: "texts/02" }), /Ticket 02: no workflow slow-ticket; there are/);
+    assert.match(await call("board_status", { board: "work/app" }), /ticket texts\/02 Odd \(ready-for-agent\) — no workflow slow-ticket/);
+  });
+
   it("takes the board pi runs in, and a new feature folder", async () => {
     const out = await call("board_create_ticket", { title: "Footer", feature: "Site Footer" }, confirming(true, [], join(other.repo, "src")));
     assert.match(out, /^Created ticket site-footer\/01 \(Footer\) on private\/app: .*committed; ready to start\.$/);
