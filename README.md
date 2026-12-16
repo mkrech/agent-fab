@@ -87,9 +87,11 @@ A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, s
 | `thorough-ticket` | work where a mistake is expensive | implement → checks ⇄ fix → review of the criteria → review of the code → resolve |
 | `versions-ticket` | larger work, step by step within a time budget | next version → checks ⇄ fix → audit → next version … → resolve |
 
-The default, and the one for larger work:
+The default, the one for work where a mistake is expensive, and the one for larger work:
 
 ![implement-ticket: implement, checks with a fix loop, a review that approves or sends the work back with its notes, then the ticket is resolved and the run waits to be merged](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/implement-ticket.svg)
+
+![thorough-ticket: implement, checks with a fix loop, a review of the acceptance criteria, a review of the code that tries to break the program; if either asks for changes the work goes back with the findings of both, otherwise the ticket is resolved and the run waits to be merged](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/thorough-ticket.svg)
 
 ![versions-ticket: next version, checks with a fix loop where every green check is a version, an audit that asks for the next version until the ticket is done or the time is up](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/versions-ticket.svg)
 

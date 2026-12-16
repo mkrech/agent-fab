@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="982" height="312" viewBox="0 0 982 312" role="img" aria-label="The thorough-ticket workflow: implement, checks with a fix loop, a review of the acceptance criteria, a review of the code that tries to break the program, back with the findings of both if either asks for changes, then the ticket is resolved and the run waits to be merged" font-family="Helvetica, Arial, sans-serif" font-size="13">
+  <title>The thorough-ticket workflow: implement, checks with a fix loop, a review of the acceptance criteria, a review of the code that tries to break the program, back with the findings of both if either asks for changes, then the ticket is resolved and the run waits to be merged</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b1bac4"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
+    <style>
+      text{fill:#e6edf3}
+      .t{font-weight:bold;font-size:14px}
+      .s{fill:#b1bac4;font-size:12px}
+      .l{fill:#b1bac4;font-size:11px}
+      .w{fill:#e3b341;font-size:11px}
+      .go{stroke:#b1bac4;stroke-width:1.6;fill:none;marker-end:url(#a)}
+      .back{stroke:#d29922;stroke-width:1.5;fill:none;stroke-dasharray:5 4;marker-end:url(#b)}
+      .agent{fill:#122338;stroke:#58a6ff;stroke-width:1.5}
+      .script{fill:#13261a;stroke:#3fb950;stroke-width:1.5}
+      .end{fill:#21262d;stroke:#b1bac4;stroke-width:1.5}
+    </style>
+  </defs>
+  <rect width="982" height="312" rx="10" fill="#0d1117"/>
+  <text x="28" y="36" font-size="18" font-weight="bold">thorough-ticket</text>
+  <text x="28" y="56" class="s">Work where a mistake is expensive: two reviews share the work, and both always run.</text>
+  <rect x="786" y="24" width="16" height="12" rx="4" class="agent"/><text x="809" y="34" class="l">agent</text>
+  <rect x="856" y="24" width="16" height="12" class="script"/><text x="879" y="34" class="l">shell script</text>
+  <polygon points="40,138 52,150 40,162 28,150" class="end"/>
+  <text x="40" y="180" text-anchor="middle" class="l">Start</text>
+  <rect x="930" y="138" width="24" height="24" class="end"/>
+  <rect x="934" y="142" width="16" height="16" fill="none" stroke="#b1bac4"/>
+  <text x="942" y="128" text-anchor="middle" class="l">merge: m</text>
+  <rect x="80" y="124" width="110" height="52" rx="9" class="agent"/>
+  <text x="135" y="147" text-anchor="middle" class="t">Implement</text>
+  <text x="135" y="164" text-anchor="middle" class="l">only this ticket</text>
+  <rect x="236" y="124" width="120" height="52" class="script"/>
+  <text x="296" y="147" text-anchor="middle" class="t">Checks</text>
+  <text x="296" y="164" text-anchor="middle" class="l">.board/check.sh</text>
+  <rect x="412" y="124" width="124" height="52" rx="9" class="agent"/>
+  <text x="474" y="147" text-anchor="middle" class="t">Criteria review</text>
+  <text x="474" y="164" text-anchor="middle" class="l">all met and proven?</text>
+  <rect x="584" y="124" width="124" height="52" rx="9" class="agent"/>
+  <text x="646" y="147" text-anchor="middle" class="t">Code review</text>
+  <text x="646" y="164" text-anchor="middle" class="l">bugs, security, design</text>
+  <rect x="788" y="124" width="116" height="52" class="script"/>
+  <text x="846" y="147" text-anchor="middle" class="t">Resolve ticket</text>
+  <text x="846" y="164" text-anchor="middle" class="l">Status: resolved</text>
+  <rect x="236" y="222" width="120" height="46" rx="9" class="agent"/>
+  <text x="296" y="242" text-anchor="middle" class="t">Fix</text>
+  <text x="296" y="259" text-anchor="middle" class="l">in the same session</text>
+  <path d="M52,150 L80,150" class="go"/>
+  <path d="M190,150 L236,150" class="go"/>
+  <path d="M356,150 L412,150" class="go"/>
+  <path d="M536,150 L584,150" class="go"/>
+  <path d="M708,150 L788,150" class="go"/>
+  <path d="M904,150 L930,150" class="go"/>
+  <text x="384" y="142" text-anchor="middle" class="l">passed</text>
+  <text x="560" y="142" text-anchor="middle" class="l">always</text>
+  <text x="748" y="142" text-anchor="middle" class="l">both approve</text>
+  <path d="M274,176 L274,222" class="back"/>
+  <text x="266" y="203" text-anchor="end" class="w">failed</text>
+  <path d="M318,222 L318,176" class="back"/>
+  <text x="326" y="203" text-anchor="start" class="w">again</text>
+  <path d="M646,124 L646,96 L135,96 L135,124" class="back"/>
+  <text x="390.5" y="89" text-anchor="middle" class="w">Changes from either review: back with the findings of both</text>
+  <text x="646" y="196" text-anchor="middle" class="l">runs the program like a hostile</text>
+  <text x="646" y="211" text-anchor="middle" class="l">user and tries to break it</text>
+  <text x="28" y="294" text-anchor="start" class="l">Not shown: a review that changed files itself goes back to the checks, and one without a verdict is repeated.</text>
+</svg>
