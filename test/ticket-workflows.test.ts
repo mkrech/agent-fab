@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { loadTickets } from "../src/board/backlog.ts";
 import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
@@ -42,7 +43,7 @@ function makeRepo(check = "test -f code.txt"): string {
 /** What the fake agent does at a node's n-th visit (from 1): its answer; it may change files in cwd */
 type Agent = (node: string, visit: number, cwd: string) => string;
 
-async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outputs: string[] = []): Promise<{ run: RunState; stages: string[]; status: string; repo: string }> {
+async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outputs: string[] = [], ticket = TICKET_PATH): Promise<{ run: RunState; stages: string[]; status: string; repo: string }> {
   const visits = new Map<string, number>();
   const executors = (run: RunState): Executors => ({
     async openSession(o) {
@@ -69,13 +70,13 @@ async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outp
   });
   const manager = new RunManager({ repo, executors });
   const info = manager.listWorkflows().find((w) => w.path.endsWith(`/${workflow}.dot`))!;
-  const state = await manager.createRun(info.path, "01: Add", { task: "01: Add", ticket: TICKET_PATH });
+  const state = await manager.createRun(info.path, "01: Add", { task: "01: Add", ticket });
   const start = Date.now();
   while (state.status === "running") {
     if (Date.now() - start > 20_000) throw new Error("Timeout");
     await new Promise((r) => setTimeout(r, 10));
   }
-  const path = join(state.worktree, TICKET_PATH);
+  const path = join(state.worktree, ticket);
   const status = existsSync(path) ? /Status:\*\* (\S+)/.exec(readFileSync(path, "utf8"))![1]! : "gone";
   return { run: state, stages: state.history.map((s) => s.nodeId), status, repo };
 }
@@ -394,5 +395,201 @@ describe("the resolve stage", () => {
       assert.equal(run.status, "failed");
       assert.match(run.error ?? "", /ticket not found/);
     }
+  });
+});
+
+describe("audit-ticket", () => {
+  const DIR = ".scratch/calc";
+  const AUDIT_TICKET = `${DIR}/issues/03-audit.md`;
+  const SPEC = "# Calc\n\nA *small* calculator.\n\n## Stories\n\n1. Adds **two** numbers\n2. Says `error` for\n   letters\n\n- [ ] Runs offline\n\n```\n- no point, an example\n```\n";
+  const files = (repo: string, entries: Record<string, string>) => {
+    for (const [path, text] of Object.entries(entries)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+  };
+  const auditRepo = (spec: string | undefined = SPEC) => {
+    const repo = makeRepo();
+    files(repo, {
+      [TICKET_PATH]: TICKET.replace("ready-for-agent", "resolved"),
+      [`${DIR}/issues/02-errors.md`]: "# 02: Errors\n\n**Blocked by:** 01\n\n**Status:** ready-for-agent\n",
+      [AUDIT_TICKET]: "# 03: Audit\n\n**Blocked by:** 01\n\n**Status:** ready-for-agent\n\n**Workflow:** audit-ticket\n",
+      ...(spec ? { [`${DIR}/spec.md`]: spec } : {}),
+    });
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "feature");
+    return repo;
+  };
+  const point = (verdict: string, quote: string, rest: string) => `### ${verdict}\n> ${quote}\n\n${rest}\n`;
+  const ADD = point("met", "Adds two numbers", "Proof: `calc 2 3` → 5");
+  const ERRORS = point("met", "Says `error` for\n> letters", "**Proof:** `calc a b` → error");
+  const OFFLINE = point("unchecked", "Runs offline", "Reason: no way to cut the network here");
+  const audit = (...points: string[]) => `# Audit of calc\n\n## Result\nYes.\n\n## Points\n\n${points.join("\n")}`;
+  const GAP = point("gap", "Says `error` for\n> letters", "Proof: `calc a b` → NaN\nTicket: 04");
+  const gapTicket = "# 04: Say error\n\n**What to build:** error instead of NaN\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n- [ ] `calc a b` says error\n";
+  const GAP_PATH = `${DIR}/issues/04-say-error.md`;
+  const run = (agent: Agent, repo = auditRepo(), outputs: string[] = []) => runTicket("audit-ticket", agent, repo, outputs, AUDIT_TICKET);
+  /** What the check says about an audit and other files the agent wrote (fixed afterwards); "" if it was content */
+  const complaint = async (text: string, also: Record<string, string> = {}, repo = auditRepo(), fixed = audit(ADD, ERRORS, OFFLINE)) => {
+    const outputs: string[] = [];
+    const { run: state, stages } = await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: text, ...also });
+      if (node === "fix") {
+        git(cwd, "reset", "-q", "--hard", "main");
+        files(cwd, { [`${DIR}/audit.md`]: fixed });
+      }
+      return node === "review" ? APPROVE : "done";
+    }, repo, outputs);
+    assert.equal(state.status, "succeeded", state.error);
+    return stages.includes("fix") ? outputs[1]! : "";
+  };
+
+  it("writes the audit of a feature that does everything, and no further ticket", async () => {
+    const outputs: string[] = [];
+    const { run: state, stages, status } = await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD, ERRORS, OFFLINE) });
+      return node === "review" ? APPROVE : "done";
+    }, undefined, outputs);
+    assert.equal(state.status, "succeeded", state.error);
+    assert.deepEqual(stages, ["start", "spec", "inspect", "points", "review", "again", "resolve", "exit"], outputs.join("\n"));
+    assert.equal(status, "resolved");
+    assert.match(outputs[0]!, /Open ticket: \.scratch\/calc\/issues\/02-errors\.md \(ready-for-agent\)/);
+    assert.doesNotMatch(outputs[0]!, /01-add|03-audit/);
+    assert.match(outputs[1]!, /3 points: 2 met, 0 gap, 0 open, 0 declined, 1 unchecked, 0 none; 0 new ticket/);
+    assert.ok(!existsSync(join(state.worktree, `${DIR}/issues/04-audit-calc-again.md`)));
+  });
+
+  it("writes the next audit, blocked by the tickets of the gaps and the open ones", async () => {
+    const outputs: string[] = [];
+    const { run: state, stages } = await run((node, visit, cwd) => {
+      const open = point("open", "Runs offline", "Ticket: 02");
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD, GAP, open), [GAP_PATH]: gapTicket });
+      return node === "review" ? (visit === 1 ? CHANGES : APPROVE) : "done";
+    }, undefined, outputs);
+    assert.equal(state.status, "succeeded", state.error);
+    assert.deepEqual(stages, ["start", "spec", "inspect", "points", "review", "inspect", "points", "review", "again", "resolve", "exit"], outputs.join("\n"));
+    const tickets = await loadTickets(state.worktree);
+    assert.deepEqual(tickets.map((t) => [t.number, t.blockedBy, t.workflow]).slice(3), [["04", [], undefined], ["05", ["02", "04"], "audit-ticket"]]);
+  });
+
+  it("fails before an agent starts when the feature has no spec", async () => {
+    const repo = auditRepo();
+    git(repo, "rm", "-q", `${DIR}/spec.md`);
+    git(repo, "commit", "-qm", "no spec");
+    const outputs: string[] = [];
+    const { run: state, stages } = await run(() => assert.fail("no agent"), repo, outputs);
+    assert.equal(state.status, "failed");
+    assert.deepEqual(stages, ["start", "spec"]);
+    assert.match(outputs[0]!, /FAIL: no spec: \.scratch\/calc\/spec\.md/);
+  });
+
+  it("sends an audit back that leaves out a point of the spec, but not for an example in code", async () => {
+    const output = await complaint(audit(ADD, OFFLINE));
+    assert.match(output, /no block of its own in the audit that quotes it word for word: Says error for letters/);
+    assert.doesNotMatch(output, /an example|Adds two/);
+  });
+
+  it("asks for a proof, a reason, a known verdict and a ticket", async () => {
+    const output = await complaint(audit(
+      point("met", "Adds two numbers", "Proof: there is a test"),
+      point("gap", "Says error for letters", "Proof: `calc a b` → NaN"),
+      point("none", "Runs offline", "Reason:"),
+      point("Mostly met", "more", "Proof: `x`"),
+      "###  \n> even more\n",
+    ));
+    assert.match(output, /point 1 \(met\) has no line "Proof:"/);
+    assert.match(output, /point 2 \(gap\) names no ticket/);
+    assert.match(output, /point 3 \(none\) has no line "Reason:"/);
+    assert.match(output, /point 4 has the verdict "mostly"/);
+    assert.match(output, /point 5 has the verdict "missing"/);
+  });
+
+  it("wants a new ticket for a gap, and an open one for what is still to come", async () => {
+    assert.match(await complaint(audit(ADD, GAP, OFFLINE)), /names ticket 04, which is not in/);
+    assert.match(await complaint(audit(ADD, GAP.replace("04", "02"), OFFLINE)), /02-errors\.md, which was there before/);
+    assert.match(await complaint(audit(ADD, GAP.replace("04", "3"), OFFLINE)), /names the audit's own ticket/);
+    assert.match(await complaint(audit(ADD, ERRORS, point("open", "Runs offline", "Ticket: 01"))), /01-add\.md, which is done/);
+    assert.match(await complaint(audit(ADD, ERRORS, OFFLINE), { [GAP_PATH]: gapTicket }), /belongs to no gap/);
+  });
+
+  it("wants tickets the board can read", async () => {
+    const output = await complaint(audit(ADD, GAP, OFFLINE), { [GAP_PATH]: "# Say error\n\nStatus: open\n" });
+    for (const part of [/does not begin with "# 04: <title>"/, /no line "\*\*Status:/, /no line "\*\*Blocked by:/, /no acceptance criterion/]) assert.match(output, part);
+  });
+
+  it("finds a short point left out that is part of a longer one, and one that is there twice", async () => {
+    const repo = auditRepo("# Calc\n\n- Adds\n- Adds two numbers\n- Says error\n- Says error\n");
+    const output = await complaint(audit(ADD, point("met", "Says error", "Proof: `calc a b` → error")), {}, repo, audit(
+      point("met", "Adds", "Proof: `x`"), ADD, point("met", "Says error", "Proof: `x`"), point("met", "Says error", "Proof: `x`"),
+    ));
+    assert.match(output, /word for word: Adds$/m);
+    assert.match(output, /word for word: Says error$/m);
+    assert.doesNotMatch(output, /Adds two numbers/);
+  });
+
+  it("wants the whole point, also the lines it goes on in", async () => {
+    assert.match(await complaint(audit(ADD, point("met", "Says `error` for", "Proof: `calc a b` → error"), OFFLINE)), /word for word: Says error for letters/);
+  });
+
+  it("reads the lines of a point however they are set, and a ticket with its title", async () => {
+    const points = [
+      point("met", "Adds two numbers", "- **Proof**: `calc 2 3` → 5"),
+      point("gap", "Says error for letters", "**Proof:** `calc a b` → NaN\n- **Ticket**: 04 – Say error (story 2)"),
+      point("unchecked", "Runs offline", "**Reason**: no network to cut"),
+    ];
+    const { run: state, stages } = await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(...points), [GAP_PATH]: gapTicket });
+      return node === "review" ? APPROVE : "done";
+    });
+    assert.deepEqual(stages, ["start", "spec", "inspect", "points", "review", "again", "resolve", "exit"]);
+    const next = (await loadTickets(state.worktree)).find((t) => t.number === "05")!;
+    assert.deepEqual(next.blockedBy, ["04"]);
+  });
+
+  it("wants a number of its own for each new ticket", async () => {
+    const output = await complaint(audit(ADD, GAP.replace("04", "02"), OFFLINE), { [`${DIR}/issues/02-a-second.md`]: gapTicket.replace("04", "02") });
+    assert.match(output, /number 02 is taken by .*02-errors\.md/);
+  });
+
+  it("counts a ticket as done however its status is written", async () => {
+    const repo = auditRepo();
+    files(repo, { [`${DIR}/issues/02-errors.md`]: "# 02: Errors\n\nStatus: `Resolved`\n" });
+    git(repo, "commit", "-qam", "done");
+    const outputs: string[] = [];
+    await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD, ERRORS, OFFLINE) });
+      return node === "review" ? APPROVE : "done";
+    }, repo, outputs);
+    assert.doesNotMatch(outputs[0]!, /Open ticket/);
+  });
+
+  it("says so when the spec has no list to check against", async () => {
+    const outputs: string[] = [];
+    await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD) });
+      return node === "review" ? APPROVE : "done";
+    }, auditRepo("# Calc\n\nAdds two numbers.\n"), outputs);
+    assert.match(outputs[1]!, /The spec has no list: whether a point is left out is the review's part/);
+  });
+
+  it("takes a declined gap for decided: the next audit is not blocked by it", async () => {
+    const outputs: string[] = [];
+    const repo = auditRepo();
+    files(repo, { [`${DIR}/issues/02-errors.md`]: "# 02: Errors\n\n**Status:** wontfix\n" });
+    git(repo, "commit", "-qam", "declined");
+    const { stages } = await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD, point("declined", "Says error for letters", "Ticket: 02"), OFFLINE) });
+      return node === "review" ? APPROVE : "done";
+    }, repo, outputs);
+    assert.deepEqual(stages, ["start", "spec", "inspect", "points", "review", "again", "resolve", "exit"], outputs[1]);
+    assert.match(outputs[0]!, /Declined ticket: .*02-errors\.md/);
+    assert.match(await complaint(audit(ADD, point("declined", "Says error for letters", "Ticket: 02"), OFFLINE)), /declined.*02-errors\.md, whose status is not wontfix/);
+  });
+
+  it("takes no change to the code, the spec or other tickets", async () => {
+    const output = await complaint(audit(ADD, ERRORS, OFFLINE), { "code.txt": "fixed it at once", [`${DIR}/spec.md`]: `${SPEC}\n`, [TICKET_PATH]: TICKET });
+    assert.match(output, /not code\.txt: restore it/);
+    assert.match(output, /not \.scratch\/calc\/spec\.md: restore it/);
+    assert.match(output, /does not change other tickets: restore \.scratch\/calc\/issues\/01-add\.md/);
   });
 });

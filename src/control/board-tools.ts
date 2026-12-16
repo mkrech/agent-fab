@@ -852,7 +852,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       "Use board_create_ticket when the user asks to add, create or write tickets for the agent-fab backlog; never write ticket files under .scratch yourself.",
       "Keep each ticket small enough for one run: one behaviour or change, with acceptance criteria that a reviewer can check (observable behaviour, a command and its output, a test that passes).",
       "For several dependent tickets, create them in order and pass the numbers returned for earlier tickets in blockedBy.",
-      "Leave workflow out unless the user names one, or the ticket is clearly trivial (a typo, a text, a constant: quick-ticket) or risky (data loss, security, money, a central interface: thorough-ticket). versions-ticket only when the user wants to see it grow step by step. research-ticket for a ticket that asks a question instead of building something; the tickets that build on the answer are blocked by it.",
+      "Leave workflow out unless the user names one, or the ticket is clearly trivial (a typo, a text, a constant: quick-ticket) or risky (data loss, security, money, a central interface: thorough-ticket). versions-ticket only when the user wants to see it grow step by step. research-ticket for a ticket that asks a question instead of building something; the tickets that build on the answer are blocked by it. audit-ticket only for the last ticket of a feature that has a spec.md (.scratch/<feature>/spec.md), blocked by all its others: it checks the whole feature against the spec.",
       "Do not start tickets after creating them unless the user asks; board_start_ticket does that.",
     ],
     parameters: Type.Object({
@@ -863,7 +863,7 @@ export const BOARD_TOOLS: readonly BoardTool[] = [
       workflow: Type.Optional(
         Type.String({
           description:
-            "Workflow the ticket runs, when it is not the default implement-ticket (one review): quick-ticket (only the checks, no review) for trivial work, thorough-ticket (two reviews) where a mistake is expensive, versions-ticket (version by version within a time budget) for large or open-ended work, research-ticket (a document with sources, no code) to answer a question; or a ticket workflow of the repo",
+            "Workflow the ticket runs, when it is not the default implement-ticket (one review): quick-ticket (only the checks, no review) for trivial work, thorough-ticket (two reviews) where a mistake is expensive, versions-ticket (version by version within a time budget) for large or open-ended work, research-ticket (a document with sources, no code) to answer a question, audit-ticket (no code, a ticket for each gap) to compare a finished feature with its spec.md; or a ticket workflow of the repo",
         }),
       ),
       feature: Type.Optional(
