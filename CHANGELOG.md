@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.16.0] - 2026-12-16
 
 - Added: a ticket can name its workflow with a line `Workflow: quick-ticket`. `s`, the autopilot and `board_start_ticket` go by it, `board_create_ticket` writes it, and the autopilot's plan shows it. Without the line a ticket runs `implement-ticket` as before
 - Added: the workflow `quick-ticket` for small tickets: implement, checks with fix loop, resolve, no review
