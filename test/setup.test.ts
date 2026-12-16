@@ -34,12 +34,13 @@ async function setup(dir: string, options: { yes?: boolean; prompt?: Prompter; i
   return { code, out: lines.join("\n") };
 }
 
-/** Run `fn` with a PATH that has git and sh but no ruff, or a fake one that reports `findings` */
-async function withRuff<T>(findings: number | undefined, fn: () => Promise<T>): Promise<T> {
+/** Run `fn` with a PATH that has git and sh but no ruff, or a fake one that reports `findings` or fails */
+async function withRuff<T>(findings: number | "broken" | undefined, fn: () => Promise<T>): Promise<T> {
   const bin = mkdtempSync(join(root, "bin-"));
   const gitDir = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
   if (findings !== undefined) {
-    writeFileSync(join(bin, "ruff"), `#!/bin/sh\necho '${JSON.stringify(Array(findings).fill({}))}'\n`);
+    const body = findings === "broken" ? "printf 'ruff failed\\n  Cause: bad config\\n' >&2; exit 2" : `echo '${JSON.stringify(Array(findings).fill({}))}'`;
+    writeFileSync(join(bin, "ruff"), `#!/bin/sh\n${body}\n`);
     chmodSync(join(bin, "ruff"), 0o755);
   }
   const before = process.env.PATH;
@@ -237,12 +238,37 @@ describe("agent-fab init (guided setup)", () => {
       assert.equal(checkSh(dir), "#!/bin/sh\nexit 0\n");
     });
 
+    it("keeps the rules of a project that configures ruff itself", async () => {
+      for (const [name, file, text] of [
+        ["ruff-own-a", "pyproject.toml", '[project]\nname = "a"\n[tool.ruff.lint]\nignore = ["F401"]\n'],
+        ["ruff-own-b", "ruff.toml", 'line-length = 100\n'],
+      ] as const) {
+        const dir = join(root, name);
+        mkdirSync(dir);
+        writeFileSync(join(dir, file), text);
+        writeFileSync(join(dir, "test_a.py"), "import os\n");
+        await withRuff(0, () => setup(dir, { yes: true }));
+        assert.match(checkSh(dir), /^# ruff: with the project's own settings\nruff check \.$/m);
+      }
+    });
+
+    it("says why ruff cannot check the code", async () => {
+      const dir = join(root, "ruff-broken");
+      mkdirSync(dir);
+      writeFileSync(join(dir, "test_a.py"), "x = 1\n");
+      const r = await withRuff("broken", () => setup(dir, { yes: true }));
+      assert.match(r.out, /could not check the code.*\(ruff check --select E9,F \.\): ruff failed · Cause: bad config/);
+    });
+
     it("with uv counts the ruff the project locks and runs it through uv", async () => {
       const dir = join(root, "ruff-uv");
       mkdirSync(dir);
       writeFileSync(join(dir, "uv.lock"), '[[package]]\nname = "ruff"\n');
+      mkdirSync(join(dir, ".venv", "bin"), { recursive: true });
+      writeFileSync(join(dir, ".venv", "bin", "ruff"), "#!/bin/sh\necho '[{}]'\n", { mode: 0o755 });
       const r = await withRuff(undefined, () => setup(dir, { yes: true }));
       assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /reports 1 place\(s\).*\(uv run ruff check --select E9,F \.\)/);
       assert.match(checkSh(dir), /^uv sync --locked\n# ruff: .*\nuv run ruff check --select E9,F \.$/m);
     });
 

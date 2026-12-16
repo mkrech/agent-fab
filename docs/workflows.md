@@ -125,7 +125,7 @@ Convention for `check.sh`:
 This is how the file is created:
 
 - `agent-fab init` creates a template matching the detected stack (Node, Python with uv, Python, Rust, Go); an existing `check.sh` is left untouched
-- in a Python project `init` asks whether the checks run [ruff](https://docs.astral.sh/ruff/) before the tests, and proposes it if it is installed (with uv also if `uv.lock` has it). The line is `ruff check --select E9,F .`: syntax errors, unknown names, unused imports and variables, no style rules. To add it to an existing `check.sh`, put the line before the tests; for more rules, change `--select` or drop it, then the project's own ruff settings apply
+- in a Python project `init` asks whether the checks run [ruff](https://docs.astral.sh/ruff/) before the tests, and proposes it if it is installed (with uv also if `uv.lock` has it). The line is `ruff check --select E9,F .`: syntax errors, unknown names, unused imports and variables, no style rules. A project with its own ruff settings (`ruff.toml`, `.ruff.toml` or `[tool.ruff]` in `pyproject.toml`) gets `ruff check .`, so that they apply. To add ruff to an existing `check.sh`, put the line before the tests
 - if ruff already reports something in the code there is, `init` says so: fix it before the first run, otherwise that run has to
 
 The agent nodes should not modify `check.sh` afterwards. This is not enforced, so watch for it in the diff before merging.
