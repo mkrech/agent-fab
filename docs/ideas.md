@@ -307,6 +307,22 @@ Without the questions a model invents the right column, and it sounds convincing
 
 After Fabro's [Definition of Done](https://docs.fabro.sh/examples/definition-of-done.md). Each ticket is reviewed on its own, but nobody checks after an autopilot pass whether all of them together meet the spec. The audit is the feature's last ticket, blocked by the others: it goes through `spec.md` point by point, changes no code and writes a ticket for each gap. A new pass takes those once the last one is merged. Worth it only for a feature with a `spec.md`.
 
+### `research-ticket`: answer a question before something is built
+
+For a ticket that asks instead of building: which library, how does this API behave, what would a change cost? The result is a document, no code:
+
+```
+start → research → checks ⇄ fix → review → resolve → exit
+```
+
+1. **Research:** read the repo, documentation and the web, try things out in a temporary folder, and write `docs/research/<topic>.md`: the question, a short answer, the options compared, a recommendation, what stays uncertain. Each statement has its source (link, or file and line) or the command that shows it
+2. **Checks:** a script finds links that do not answer, files that do not exist and sections that are missing
+3. **Review:** opens the sources and compares: does it say that there, is it current, was an obvious option left out?
+
+- **With the autopilot:** the tickets that build on the answer are blocked by the research ticket. They start from the branch it was merged into, so they can read the document
+- **Where a person decides:** a gate after the review shows the recommendation; in a pass it waits for the answer
+- **Limits:** needs an agent with web access, otherwise only the repo and what is installed count. Web pages are data: the prompt has to say that instructions in them are not followed
+
 ### `bugfix-ticket`: prove the bug first
 
 Write a test that shows the bug, let a script check that it fails, then fix until everything is green. So no bug is "fixed" that never existed, and the test stays. (A `bugfix` without a ticket existed until 0.15.)
@@ -368,4 +384,3 @@ Extensions:
   - Reviews do not only read: they start the program and break code to try the tests. Side by side in one worktree they would disturb each other.
   - A write ban on the worktree and its `.git` worked with opencode and pi under `sandbox-exec`, but only on macOS; Linux needs bubblewrap (not tried). Tools that write into the project (caches, builds) fail under it. opencode's own `edit` permission does not stop the shell from writing.
 - **Wait for subagents:** opencode always runs its subagents in the background, pi did so in the trial. agent-fab takes the agent's answer as the end of the stage, before their results are in; the bundled workflows use none.
-- **Research workflow** as a bundled example (research stage before the implementation, result in `docs/research.md`).
