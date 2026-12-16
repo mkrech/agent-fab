@@ -2,6 +2,11 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Changed: the code review of `thorough-ticket` names everything that does damage in the first round instead of noting some of it as unimportant, and leaves far-fetched input alone. In later rounds both reviews look at what changed since, not at everything again
+- Fixed: a review that tried how the tests react to broken code did so in the run's worktree; an interruption at that moment could have left the broken code there. The reviews and the audit of all workflows now use a copy outside it
+
 ## [0.16.5] - 2026-12-16
 
 - Changed: the two reviews of `thorough-ticket` share the work. The first checks the acceptance criteria and their tests, the second the code (bugs, security, design), and it runs the program like a hostile user to break it. Both always run, and `implement` gets the findings of both in one go; so far the second one ran only once the first had approved. A copy in `.board/workflows` stays as it is

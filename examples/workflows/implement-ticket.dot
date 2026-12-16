@@ -26,7 +26,7 @@ digraph ImplementTicket {
 
     checks [label="Checks", timeout="15m", script="@scripts/check.sh"]
 
-    review [label="Review", timeout="30m", output_schema="routing", prompt="Review this branch's changes (git diff \"$AGENT_FAB_BASE_BRANCH\"...HEAD) against the ticket {{ inputs.ticket }}: is every acceptance criterion met and tested, and only this ticket built? Look for bugs, missing tests and unnecessary complexity. Do not change anything yourself.\nChoose the label Approve if it can be merged, otherwise Changes and name the required changes in context_updates.review_notes."]
+    review [label="Review", timeout="30m", output_schema="routing", prompt="Review this branch's changes (git diff \"$AGENT_FAB_BASE_BRANCH\"...HEAD) against the ticket {{ inputs.ticket }}: is every acceptance criterion met and tested, and only this ticket built? Look for bugs, missing tests and unnecessary complexity. Do not change anything in the repo, not even for a moment; to try how the tests react to broken code, use a copy outside it, without its .git.\nChoose the label Approve if it can be merged, otherwise Changes and name the required changes in context_updates.review_notes."]
 
     resolve [label="Resolve ticket", shape=parallelogram, script="@scripts/ticket/resolve.sh"]
 
