@@ -234,7 +234,7 @@ describe("the autopilot on the board", () => {
       }
       app.handleInput("A");
       await until(() => /Start autopilot/.test(screen(app)), "the plan");
-      assert.match(dialog(app), /Autopilot over ui, one ticket after another \(if each succeeds\):[\s\S]*01 Dark[\s\S]*made from main/);
+      assert.match(dialog(app), /1 ticket, one after another[\s\S]*from main[\s\S]*01 +Dark/);
       app.handleInput("n");
       assert.equal(daemon.auto.list().filter((p) => p.feature === "ui").length, 0, "n starts nothing");
 

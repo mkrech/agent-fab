@@ -233,6 +233,12 @@ describe("AutoPilot", () => {
     });
     const plan = await pilot.preview("feat");
     assert.deepEqual(plan.order.map((t) => [t.number, t.workflow]), [["01", undefined], ["02", "quick-ticket"]]);
+    assert.deepEqual(plan.skipped.map((s) => `${s.number} ${s.kind}`), ["03 elsewhere", "04 blocked"]);
+    assert.deepEqual(plan.beyond, []);
+    // with a limit the plan names the ready tickets it leaves out, and still the others
+    const limited = await pilot.preview("feat", { maxTickets: 1 });
+    assert.deepEqual([limited.order.map((t) => t.number), limited.beyond, limited.skipped.map((s) => s.number)], [["01"], ["02"], ["03", "04"]]);
+    assert.match(describePlan(limited).join("\n"), /^Over the limit of 1, not run either: 02$/m);
     assert.match(describePlan(plan).join("\n"), /^ {2}01 A\n {2}02 B · quick-ticket\nNot run:\n {2}03 C: no workflow slow-ticket; there are [^\n]*\n {2}04 D: blocked by 03 \(skipped\)$/m);
     const pass = await settled(pilot, await pilot.start("feat"));
     assert.deepEqual(pass.tickets.map((t) => `${t.number} ${t.result}`), ["01 merged", "02 merged", "03 skipped", "04 skipped"]);

@@ -1,6 +1,7 @@
 // Dialogs: human gate or pi question, starting a ticket, confirmation.
 
 import { Input, matchesKey } from "@earendil-works/pi-tui";
+import { type AutoPreview, type SkipKind, someNumbers } from "../board/auto.ts";
 import type { WorkflowInfo } from "../board/manager.ts";
 import type { PendingQuestion, QuestionAnswer, RunState } from "../engine/types.ts";
 import { outgoing, startNode } from "../workflow/model.ts";
@@ -621,5 +622,114 @@ export class ConfirmDialog implements Dialog {
     const w = dialogWidth(width, 70);
     const lines = [...wrapText(this.message, w - 4), "", c.gray("y yes · n no")];
     return box(lines.map((l) => ` ${l}`), w, { border: this.danger ? c.red : c.lightBlue, title: c.white(this.title) });
+  }
+}
+
+// ------------------------------------------------------------------ Start the autopilot
+
+const SKIP_LABEL: Record<SkipKind, string> = {
+  "own run": "with its own run",
+  blocked: "blocked",
+  "not ready": "not ready-for-agent",
+  "not committed": "not committed",
+  elsewhere: "for another reason",
+};
+
+/** "37 with its own run · 12 tickets blocked · 48 over the limit of 10" */
+function leftOut(plan: AutoPreview): string {
+  const groups = new Map<string, string[]>();
+  const add = (label: string, number: string) => groups.set(label, [...(groups.get(label) ?? []), number]);
+  for (const s of plan.skipped) add(SKIP_LABEL[s.kind], s.number);
+  for (const number of plan.beyond) add(`over the limit of ${plan.maxTickets}`, number);
+  return [...groups].map(([label, numbers]) => `${numbers.length > 4 ? `${numbers.length} tickets` : numbers.join(", ")} ${label}`).join(" · ");
+}
+
+/** What a pass would do: its limits on top, a line per ticket that scrolls if there are many, and the keys always in sight */
+export class AutopilotDialog implements Dialog {
+  private readonly plan: AutoPreview;
+  private readonly onYes: () => void;
+  private readonly onNo: () => void;
+  private scroll = 0;
+  private page = 1;
+
+  constructor(plan: AutoPreview, onYes: () => void, onNo: () => void) {
+    this.plan = plan;
+    this.onYes = onYes;
+    this.onNo = onNo;
+  }
+
+  handleInput(data: string): void {
+    const step = scrollKey(data);
+    if (step) this.scroll += scrollLines(step, this.page);
+    // j moves down as everywhere on the board, so here it is not a "ja"
+    else if (matchesKey(data, "down") || data === "j") this.scroll += 1;
+    else if (matchesKey(data, "up") || data === "k") this.scroll -= 1;
+    else if (data === "y" || data === "Y") this.onYes();
+    else if (data === "n" || data === "N" || matchesKey(data, "escape")) this.onNo();
+    this.scroll = Math.max(0, this.scroll);
+  }
+
+  /** The tickets in the order they would run, then those left out with why */
+  private list(width: number): string[] {
+    const { order, skipped, beyond, maxTickets } = this.plan;
+    const number = Math.max(...[...order, ...skipped].map((t) => t.number.length)) + 2;
+    const workflow = Math.min(Math.floor(width / 3), Math.max(...order.map((t) => t.workflow?.length ?? 0)));
+    const title = Math.max(8, width - number - (workflow > 0 ? workflow + 2 : 0));
+    const lines = order.map((t) => `${c.gray(fit(t.number, number))}${c.white(fit(sanitize(t.title), title))}${workflow > 0 ? `  ${c.gray(fit(t.workflow ?? "", workflow))}` : ""}`);
+    if (skipped.length > 0) {
+      lines.push("", c.gray("Not run:"));
+      for (const s of skipped) {
+        wrapText(sanitize(s.reason), Math.max(8, width - number)).forEach((l, i) => lines.push(`${c.gray(fit(i === 0 ? s.number : "", number))}${c.gray(l)}`));
+      }
+    }
+    if (beyond.length > 0) lines.push("", ...wrapText(`Over the limit of ${maxTickets}: ${someNumbers(beyond)}`, width).map((l) => c.gray(l)));
+    return lines;
+  }
+
+  render(width: number, height: number): string[] {
+    const { plan } = this;
+    const w = dialogWidth(width, 84);
+    const inner = w - 4;
+    const gray = (text: string) => wrapText(text, inner).map((l) => c.gray(l));
+    const n = plan.order.length;
+    const head = [
+      ...wrapText(c.bold(c.white(`${n}${plan.only ? " chosen" : ""} ticket${n === 1 ? "" : "s"}, one after another · at most ${plan.hours} h`)), inner),
+      ...gray(`onto a new branch auto/${plan.feature}-<date> from ${plan.from}; ${plan.from} stays as it is`),
+    ];
+    const list = this.list(inner);
+    const discards = plan.replaces ? wrapText(`Pass ${plan.replaces.id} merged no ticket: it is discarded first (its branch ${plan.replaces.branch} is deleted).`, inner).map((l) => c.orange(l)) : [];
+    const foot = [
+      ...discards,
+      ...gray(`Halts at the first failure; afterwards merge the branch into ${plan.from} or drop it.`),
+    ];
+    const keys = "y start · n cancel";
+    // the frame and the blank lines around the list and above the keys
+    const around = 2 + 3 + 1;
+    if (head.length + list.length + foot.length + around <= height) {
+      this.scroll = 0;
+      return this.frame([...head, "", ...list, "", ...foot, "", c.gray(keys)], w);
+    }
+    // the end of the list, with the tickets left out, may be out of sight: name them in short
+    const out = leftOut(plan);
+    // after the discarded pass, which matters most if the window has room for little
+    if (out) foot.splice(discards.length, 0, ...gray(`Not run: ${out}`));
+    const tight = height < head.length + foot.length + around + 6;
+    const gap = tight ? [] : [""];
+    // on a very small window the words around the list go first, then the list; the keys stay
+    const rows = height - 2 - 1 - gap.length * 3;
+    const room = Math.max(0, rows - 3);
+    const top = head.slice(0, room);
+    const bottom = foot.slice(0, Math.max(0, room - top.length));
+    const page = Math.max(1, rows - top.length - bottom.length - 1);
+    this.page = page;
+    this.scroll = Math.min(this.scroll, Math.max(0, list.length - page));
+    const below = list.length - this.scroll - page;
+    const more = [this.scroll > 0 ? `↑ ${this.scroll}` : "", below > 0 ? `↓ ${below}` : ""].filter(Boolean).join(" · ");
+    const shown = [...list.slice(this.scroll, this.scroll + page), more ? c.darkGray(`${more} more`) : ""];
+    return this.frame([...top, ...gap, ...shown, ...gap, ...bottom, ...gap, c.gray(`${keys} · ↑↓ scroll`)], w);
+  }
+
+  private frame(lines: string[], width: number): string[] {
+    return box(lines.map((l) => ` ${l}`), width, { border: c.lightBlue, title: c.white(`Start autopilot · ${this.plan.feature}`) });
   }
 }

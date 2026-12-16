@@ -18,9 +18,9 @@ import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextW
 import { renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { heldByPass, passKeys, renderAutopilot } from "./autopilot-view.ts";
-import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, describePlan, emptyPass, heldTickets, plannedTickets } from "../board/auto.ts";
+import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, emptyPass, heldTickets, plannedTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
-import { ConfirmDialog, type Dialog, InputDialog, StartTicketDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
+import { AutopilotDialog, ConfirmDialog, type Dialog, InputDialog, StartTicketDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
 import { c, fit, overlay, sanitize, spread, wrapText } from "./draw.ts";
 import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
 import { renderWatch } from "./watch-view.ts";
@@ -923,9 +923,8 @@ export class BoardApp implements Component, Focusable {
         this.notify(`Nothing for the autopilot in ${feature}: no ready ticket${why ? ` (${why})` : ""}`, "error");
         return;
       }
-      this.dialog = new ConfirmDialog(
-        "Start autopilot",
-        describePlan(plan).join("\n"),
+      this.dialog = new AutopilotDialog(
+        plan,
         () => {
           this.dialog = undefined;
           void this.attempt(async () => {
