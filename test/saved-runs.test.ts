@@ -114,6 +114,19 @@ describe("SavedRuns", () => {
   });
 });
 
+describe("what the list shows of a closed run", () => {
+  it("is when it started, how long it worked without interruptions, and what it used", () => {
+    const repo = makeRepo("past", { "01": "resolved", "02": "resolved" });
+    const stats = { tokens: 1200, cost: 0.5 };
+    save(repo, "aaa", "01", { createdAt: 1000, finishedAt: 25_000_000, activeMs: 286_000, stats });
+    save(repo, "bbb", "02", { createdAt: 1000, finishedAt: 61_000 });
+    const saved = new SavedRuns(repo);
+    assert.deepEqual(saved.past(path("01")), { id: "aaa", startedAt: 1000, workedMs: 286_000, stats });
+    assert.equal(saved.past(path("02"))?.workedMs, 60_000, "an older run did not count it: from start to end");
+    assert.equal(saved.past(path("03")), undefined);
+  });
+});
+
 describe("mergedRunDiff", () => {
   it("is what the run's merge commit brought in, also once another branch has it", async () => {
     const repo = makeRepo("diff", {});

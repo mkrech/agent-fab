@@ -66,6 +66,11 @@ export function elapsedOf(state: RunState, now: number): number {
   return (state.activeMs ?? 0) + (state.activeSince !== undefined && state.finishedAt === undefined ? Math.max(0, now - state.activeSince) : 0);
 }
 
+/** How long a run worked so far, without the time it lay interrupted; from its start on if an older run did not count it */
+export function workedMs(state: RunState, now: number): number {
+  return elapsedOf(state, now) || Math.max(0, (state.finishedAt ?? now) - state.createdAt);
+}
+
 /** Remaining budget in ms, undefined without a budget */
 export function remainingOf(state: RunState, now: number): number | undefined {
   return state.budgetMs === undefined ? undefined : Math.max(0, state.budgetMs - elapsedOf(state, now));

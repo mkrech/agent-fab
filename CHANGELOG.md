@@ -2,6 +2,11 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: done tickets in the list (`t`) show when their run started, how long it worked, its tokens and cost, and its id, also those done before this version. Their `✓ n done` line shows the mean time and the sums
+- Changed: ELAPSED, the details of a run and the mean time of an autopilot pass leave out the time a run lay interrupted or cancelled before it was resumed
+
 ## [0.16.1] - 2026-12-16
 
 - Added: `agent-fab init` asks in a Python project whether the checks run `ruff`, and adds `ruff check --select E9,F .` to the new `.board/check.sh`: real errors only (syntax, unknown names, unused imports and variables), no style rules. A project with its own ruff settings gets `ruff check .` instead. The default is yes if ruff is installed, and `init` says how many places it reports in the code there is. An existing `check.sh` stays as it is

@@ -4,7 +4,8 @@
 
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { RunState } from "../engine/types.ts";
+import { workedMs } from "../engine/runner.ts";
+import type { RunState, RunStats } from "../engine/types.ts";
 import type { AutoPass } from "./auto.ts";
 import { BOARD_DIR } from "./manager.ts";
 
@@ -37,12 +38,30 @@ export function closedAs(run: RunState | undefined): RunState["closed"] {
   return run?.closed ?? (run?.merged ? "merged" : undefined);
 }
 
+/** What the list shows of the run that did a ticket, after it left the board */
+export interface PastRun {
+  id: string;
+  startedAt: number;
+  /** Without the time it lay interrupted */
+  workedMs: number;
+  stats: RunStats;
+}
+
+interface ClosedRun {
+  /** The ticket it did; none for a discarded one */
+  ticket?: string;
+  at: number;
+  past: PastRun;
+}
+
 /** Which run did which ticket, from the files of the runs that were merged or delivered */
 export class SavedRuns {
   private readonly repo: string;
   private readonly now: () => number;
-  /** The closed runs read so far, which no longer change; `ticket` only if the run did its ticket */
-  private readonly closed = new Map<string, { ticket?: string; at: number }>();
+  /** The closed runs read so far, which no longer change */
+  private readonly closed = new Map<string, ClosedRun>();
+  /** The last run that did each ticket, by the ticket's path */
+  private last = new Map<string, string>();
   /** The closed passes read so far: the runs a discarded one had merged (none for the others) */
   private readonly passes = new Map<string, string[]>();
   private readAt = Number.NEGATIVE_INFINITY;
@@ -56,13 +75,13 @@ export class SavedRuns {
   forTicket(path: string, run?: string): string | undefined {
     this.refresh();
     if (run !== undefined) return this.closed.has(run) ? run : undefined;
-    // what a discarded pass merged did not do the ticket: its branch was deleted
-    const dropped = new Set([...this.passes.values()].flat());
-    let last: string | undefined;
-    for (const [id, r] of this.closed) {
-      if (r.ticket === path && !dropped.has(id) && (last === undefined || r.at > this.closed.get(last)!.at)) last = id;
-    }
-    return last;
+    return this.last.get(path);
+  }
+
+  /** The same with when that run started, how long it worked and what it used */
+  past(path: string, run?: string): PastRun | undefined {
+    const id = this.forTicket(path, run);
+    return id === undefined ? undefined : this.closed.get(id)?.past;
   }
 
   read(id: string): RunState | undefined {
@@ -81,7 +100,8 @@ export class SavedRuns {
       const as = closedAs(run);
       if (!run || !as) continue;
       const ticket = as === "discarded" ? undefined : run.inputs?.ticket;
-      this.closed.set(id, { ...(ticket ? { ticket } : {}), at: run.finishedAt ?? run.updatedAt ?? 0 });
+      const past = { id, startedAt: run.createdAt, workedMs: workedMs(run, run.updatedAt ?? run.createdAt), stats: run.stats ?? { tokens: 0, cost: 0 } };
+      this.closed.set(id, { ...(ticket ? { ticket } : {}), at: run.finishedAt ?? run.updatedAt ?? 0, past });
     }
     const dir = join(this.repo, BOARD_DIR, "auto");
     for (const id of savedIds(dir)) {
@@ -92,6 +112,14 @@ export class SavedRuns {
       } catch {
         // broken, or being written: next time
       }
+    }
+    // what a discarded pass merged did not do the ticket: its branch was deleted
+    const dropped = new Set([...this.passes.values()].flat());
+    this.last = new Map();
+    for (const [id, { ticket, at }] of this.closed) {
+      if (ticket === undefined || dropped.has(id)) continue;
+      const other = this.last.get(ticket);
+      if (other === undefined || at > this.closed.get(other)!.at) this.last.set(ticket, id);
     }
   }
 }

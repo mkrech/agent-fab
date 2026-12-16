@@ -152,11 +152,15 @@ describe("AutoPilot", () => {
     assert.deepEqual([used[1], used[2]], [undefined, undefined], "skipped tickets used nothing");
     assert.deepEqual(passStats(pass), { tokens: used[0]!.tokens + used[3]!.tokens, cost: used[0]!.cost + used[3]!.cost });
     const file = join(repo, ".board", "auto", `${pass.id}.json`);
-    writeFileSync(file, JSON.stringify({ ...pass, tickets: pass.tickets.map(({ stats: _, ...t }) => t) }));
+    writeFileSync(file, JSON.stringify({ ...pass, tickets: pass.tickets.map(({ stats: _, workedMs: __, ...t }) => t) }));
     const reloaded = new AutoPilot(manager);
     reloaded.load();
     assert.deepEqual(reloaded.get(pass.id)!.tickets.map((t) => t.stats), used);
     assert.deepEqual((JSON.parse(readFileSync(file, "utf8")) as AutoPass).tickets.map((t) => t.stats), used, "and keeps it");
+    // likewise how long it worked, which leaves out the time a run lay interrupted
+    assert.ok(pass.tickets[0]!.workedMs! > 0);
+    assert.deepEqual(reloaded.get(pass.id)!.tickets.map((t) => t.workedMs), pass.tickets.map((t) => t.workedMs));
+    assert.equal(ticketTime({ ...pass.tickets[0]!, startedAt: 0, endedAt: 25_000_000, workedMs: 286_000 }), 286_000);
     // 04 started from the branch with 01 in it, and both came back as merges
     assert.equal(git(repo, "log", "--merges", "--format=%s", pass.branch).split("\n").length, 2);
     assert.equal(git(repo, "show", `${pass.branch}:done-01.txt`), "01");

@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { formatDuration } from "../duration.ts";
+import { workedMs } from "../engine/runner.ts";
 import type { RunState, RunStats } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import { runShell } from "../exec/local.ts";
@@ -53,15 +54,22 @@ export interface AutoTicket {
   reason?: string;
   /** The merge commit on the collection branch */
   commit?: string;
-  /** When its run started and ended (ms; older passes have neither): how long it took */
+  /** When its run started and ended (ms; older passes have neither) */
   startedAt?: number;
   endedAt?: number;
-  /** What its run used, once it ended (added from the saved run when an older pass is loaded) */
+  /** What its run used and how long it worked, once it ended (added from the saved run when an older pass is loaded) */
   stats?: RunStats;
+  workedMs?: number;
 }
 
-/** How long a ticket of a pass took: from its run's start to its end, once it ended */
+/** What a pass keeps of a run that ended */
+function usageOf(run: RunState): Pick<AutoTicket, "stats" | "workedMs"> {
+  return { stats: { ...run.stats }, workedMs: workedMs(run, run.updatedAt ?? run.createdAt) };
+}
+
+/** How long a ticket of a pass took, once it ended: the time its run worked, else from the run's start to its end */
 export function ticketTime(t: AutoTicket): number | undefined {
+  if (t.workedMs !== undefined) return t.workedMs;
   return t.startedAt !== undefined && t.endedAt !== undefined ? t.endedAt - t.startedAt : undefined;
 }
 
@@ -420,10 +428,10 @@ export class AutoPilot {
   private addStats(pass: AutoPass): void {
     let added = false;
     for (const t of pass.tickets) {
-      if (t.stats || !t.run || (t.result !== "merged" && t.result !== "failed")) continue;
-      const stats = readSavedRun(this.manager.repo, t.run)?.stats;
-      if (!stats) continue;
-      t.stats = stats;
+      if ((t.stats && t.workedMs !== undefined) || !t.run || (t.result !== "merged" && t.result !== "failed")) continue;
+      const run = readSavedRun(this.manager.repo, t.run);
+      if (!run?.stats) continue;
+      Object.assign(t, usageOf(run));
       added = true;
     }
     if (added) this.save(pass);
@@ -819,7 +827,7 @@ export class AutoPilot {
       const saved = readSavedRun(this.manager.repo, runId);
       const closed = closedAs(saved);
       if (entry) {
-        const ended = { endedAt: entry.endedAt ?? this.now(), ...(saved?.stats ? { stats: saved.stats } : {}) };
+        const ended = { endedAt: entry.endedAt ?? this.now(), ...(saved?.stats ? usageOf(saved) : {}) };
         if (closed === "merged") this.update(pass, entry, { result: "merged", reason: "merged by hand", ...ended });
         else this.update(pass, entry, { result: "failed", reason: `run ${runId} was ${closed ?? "removed"}`, ...ended });
       }
@@ -829,7 +837,7 @@ export class AutoPilot {
     }
     if (run.status === "running" || run.status === "waiting") return false;
     if (run.status !== "succeeded") {
-      if (entry) this.update(pass, entry, { result: "failed", reason: `run ${runId} ${run.status}`, endedAt: run.finishedAt ?? this.now(), stats: { ...run.stats } });
+      if (entry) this.update(pass, entry, { result: "failed", reason: `run ${runId} ${run.status}`, endedAt: run.finishedAt ?? this.now(), ...usageOf(run) });
       // a failed run cannot be resumed: discarding it lets the pass run the ticket afresh;
       // an interrupted or cancelled one continues when the pass is resumed
       const next = run.status === "failed" ? "discard the run (d on its line, or board_discard), then resume the pass to run the ticket again" : "resume the pass to continue it";
@@ -845,7 +853,7 @@ export class AutoPilot {
     const unresolved = await this.unresolved(run);
     if (!this.stillRunning(pass)) return false;
     if (unresolved) {
-      if (entry) this.update(pass, entry, { result: "failed", reason: unresolved, endedAt: run.finishedAt ?? this.now(), stats: { ...run.stats } });
+      if (entry) this.update(pass, entry, { result: "failed", reason: unresolved, endedAt: run.finishedAt ?? this.now(), ...usageOf(run) });
       this.end(
         pass,
         "halted",
@@ -860,7 +868,7 @@ export class AutoPilot {
       return false;
     }
     const commit = (await gitOps.git(this.manager.repo, ["rev-parse", `refs/heads/${pass.branch}`]).catch(() => "")).trim();
-    if (entry) this.update(pass, entry, { result: "merged", ...(commit ? { commit } : {}), endedAt: run.finishedAt ?? this.now(), stats: { ...run.stats } });
+    if (entry) this.update(pass, entry, { result: "merged", ...(commit ? { commit } : {}), endedAt: run.finishedAt ?? this.now(), ...usageOf(run) });
     delete pass.current;
     this.changed(pass);
     this.log(`pass ${pass.id}: merged ${runId} into ${pass.branch}`);
@@ -903,6 +911,7 @@ export class AutoPilot {
     if (change.result === "running") {
       delete entry.endedAt;
       delete entry.stats;
+      delete entry.workedMs;
     }
     Object.assign(entry, change);
     // the skipped tickets are recorded again on every step: save only what changed
