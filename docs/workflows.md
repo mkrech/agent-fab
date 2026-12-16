@@ -35,6 +35,7 @@ digraph Quick {
 | `model_stylesheet`, `model`, `provider`, `reasoning_effort` | `--model`, `--provider`, `--thinking`; see [Models](#models) |
 | `output_schema="routing"` | routing JSON at the end of the response, with correction rounds; on command nodes the last JSON line of the output. If the command fails (exit ≠ 0), the JSON can still choose the edge (`preferred_next_label`, `suggested_next_ids`, `context_updates`), the outcome stays `failed` |
 | `max_visits`, `max_node_visits`, `max_retries`, `on_failure`, `retry_target`, `goal_gate`, `timeout` | limits, retries and failure routing per node or graph |
+| `timeout="30m"` on an agent node | cancels the agent when its time is up; the stage fails ("Timeout"), what it did so far is committed, and the run takes the edge for a failed stage. The time one of its questions waits for you does not count |
 | `{{ goal }}`, `{{ inputs.X }}` | placeholders; every `inputs.X` except `task` becomes its own field in the "New Run" dialog |
 | `prompt="@file.md"`, `script="@file.sh"` | file relative to the workflow file, read in at load time; in scripts, placeholders are shell-quoted, so write them without quotes (`spec={{ inputs.spec }}`, not `"{{ inputs.spec }}"`); `agent-fab check` warns about quoted ones |
 | `phase="plan"`, `"work"`, `"verify"` (agent-fab) | where `board_status` says the run stands while the node runs: `plan` and `work` are Working, `verify` is Verify; from the first `verify` the run stays in Verify, except for `plan`. Without it: command nodes are `verify`, all others `work` |
@@ -76,7 +77,8 @@ Edges choose the next stage with `condition=`, e.g. `checks -> exit [condition="
 | `!`, `&&`, `\|\|` | not, and, or; `&&` binds tighter than `\|\|`; there are no parentheses |
 | `outcome`, `preferred_label` | outcome and chosen label of the previous stage |
 | `context.KEY` (or `KEY`) | a value in the run's context, e.g. set by `context_updates` |
-| `internal.*` | budget and versions, see [Versions and time budget](#versions-and-time-budget) |
+| `internal.stage_changed` | true if the previous stage changed files (agent-fab); e.g. to check again after a review that did: `review -> checks [condition="preferred_label!=Changes && internal.stage_changed", weight=2]` |
+| other `internal.*` | budget and versions, see [Versions and time budget](#versions-and-time-budget) |
 
 | Operator | Compares |
 |---|---|

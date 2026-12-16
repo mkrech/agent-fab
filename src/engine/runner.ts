@@ -13,6 +13,7 @@ import { type TemplateScope, pythonQuote, render, shellQuote } from "../workflow
 import { budgetStatus, buildDelta, buildPreamble, routingContract } from "./preamble.ts";
 import type {
   Executors,
+  LlmResult,
   LlmSession,
   LogEntry,
   PendingQuestion,
@@ -35,6 +36,8 @@ export interface RunnerOptions {
   now?: () => number;
   /** Check interval for budget_steer in ms (for tests); default 5000 */
   budgetTickMs?: number;
+  /** How long a timed-out agent may take to stop, in ms (for tests); default 30000 */
+  abortGraceMs?: number;
   /**
    * Deliver a finished run as a PR/MR (key p): start at the delivery node of the workflow
    * (Workflow.delivery, see loadRunWorkflow) instead of resuming or starting.
@@ -265,7 +268,11 @@ export class WorkflowRunner {
         try {
           this.enterNode(node);
           stage = this.beginStage(node);
+          const before = await this.headOf(node);
           result = await this.executeWithRetries(node, stage);
+          const after = await this.headOf(node);
+          // lets a review's edge send the run back to the checks when the review changed files
+          this.state.context["internal.stage_changed"] = before !== undefined && after !== undefined && before !== after;
         } catch (err) {
           // an error in the delivery or update (e.g. a visit limit) says which one failed
           const house = innermostHouse(node);
@@ -989,29 +996,30 @@ export class WorkflowRunner {
       kind: "info",
       text: `▶ ${node.id} (${kind}${agent && agent !== this.executors.defaultAgent ? ` · ${agent}` : ""}${modelInfo.model ? ` · ${modelInfo.model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,
     });
-    const timeoutMs = parseDuration(str(node.attrs, "timeout"));
-    let timedOut = false;
-    const timer = timeoutMs
-      ? setTimeout(() => {
-          timedOut = true;
-          this.log({ kind: "error", text: `${node.id}: timeout after ${str(node.attrs, "timeout")}, cancelling the agent` });
-          void session.abort();
-        }, timeoutMs)
-      : undefined;
-    try {
-      let result = await session.prompt(promptText);
-      if (timedOut) {
-        return { outcome: { status: "failed", failureReason: "Timeout" }, summary: "Timeout", context: { last_stage: node.id } };
+    const limit = this.limitStage(node, session);
+    const timedOut = async (): Promise<NodeResult> => {
+      // an agent that does not stop would block its thread: the next stage of it opens a new session
+      if (limit.hangs && threadKey) {
+        this.threads.delete(threadKey);
+        void session.close().catch(() => {});
       }
+      // what it did so far stays, for the checks or the next stage
+      if (kind === "agent") await this.checkpoint(node);
+      return { outcome: { status: "failed", failureReason: "Timeout" }, summary: "Timeout", context: { last_stage: node.id } };
+    };
+    try {
+      let result = await limit.prompt(promptText);
+      if (limit.expired && !this.cancelled) return await timedOut();
       if (result.aborted || this.cancelled) throw new CancelledError();
 
       let { directive, error } = extractDirective(result.text);
       const retries = Math.max(0, int(node.attrs, "output_retries") ?? 2);
       for (let k = 0; wantsRouting && (!directive || error) && k < retries; k++) {
         this.log({ kind: "info", text: `Routing JSON missing or invalid${error ? ` (${error})` : ""}, correction ${k + 1}/${retries}` });
-        result = await session.prompt(
+        result = await limit.prompt(
           `Your response contains no valid routing JSON${error ? ` (${error})` : ""}. Reply now with only the JSON object.`,
         );
+        if (limit.expired && !this.cancelled) return await timedOut();
         if (result.aborted || this.cancelled) throw new CancelledError();
         ({ directive, error } = extractDirective(result.text));
       }
@@ -1041,10 +1049,69 @@ export class WorkflowRunner {
         ...(modelInfo.model ? { model: modelInfo.model } : {}),
       };
     } finally {
-      if (timer) clearTimeout(timer);
+      limit.clear();
       this.activeSession = undefined;
-      if (!threadKey) await session.close().catch(() => {});
+      if (!threadKey) {
+        const closed = session.close().catch(() => {});
+        // closing one that hangs may hang, too
+        if (!limit.hangs) await closed;
+      }
     }
+  }
+
+  /**
+   * The timeout of an agent stage (attribute timeout): cancels the agent when its time is up, and
+   * stops waiting for one that does not react. The time an open question waits for the person does
+   * not count, nor does the time the computer sleeps (a tick that comes late counts as a few).
+   */
+  private limitStage(node: WorkflowNode, session: LlmSession) {
+    const timeoutMs = parseDuration(str(node.attrs, "timeout"));
+    const graceMs = this.options.abortGraceMs ?? 30_000;
+    const gaveUp = deferred<LlmResult>();
+    let grace: NodeJS.Timeout | undefined;
+    let used = 0;
+    let last = Date.now();
+    const tickMs = Math.max(5, Math.min(1000, (timeoutMs ?? 0) / 10));
+    const limit = {
+      expired: false,
+      hangs: false,
+      prompt: async (text: string): Promise<LlmResult> => {
+        const running = session.prompt(text);
+        running.catch(() => {});
+        try {
+          return await Promise.race([running, gaveUp.promise]);
+        } catch (err) {
+          // an agent may end with an error when it is cancelled; the timeout is the cause
+          if (limit.expired) return { text: "", aborted: true };
+          throw err;
+        }
+      },
+      clear: () => {
+        clearInterval(ticker);
+        if (grace) clearTimeout(grace);
+      },
+    };
+    const ticker = timeoutMs
+      ? setInterval(() => {
+          const now = Date.now();
+          if (!this.state.pending) used += Math.min(now - last, tickMs * 5);
+          last = now;
+          if (used < timeoutMs) return;
+          clearInterval(ticker);
+          limit.expired = true;
+          this.log({ kind: "error", text: `${node.id}: timeout after ${str(node.attrs, "timeout")}, cancelling the agent` });
+          grace = setTimeout(() => {
+            limit.hangs = true;
+            this.log({ kind: "error", text: `${node.id}: the agent did not stop, going on without it` });
+            gaveUp.resolve({ text: "", aborted: true });
+          }, graceMs);
+          grace.unref?.();
+          void session.abort().catch(() => {});
+        }, tickMs)
+      : undefined;
+    // like the budget's timer: it does not keep the process alive
+    ticker?.unref?.();
+    return limit;
   }
 
   private outcomeFromDirective(directive: RoutingDirective): StageOutcome {
@@ -1061,6 +1128,12 @@ export class WorkflowRunner {
   /** Environment for commands and agents: run, title, branch and base branch (e.g. for git diff "$AGENT_FAB_BASE_BRANCH"...HEAD), also as PI_FAB_* */
   private runEnv(): Record<string, string> {
     return fabVars({ RUN_ID: this.state.id, TITLE: this.state.title, BRANCH: this.state.branch, BASE_BRANCH: this.state.baseBranch });
+  }
+
+  /** HEAD of the worktree around a stage that can change files; undefined for others and without git */
+  private async headOf(node: WorkflowNode): Promise<string | undefined> {
+    if (!this.executors.head || (node.type !== "agent" && node.type !== "prompt" && node.type !== "command")) return undefined;
+    return this.executors.head(this.state.worktree).catch(() => undefined);
   }
 
   private async checkpoint(node: WorkflowNode): Promise<void> {

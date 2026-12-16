@@ -2,6 +2,14 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: `internal.stage_changed` for conditions: true if the previous stage changed files
+- Changed: the agent stages of `implement-ticket` and of the update (`u`) have a timeout: 60 minutes to implement, 30 to fix, resolve conflicts or review. Time in which a question waits for you does not count
+- Fixed: a review that changed files itself was approved without another check. `implement-ticket` and the update now run the checks and the review again. Repos with their own copy from `agent-fab init` keep the old flow until they take over the new file
+- Fixed: a review that ends without a verdict is repeated instead of sending the run back to implement
+- Fixed: an agent that does not react when its timeout cancels it no longer blocks the run, its work so far is committed, and a timeout during a correction of the routing JSON no longer cancels the run
+
 ## [0.15.1] - 2026-12-15
 
 - Changed: the README shows the list with an autopilot pass instead of the old demo video, which still had the kanban board, and the package page no longer links the video. The program is the same as in 0.15.0

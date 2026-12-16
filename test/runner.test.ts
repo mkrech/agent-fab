@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
 import { type CommandOptions, type Executors, type LlmSessionOptions, type LogEntry, ModelError, type RunState } from "../src/engine/types.ts";
@@ -714,6 +714,102 @@ describe("WorkflowRunner", () => {
     assert.deepEqual(rec.commands, [], "checks must not run after the model call failed");
     assert.equal(state.history.at(-1)?.nodeId, "implement");
     assert.equal(state.history.at(-1)?.status, "failed");
+  });
+
+  // the runner's timers do not keep the process alive; in these tests nothing else does
+  let alive: NodeJS.Timeout;
+  before(() => (alive = setInterval(() => {}, 1000)));
+  after(() => clearInterval(alive));
+
+  const LIMITED = `digraph L { start [shape=Mdiamond] exit [shape=Msquare]
+        work [prompt="work", timeout="60ms", thread_id="t", fidelity="full"]
+        after [prompt="after", thread_id="t", fidelity="full"]
+        start -> work
+        work -> exit [condition="outcome=succeeded"]
+        work -> after
+        after -> exit }`;
+
+  it("cancels an agent stage at its timeout, keeps its work and goes on in the same session", async () => {
+    const { runner, rec, logs } = setup(LIMITED, { hang: ["work"] });
+    const final = await runner.run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.deepEqual(final.history.map((s) => `${s.nodeId}:${s.status}`), ["start:succeeded", "work:failed", "after:succeeded", "exit:succeeded"]);
+    assert.equal(final.history[1]!.summary, "Timeout");
+    assert.ok(rec.checkpoints.some((m) => m.includes("work #1")), "what the agent did so far is committed");
+    assert.deepEqual(rec.sessionsOpened, ["work"], "the thread's session goes on");
+    assert.ok(logs.some((l) => /work: timeout after 60ms/.test(l.text)));
+  });
+
+  it("goes on without an agent that does not stop at its timeout, in a new session", async () => {
+    const { workflow } = loadWorkflowSource(LIMITED);
+    const state = createRunState({ id: "r1", title: "T", workflow: workflow!, workflowPath: "/w.dot", repo: "/r", repoName: "r", worktree: "/r-1", branch: "run/r1", baseBranch: "main", inputs: {} });
+    const { executors, rec } = mockExecutors({}, () => state.currentNode ?? "");
+    const stuck: Executors = {
+      ...executors,
+      async openSession(o) {
+        const session = await executors.openSession(o);
+        return o.nodeId === "work" ? { ...session, prompt: () => new Promise(() => {}), close: () => new Promise(() => {}) } : session;
+      },
+    };
+    const final = await new WorkflowRunner(workflow!, state, stuck, { abortGraceMs: 20 }).run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.deepEqual(rec.sessionsOpened, ["work", "after"]);
+  });
+
+  it("does not count the time a question of the agent waits for the person", async () => {
+    const { runner, state } = setup(LIMITED, {}, {}, (e) => ({
+      ...e,
+      async openSession(o) {
+        const session = await e.openSession(o);
+        return {
+          ...session,
+          async prompt(text) {
+            if (state.currentNode === "work") await o.onUiRequest({ id: "q", method: "confirm", title: "May I?" });
+            return session.prompt(text);
+          },
+        };
+      },
+    }));
+    const done = runner.run();
+    await waitFor(() => state.status === "waiting");
+    await new Promise((r) => setTimeout(r, 200));
+    runner.answer(state.pending!.id, { value: "yes" });
+    const final = await done;
+    assert.deepEqual(final.history.map((s) => s.nodeId), ["start", "work", "exit"]);
+  });
+
+  it("a timeout while the routing JSON is corrected is a timeout, not a cancelled run", async () => {
+    const { runner } = setup(
+      `digraph R { start [shape=Mdiamond] exit [shape=Msquare]
+        judge [prompt="judge", output_schema="routing", timeout="60ms"]
+        start -> judge
+        judge -> exit [condition="outcome=failed && !preferred_label"]
+        judge -> exit [label="Go"] }`,
+      {},
+      {},
+      (e) => ({
+        ...e,
+        async openSession(o) {
+          const session = await e.openSession(o);
+          let n = 0;
+          let release: (() => void) | undefined;
+          return {
+            ...session,
+            async prompt() {
+              if (++n === 1) return { text: "no json", aborted: false };
+              await new Promise<void>((r) => (release = r));
+              return { text: "", aborted: true };
+            },
+            async abort() {
+              release?.();
+            },
+          };
+        },
+      }),
+    );
+    const final = await runner.run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.equal(final.history[1]!.summary, "Timeout");
   });
 
   it("evaluates conditional nodes with the outcome of the previous stage", async () => {
