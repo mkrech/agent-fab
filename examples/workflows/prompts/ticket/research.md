@@ -16,6 +16,11 @@ The document has these sections, with exactly these headings, and is as short as
 ## Short answer
 The recommendation in two or three sentences, and when it does not hold.
 
+## Answers
+**<a `- [ ]` item of the ticket, copied word for word>**
+The answer to this item, and to each part and example it names. [1]
+(so for every item)
+
 ## Comparison
 The options against the ticket's items, best as a table. [1][2]
 

@@ -2,7 +2,7 @@ Review the research of this branch. It answers the question of the ticket `{{ in
 
 The text was written by a model and sounds convincing also where it is wrong. Do not judge how it reads; compare it with its sources.
 
-1. Read the ticket. Go through its question and its `- [ ]` items word by word, with every part and example they name, and find the sentence in the document that answers each. Something similar is no answer. A tick in the ticket was set by the author and proves nothing.
+1. Read the ticket. Under "Answers" the document repeats each `- [ ]` item and answers it. Take the items apart: every part and every example they name ("such as", "for example") is a question of its own. Write each one down with the words of the document that answer it, or MISSING. Something similar is no answer, and a tick in the ticket was set by the author and proves nothing.
 2. Open the sources behind the short answer and the comparison yourself, all of them, not a sample. Does the page say that, for this version and system? Is it current, or does a newer one say otherwise? A file or command: look and run it again, if it is harmless.
 3. Search on your own for what is missing: an obvious option, a known problem with the recommended one.
 4. Does the short answer follow from the comparison? Does "Uncertain" name what you could not confirm either?
@@ -16,4 +16,4 @@ Each round costs another research and review, so name everything at once:
 
 If the stages above show an earlier review (`review`) with Approve or Changes, this is a later round: check what it asked for and what changed since, and ask for something new only if it could change the recommendation.
 
-Before you choose, go through what you found: each point that is a required change by this list is one, also when the rest of the document is good. Choose the label Approve if none is left and someone can decide by this document. Otherwise choose Changes and list all required changes in context_updates.review_notes, each with the statement, what the source really says, and its link.
+Before you choose, go through what you found: each point that is a required change by this list is one, also when the rest of the document is good. Choose the label Approve if none is left and someone can decide by this document. Otherwise choose Changes and list all required changes in context_updates.review_notes, each with the statement, what the source really says, and its link. With either label, the notes begin with the list of parts and examples from step 1 and what answers each.

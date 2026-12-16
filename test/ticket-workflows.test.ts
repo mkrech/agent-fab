@@ -295,6 +295,7 @@ describe("research-ticket", () => {
     [
       "# Which one?",
       `## Short answer\nThe first. ${text}`,
+      "## Answers\n**2 + 3 is 5**\nIt is.",
       "## Comparison\n| a | b |",
       "## Tried out\nNothing.",
       "## Uncertain\nThe price.",
@@ -306,8 +307,10 @@ describe("research-ticket", () => {
   };
   const good = () => document([`${site}/ok – says so`, `[a title](${site}/ok#part) – too`, "file .board/check.sh:1 – the check", "command `uname` – Darwin"]);
   /** What the check says about a document (it is fixed afterwards) */
-  const checkOf = async (text: string | undefined, also?: (cwd: string) => void) => {
+  const checkOf = async (text: string | undefined, also?: (cwd: string) => void, before?: (repo: string) => void) => {
     const outputs: string[] = [];
+    const repo = makeRepo();
+    before?.(repo);
     const { run, stages } = await runTicket("research-ticket", (node, _visit, cwd) => {
       if (node === "research") {
         if (text !== undefined) put(cwd, text);
@@ -318,7 +321,7 @@ describe("research-ticket", () => {
         rmSync(join(cwd, "code.txt"), { force: true });
       }
       return node === "review" ? APPROVE : "done";
-    }, makeRepo(), outputs);
+    }, repo, outputs);
     assert.equal(run.status, "succeeded", run.error);
     return { stages, output: outputs[0]! };
   };
@@ -342,6 +345,26 @@ describe("research-ticket", () => {
     assert.match(output, /source \[4\] names a file that does not exist: src\/none\.ts/);
     assert.match(output, /source \[5\] is none of/);
     assert.match(output, /\[6\] is used in the text but is not under/);
+  });
+
+  it("does not trip over code, several numbers in one bracket, and blanks in a file name", async () => {
+    const blank = document([`[t](${site}/ok)`, "file .scratch/a b.md:3 – x"], "[1, 2] `args[7]`\n\n```js\nlist[8]\n```\n");
+    const { stages, output } = await checkOf(blank, undefined, (repo) => {
+      writeFileSync(join(repo, ".scratch/a b.md"), "x");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-qm", "file");
+    });
+    assert.deepEqual(stages, ["start", "research", "sources", "review", "resolve", "exit"], output);
+  });
+
+  it("takes a host that does not exist for invented, also when the other pages refuse the script", async () => {
+    const { output } = await checkOf(document([`${site}/blocked – x`, "http://no-such-host.invalid/ – y"]));
+    assert.match(output, /source \[2\]: there is no such host/);
+  });
+
+  it("sends a document back that leaves out an item of the ticket", async () => {
+    const { output } = await checkOf(good().replace("2 + 3 is 5", "Sums"));
+    assert.match(output, /does not repeat this item of the ticket word for word, with its answer below: 2 \+ 3 is 5/);
   });
 
   it("leaves a page that refuses the script to the review", async () => {
