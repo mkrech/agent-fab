@@ -2,7 +2,8 @@
 //
 // 1. Is there a git repo? If not, create one (with a project skeleton for an empty directory),
 //    and make sure it has a first commit.
-// 2. Copy the bundled workflows to .board/workflows/ and write a template .board/check.sh.
+// 2. Copy the bundled workflows to .board/workflows/ and write a template .board/check.sh; for a
+//    Python project, ask whether the checks run ruff.
 // 3. Ask for the repo's agent and write it to .board/config.json (kept when it exists).
 // 4. Show check.sh, which decides whether a run's checks pass.
 // 5. Commit .board/ (only .board/, other changes in the repo stay as they are).
@@ -10,9 +11,10 @@
 // Every question has a default. With `yes` the defaults are taken without asking; without a
 // terminal and without `yes`, agent-fab neither creates a repo nor commits, as before.
 
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
-import { checkTemplate, detectStack } from "./check-template.ts";
+import { basename, delimiter, join, resolve } from "node:path";
+import { type RuffRules, type Stack, checkTemplate, detectStack, isPython, ruffArgs, ruffCommand, ruffRules } from "./check-template.ts";
 import { CONFIG_FILE, readBoardConfig, writeBoardConfig } from "./config.ts";
 import { BUNDLED_WORKFLOWS } from "./manager.ts";
 import { BUILTIN_AGENTS } from "../exec/agents.ts";
@@ -87,8 +89,53 @@ function writeSkeleton(dir: string, stack: ProjectStack): void {
   }
 }
 
+/**
+ * The ruff a run's checks would find: the one on the PATH, or with uv the one the project locks
+ * (a run's worktree gets its own .venv). `file` runs it here, as long as it is installed here.
+ */
+function findRuff(repo: string, stack: Stack): { installed: boolean; file?: string } {
+  const dirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  const locked = stack === "python-uv" && /^name = "ruff"$/m.test(readFileSync(join(repo, "uv.lock"), "utf8"));
+  const file = [...dirs, ...(locked ? [join(repo, ".venv", "bin")] : [])].map((dir) => join(dir, "ruff")).find((f) => existsSync(f));
+  return { installed: locked || file !== undefined, ...(file ? { file } : {}) };
+}
+
+/** How many places ruff reports in the code there is, or why it could not check it */
+function tryRuff(ruff: string, repo: string, rules: RuffRules): number | string {
+  const r = spawnSync(ruff, [...ruffArgs(rules), "--no-cache", "--output-format", "json"], { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  try {
+    return (JSON.parse(r.stdout) as unknown[]).length;
+  } catch {
+    const lines = (r.error?.message ?? r.stderr ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    return lines.slice(0, 3).join(" · ") || `exit ${r.status}`;
+  }
+}
+
+/**
+ * Should the new check.sh of a Python project run ruff, and with which rules? The default is yes
+ * if it is installed: a check.sh that calls a missing ruff fails every run.
+ */
+async function askForRuff(
+  repo: string,
+  stack: Stack,
+  ask: ((question: string, defaultYes: boolean) => Promise<boolean>) | undefined,
+  log: (line: string) => void,
+): Promise<RuffRules | undefined> {
+  const { installed, file } = findRuff(repo, stack);
+  const rules = ruffRules(repo);
+  if (!installed) log("  ruff, a linter for Python, is not installed (brew install ruff, or uv tool install ruff)");
+  const question = `Run ruff in the checks (${rules === "errors" ? "real errors only, no style rules" : "with the project's own settings"})?`;
+  if (!(ask ? await ask(question, installed) : installed)) return undefined;
+  if (!installed) log("  the checks fail until ruff is installed");
+  const found = file ? tryRuff(file, repo, rules) : 0;
+  const command = ruffCommand(stack, rules);
+  if (typeof found === "string") log(`  ruff could not check the code, so the checks will fail until that is solved (${command}): ${found}`);
+  else if (found > 0) log(`  ruff reports ${found} place(s) in the code there is: fix them before the first run (${command}), or that run has to`);
+  return rules;
+}
+
 /** Copy the bundled workflows and write the check.sh template; existing files are left untouched */
-export function installBoardFiles(repo: string, log: (line: string) => void): void {
+export function installBoardFiles(repo: string, log: (line: string) => void, options: { ruff?: RuffRules } = {}): void {
   const target = join(repo, ".board", "workflows");
   mkdirSync(target, { recursive: true });
   let created = 0;
@@ -118,8 +165,8 @@ export function installBoardFiles(repo: string, log: (line: string) => void): vo
     log("  .board/check.sh: kept (exists already)");
   } else {
     const stack = detectStack(repo);
-    writeFileSync(checkFile, checkTemplate(stack), { mode: 0o755 });
-    log(`  .board/check.sh: created (template for ${stack === "unknown" ? "an unknown stack, adapt it" : stack})`);
+    writeFileSync(checkFile, checkTemplate(stack, options), { mode: 0o755 });
+    log(`  .board/check.sh: created (template for ${stack === "unknown" ? "an unknown stack, adapt it" : stack}${options.ruff ? ", with ruff" : ""})`);
   }
 }
 
@@ -172,7 +219,10 @@ export async function setupRepo(options: SetupOptions): Promise<number> {
 
   // ---- 2. workflows and check.sh
   log("2. agent-fab files");
-  installBoardFiles(repo, log);
+  const detected = detectStack(repo);
+  const askRuff = !existsSync(join(repo, ".board", "check.sh")) && isPython(detected);
+  const ruff = askRuff ? await askForRuff(repo, detected, canAsk ? (question, yes) => prompt.confirm(question, yes) : undefined, log) : undefined;
+  installBoardFiles(repo, log, ruff ? { ruff } : {});
 
   // ---- 3. agent
   log("3. Agent");

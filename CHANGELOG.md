@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: `agent-fab init` asks in a Python project whether the checks run `ruff`, and adds `ruff check --select E9,F .` to the new `.board/check.sh`: real errors only (syntax, unknown names, unused imports and variables), no style rules. A project with its own ruff settings gets `ruff check .` instead. The default is yes if ruff is installed, and `init` says how many places it reports in the code there is. An existing `check.sh` stays as it is
+
 ## [0.16.0] - 2026-12-16
 
 - Added: a ticket can name its workflow with a line `Workflow: quick-ticket`. `s`, the autopilot and `board_start_ticket` go by it, `board_create_ticket` writes it, and the autopilot's plan shows it. Without the line a ticket runs `implement-ticket` as before

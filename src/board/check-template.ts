@@ -3,7 +3,7 @@
 // Convention: the check fails if no tests are found, unless AGENT_FAB_ALLOW_NO_TESTS=1 (or PI_FAB_ALLOW_NO_TESTS=1)
 // (for a repo that has no code yet).
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 export type Stack = "node" | "python-uv" | "python" | "rust" | "go" | "unknown";
@@ -33,6 +33,34 @@ const HEADER = `#!/bin/sh
 set -e
 `;
 
+export function isPython(stack: Stack): boolean {
+  return stack === "python" || stack === "python-uv";
+}
+
+/** "errors": agent-fab's choice, real errors only; "project": the rules the project has set itself */
+export type RuffRules = "errors" | "project";
+
+/** A project that configures ruff decides itself what it reports: --select would overrule its rules */
+export function ruffRules(repo: string): RuffRules {
+  if (existsSync(join(repo, "ruff.toml")) || existsSync(join(repo, ".ruff.toml"))) return "project";
+  const pyproject = join(repo, "pyproject.toml");
+  return existsSync(pyproject) && /^\s*\[tool\.ruff[\].]/m.test(readFileSync(pyproject, "utf8")) ? "project" : "errors";
+}
+
+export function ruffArgs(rules: RuffRules): string[] {
+  return ["check", ...(rules === "errors" ? ["--select", "E9,F"] : []), "."];
+}
+
+export function ruffCommand(stack: Stack, rules: RuffRules): string {
+  return `${stack === "python-uv" ? "uv run " : ""}ruff ${ruffArgs(rules).join(" ")}`;
+}
+
+function ruffLines(stack: Stack, rules: RuffRules | undefined): string {
+  if (!rules) return "";
+  const what = rules === "errors" ? "real errors only (syntax, unknown names, unused imports and variables), no style rules" : "with the project's own settings";
+  return `# ruff: ${what}\n${ruffCommand(stack, rules)}\n`;
+}
+
 /** Shared part for Python: pytest if installed, otherwise unittest; detect an empty test set */
 function python(py: string, prepare: string): string {
   return `${HEADER}${prepare}
@@ -55,7 +83,8 @@ exit $rc
 `;
 }
 
-export function checkTemplate(stack: Stack): string {
+/** `ruff`: the checks of a Python project run ruff before the tests, with these rules */
+export function checkTemplate(stack: Stack, options: { ruff?: RuffRules } = {}): string {
   switch (stack) {
     case "node":
       // node --test ends green without any test file; count that as "no tests found" like
@@ -75,9 +104,9 @@ fi
 exit $rc
 `;
     case "python-uv":
-      return python("uv run python", "uv sync --locked");
+      return python("uv run python", `uv sync --locked\n${ruffLines(stack, options.ruff)}`);
     case "python":
-      return python("python3", "");
+      return python("python3", ruffLines(stack, options.ruff));
     case "rust":
       return `${HEADER}cargo build --all-targets
 cargo test

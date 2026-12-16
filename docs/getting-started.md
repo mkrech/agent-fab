@@ -29,8 +29,9 @@ agent-fab ~/calc                   # open the board
     1) node  2) python  3) plain (default): 2
   created: /Users/you/calc (branch main, python skeleton, first commit)
 2. agent-fab files
+  ? Run ruff in the checks (real errors only, no style rules)? [Y/n]
   .board/workflows/: 19 file(s) created
-  .board/check.sh: created (template for python)
+  .board/check.sh: created (template for python, with ruff)
 3. Agent
   ? Coding agent for this repo's runs (--agent and AGENT_FAB_AGENT still win)
     1) pi (default)  2) opencode: 1
@@ -43,7 +44,7 @@ agent-fab ~/calc                   # open the board
 ```
 
 1. **Git repository**: uses the repo it finds, or offers to create one (`git init`, branch `main`). An empty directory gets a project skeleton (`node`, `python` or `plain`), a directory with files gets them as the first commit, and a repo without commits gets its first one.
-2. **agent-fab files**: copies the example workflows to `.board/workflows/` and writes a template `.board/check.sh` for the detected stack (Node, Python, Rust, Go). Files that exist are kept, so running `init` again only adds what is missing.
+2. **agent-fab files**: copies the example workflows to `.board/workflows/` and writes a template `.board/check.sh` for the detected stack (Node, Python, Rust, Go). In a Python project it asks whether the checks also run [ruff](https://docs.astral.sh/ruff/), see [Checks](workflows.md#checks). Files that exist are kept, so running `init` again only adds what is missing.
 3. **Agent**: asks which coding agent runs the repo's stages, `pi` or `opencode`, and writes it to `.board/config.json` (see [Agent per run or node](workflows.md#agent-per-run-or-node)). An existing `config.json` is kept.
 4. **check.sh**: shows the template. Every run's checks call it, and it fails without tests, so adapt it to your project.
 5. **Commit**: commits `.board/` and nothing else; other changes in the repo stay as they are.
