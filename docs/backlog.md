@@ -40,6 +40,8 @@ A ticket that should not run the default says so in a line of its own, best belo
 
 `research-ticket` answers the question of a ticket in `docs/research/<feature>/<ticket file name>`: a short answer, an answer to each criterion of the ticket, the options compared, what was tried out, what remains uncertain, and a source for every statement the answer rests on. A script checks that the sections are there and no criterion is left out, that links and files exist and that no code changed; the review opens the sources and compares. Let the tickets that build on the answer be blocked by it: in an autopilot pass their runs find the document in their worktree. It does not ask you anything; whether to follow the recommendation you decide when you read it.
 
+- **How far to trust it:** in our trials with a local model, what the agent had tried out itself was right, and the sources existed. A recipe it had only put together from documentation was not safe, and the review by the same model did not notice. So look at what the document marks as not tried, and try it before you build on it; another model for the review helps against shared mistakes (`#review` in the [stylesheet](workflows.md#models))
+- **Cost:** 13 to 47 minutes and 2 to 8 million tokens for one question
 - **Web access:** opencode has a web search of its own. pi needs an extension for it (one that offers a search and a fetch tool; agent-fab loads pi's extensions). Without a search the document says so under "Uncertain".
 - **Privacy:** the search queries go to the search provider, also with a local model. Keep what is confidential out of the ticket.
 
