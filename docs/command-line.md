@@ -41,5 +41,6 @@ PATH=/opt/homebrew/bin:/Users/me/.opencode/bin:/usr/bin:/bin
 ```
 
 - **`PATH`:** cron and launchd start with a short one. Name the folders of `node`, of `agent-fab`, of the agent (`which node agent-fab opencode pi`) and of what your `check.sh` calls. Otherwise the daemon finds no agent and says "Model not reachable". A daemon that runs already keeps the environment it was started with
+- **systemd:** use `--wait`. When the command of a service ends, systemd stops what it started, the daemon and its runs included
 - **Take over in the morning:** a pass whose branch is not merged or discarded yet keeps the next one from starting; the log says so
 - **Sleep:** a Mac that sleeps runs nothing. cron leaves out what it missed, launchd (`StartCalendarInterval`) does it once after waking up

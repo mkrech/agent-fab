@@ -8,6 +8,11 @@ import { join } from "node:path";
 import { type AnswerParams, type BoardCall, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunDetails, type RunSummary, type RunsEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
 
 const DEFAULT_TIMEOUT_MS = 3000;
+/** Starting a run may repeat the model check first, which waits up to a minute for an answer */
+const START_TIMEOUT_MS = 120_000;
+
+/** The board is connected but did not answer a request in time: busy, or the machine slept */
+export class NoAnswerError extends Error {}
 
 export class BoardClient {
   readonly path: string;
@@ -90,7 +95,7 @@ export class BoardClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`agent-fab did not answer ${method} in time`));
+        reject(new NoAnswerError(`agent-fab did not answer ${method} in time`));
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.socket.write(`${JSON.stringify({ id, method, ...(params !== undefined ? { params } : {}) })}\n`);
@@ -121,7 +126,7 @@ export class BoardClient {
 
   /** Start the run of a ticket (id, path or number) with its workflow, as s on the board does */
   startTicket(ticket: string): Promise<{ run: RunSummary; ticket: TicketSummary }> {
-    return this.request("start_ticket", { ticket }, 15_000);
+    return this.request("start_ticket", { ticket }, START_TIMEOUT_MS);
   }
 
   /** Write a new backlog ticket and commit it, as n on the board does */
@@ -149,7 +154,7 @@ export class BoardClient {
 
   /** Start a pass over the feature's ready tickets */
   autoStart(feature: string, limits: AutoStartOptions = {}): Promise<AutoPass> {
-    return this.autoRequest("auto_start", { feature, ...limits }, 30_000);
+    return this.autoRequest("auto_start", { feature, ...limits }, START_TIMEOUT_MS);
   }
 
   /** Stop, resume, merge, deliver or discard a pass */

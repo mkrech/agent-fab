@@ -1,15 +1,16 @@
 // The board from the shell (src/cli.ts): against a real daemon with git worktrees and a fake agent.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, afterEach, describe, it } from "node:test";
+import { promisify } from "node:util";
 import type { AutoPass } from "../src/board/auto.ts";
 import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import { EXIT, parseCli, runCli } from "../src/cli.ts";
-import { BoardClient } from "../src/control/client.ts";
+import { BoardClient, NoAnswerError } from "../src/control/client.ts";
 import { type RunSummary, type TicketSummary, socketPath } from "../src/control/protocol.ts";
 import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors } from "../src/engine/types.ts";
@@ -75,14 +76,15 @@ async function board(work: () => Promise<void> = async () => {}) {
   mkdirSync(join(root, "s"), { mode: 0o700 });
   const daemon = await startDaemon({ repo, manager: new RunManager({ repo, executors }), socket, idleMs: 0, log: () => {} });
   daemons.push(daemon);
-  const run = async (...args: string[]) => {
+  const runWith = (connect: () => Promise<BoardClient>) => async (...args: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
     const io = { out: (t: string) => void out.push(t), err: (t: string) => void err.push(t) };
-    const code = await runCli(parseCli(args), { connect: () => BoardClient.connect(socket), io, pollMs: 10 });
+    const code = await runCli(parseCli(args), { connect, io, pollMs: 10 });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
-  return { repo, daemon, run };
+  const run = Object.assign(runWith(() => BoardClient.connect(socket)), { with: (client: BoardClient) => runWith(async () => client) });
+  return { repo, root, daemon, run, socket };
 }
 
 describe("agent-fab tickets, start and auto", () => {
@@ -127,6 +129,22 @@ describe("agent-fab tickets, start and auto", () => {
     const waiting = run("start", "calc/01", "--wait");
     setTimeout(() => void daemon.stop("test"), 150);
     await assert.rejects(waiting, /daemon of this repo stopped/);
+  });
+
+  it("waits on when the daemon is busy for a while", async () => {
+    let finish = () => {};
+    const { run, socket } = await board(() => new Promise<void>((done) => (finish = done)));
+    for (const args of [["start", "calc/01"], ["auto", "calc", "--only", "02"]]) {
+      const client = await BoardClient.connect(socket);
+      const request = client.request.bind(client);
+      let silent = 2;
+      client.request = (<T>(method: string, params?: unknown) => {
+        if ((method === "list" || method === "auto_list") && silent-- > 0) return Promise.reject(new NoAnswerError("no answer"));
+        if (silent < 0) finish();
+        return request<T>(method, params);
+      }) as typeof client.request;
+      assert.equal((await run.with(client)(...args, "--wait")).code, EXIT.ok);
+    }
   });
 
   it("runs the autopilot over a feature and waits for its end", async () => {
@@ -179,6 +197,28 @@ describe("agent-fab tickets, start and auto", () => {
       if (before === undefined) delete process.env.AGENT_FAB;
       else process.env.AGENT_FAB = before;
     }
+  });
+
+  it("writes all of its output into a pipe before it exits", async () => {
+    const { repo, root } = await board();
+    for (let i = 10; i < 400; i++) writeFileSync(join(repo, `.scratch/calc/issues/${i}-many.md`), ticket(String(i)));
+    const bin = resolve(import.meta.dirname, "../bin/agent-fab.ts");
+    const env = { ...process.env, AGENT_FAB_SOCKET_DIR: join(root, "s") };
+    // a reader that is slower than the writer
+    const script = `"$0" "$1" tickets --json --repo "$2" | (sleep 1; cat)`;
+    const { stdout: out } = await promisify(execFile)("/bin/sh", ["-c", script, process.execPath, bin, repo], { env, maxBuffer: 10_000_000 });
+    assert.ok(out.length > 100_000);
+    assert.equal((JSON.parse(out) as TicketSummary[]).length, 396);
+  });
+
+  it("starts no daemon when the daemon is switched off", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-cli-")));
+    roots.push(root);
+    git(root, "init", "-q");
+    const bin = resolve(import.meta.dirname, "../bin/agent-fab.ts");
+    const result = spawnSync(process.execPath, [bin, "tickets"], { cwd: root, encoding: "utf8", env: { ...process.env, AGENT_FAB_DAEMON: "0", AGENT_FAB_SOCKET_DIR: join(root, "s") } });
+    assert.equal(result.status, EXIT.failed);
+    assert.match(result.stderr, /none is started/);
   });
 
   it("refuses wrong arguments with 2, before it starts anything", () => {

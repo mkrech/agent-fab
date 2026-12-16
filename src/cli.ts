@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { type AutoPass, type AutoStartOptions, describePlan, formatPass } from "./board/auto.ts";
 import { formatTicket } from "./control/board-tools.ts";
-import { BoardClient } from "./control/client.ts";
+import { BoardClient, NoAnswerError } from "./control/client.ts";
 import type { BoardInfo, RunSummary } from "./control/protocol.ts";
 import { startedByFab } from "./env.ts";
 
@@ -70,14 +70,23 @@ export function parseCli(args: readonly string[]): CliCommand {
 
 const runLine = (r: RunSummary) => `run ${r.id} ${r.title}: ${r.status}${r.error ? ` (${r.error})` : ""}`;
 
-/** Watch the board until done returns an exit code; a daemon that stops ends it, too */
+/** A daemon that does not answer this long is taken for hung */
+const SILENCE_MS = 10 * 60_000;
+
+/**
+ * Watch the board until done returns an exit code; a daemon that stops ends it, too. One that is
+ * busy for a while does not: a wait may last all night, and the machine may sleep in between.
+ */
 async function watch(client: BoardClient, pollMs: number, done: () => Promise<number | undefined>): Promise<number> {
+  let silentSince: number | undefined;
   for (;;) {
     let code: number | undefined;
     try {
       code = await done();
+      silentSince = undefined;
     } catch (err) {
-      if (!client.isClosed) throw err;
+      silentSince ??= Date.now();
+      if (!client.isClosed && !(err instanceof NoAnswerError && Date.now() - silentSince < SILENCE_MS)) throw err;
     }
     if (client.isClosed) throw new Error("The agent-fab daemon of this repo stopped; what ran is saved as interrupted");
     if (code !== undefined) return code;
@@ -154,9 +163,8 @@ export async function runCli(
     const told = new Set<string>();
     const code = command.wait
       ? await watch(client, pollMs, async () => {
-          // a closed connection answers [] here: watch looks at it first
-          const now = (await client.autoList()).find((p) => p.id === pass.id);
-          if (client.isClosed) return undefined;
+          // not autoList, which answers [] when it fails
+          const now = (await client.request<AutoPass[]>("auto_list")).find((p) => p.id === pass.id);
           if (!now) throw new Error(`Pass ${pass.id} is gone`);
           pass = now;
           for (const t of now.tickets) {

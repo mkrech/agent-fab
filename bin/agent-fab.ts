@@ -14,7 +14,7 @@ import { formatPass, shownPasses } from "../src/board/auto.ts";
 import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
-import { type StartOptions, startDaemonProcess } from "../src/control/start.ts";
+import { type StartOptions, boardRunning, startDaemonProcess } from "../src/control/start.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
@@ -449,6 +449,9 @@ async function main(): Promise<number> {
   if (cli) {
     return runCli(cli, {
       connect: async () => {
+        if (noDaemon && !(await boardRunning(repo))) {
+          throw new Error(`No agent-fab runs for ${repo}, and none is started: AGENT_FAB_DAEMON or AGENT_FAB_CONTROL is 0`);
+        }
         await startDaemonProcess(repo, options);
         return BoardClient.connect(socketPath(repo));
       },
@@ -497,9 +500,14 @@ async function main(): Promise<number> {
   return -1;
 }
 
+/** process.exit drops what a pipe has not taken yet (from 64 KB on, e.g. tickets --json) */
+const flushed = () => Promise.all([process.stdout, process.stderr].map((s) => new Promise<void>((done) => s.write("", () => done()))));
+
 main().then(
-  (code) => {
-    if (code >= 0) process.exit(code);
+  async (code) => {
+    if (code < 0) return;
+    await flushed();
+    process.exit(code);
   },
   (err: Error) => {
     console.error(err.message);
