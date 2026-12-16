@@ -4,6 +4,7 @@ import type { RunState, StageRecord } from "../engine/types.ts";
 import { columnFor } from "../board/columns.ts";
 import { remainingOf } from "../engine/runner.ts";
 import { deliveryStateBlocker, prUrlOf } from "../engine/state.ts";
+import { workedMs } from "../board/saved-runs.ts";
 import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
 import { box, c, fit, formatDuration, formatRunCost, formatTokens, sanitize, spread, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
@@ -115,7 +116,7 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   out.push(spread(` ${c.gray("← Board")}   ${c.cyan(run.repoName)} ${c.darkGray("·")} ${c.bold(c.white(run.title))}`, c.gray(`${run.branch} · ${run.workflowName} `), width));
   out.push(
     fit(
-      ` ${COLUMN_COLOR[col]("●")} ${model.past ? c.green(`✓ ${model.past}`) : statusLine(run, now)}   ${c.gray(`${elapsed(run, now)} · ${formatTokens(run.stats.tokens)} tok · ${formatRunCost(run.stats)} ·`)} ${diffText(run)}`,
+      ` ${COLUMN_COLOR[col]("●")} ${model.past ? c.green(`✓ ${model.past}`) : statusLine(run, now)}   ${c.gray(`${model.past ? formatDuration(workedMs(run) ?? 0) : elapsed(run, now)} · ${formatTokens(run.stats.tokens)} tok · ${formatRunCost(run.stats)} ·`)} ${diffText(run)}`,
       width,
     ),
   );

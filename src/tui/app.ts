@@ -145,7 +145,7 @@ export class BoardApp implements Component, Focusable {
       filter: this.filter,
       folds: this.folds,
       checked: this.checks,
-      pastRun: (path, run) => this.saved?.forTicket(path, run),
+      pastRun: (path, run) => this.saved?.past(path, run),
     });
   }
 
@@ -810,7 +810,7 @@ export class BoardApp implements Component, Focusable {
     else if (this.checks.size > 0 && matchesKey(data, "escape")) this.checks.clear();
     else if (row?.kind === "feature" && this.handleFeatureKey(data, row)) return;
     else if (row?.kind === "done" && matchesKey(data, "enter")) this.allDone = !this.allDone;
-    else if (row?.kind === "ticket" && !row.run && row.past && matchesKey(data, "enter")) this.openPast(row.past, row.ticket.id);
+    else if (row?.kind === "ticket" && !row.run && row.past && matchesKey(data, "enter")) this.openPast(row.past.id, row.ticket.id);
     else if (row?.kind === "ticket" && !row.run && matchesKey(data, "enter")) this.openTicket(row.ticket);
     else if (row?.kind === "ticket" && data === "i") this.openTicket(row.ticket);
     else if (row?.kind === "ticket" && !row.run && data === "s") this.startTicket(row.ticket);

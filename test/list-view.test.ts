@@ -289,13 +289,47 @@ describe("ticket times", () => {
 
     // the run to look back at: the one the pass merged, also while its pull request is open; not one of a discarded pass
     const withRun = { ...p, status: "finished" as const, tickets: p.tickets.map((t) => ({ ...t, run: `r${t.number}` })) };
-    const pastRun = (path: string, id?: string) => id ?? `last of ${path.slice(-7, -5)}`;
+    const pastRun = (path: string, id?: string) => ({ id: id ?? `last of ${path.slice(-7, -5)}`, startedAt: 0, stats: { tokens: 0, cost: 0 } });
     const past = (closed: AutoPass["closed"], all = tickets) =>
-      buildRows(input({ tickets: all, allDone: true, pastRun, passes: [{ ...withRun, ...(closed ? { closed } : {}) }] })).flatMap((r) => (r.kind === "ticket" ? [`${r.ticket.number} ${r.past ?? "-"}${r.inPass ? " timed" : ""}`] : []));
+      buildRows(input({ tickets: all, allDone: true, pastRun, passes: [{ ...withRun, ...(closed ? { closed } : {}) }] })).flatMap((r) => (r.kind === "ticket" ? [`${r.ticket.number} ${r.past?.id ?? "-"}${r.inPass ? " timed" : ""}`] : []));
     assert.deepEqual(past(undefined), ["01 r01 timed", "02 r02 timed", "03 -"]);
     assert.deepEqual(past("delivered"), ["01 r01 timed", "02 r02 timed", "03 -"]);
     assert.deepEqual(past("discarded"), ["01 -", "02 -", "03 -"], "open again, as if it had not run");
     assert.deepEqual(past("discarded", resolved), ["03 -", "01 last of 01", "02 last of 02"], "done otherwise since");
+  });
+});
+
+describe("done tickets", () => {
+  const now = Date.parse("2026-12-16T14:00:00");
+  const tickets = [done("aoc", "01", "Lisp"), done("aoc", "02", "Math"), done("aoc", "03", "By hand"), ticket("aoc", "04", "Houses")];
+  const runs: Record<string, { id: string; startedAt: number; workedMs?: number; stats: { tokens: number; cost: number } }> = {
+    "01": { id: "aaa111", startedAt: Date.parse("2026-12-14T22:13:00"), workedMs: 300_000, stats: { tokens: 407_000, cost: 0.5 } },
+    "02": { id: "bbb222", startedAt: Date.parse("2026-12-16T13:42:00"), workedMs: 100_000, stats: { tokens: 1_593_000, cost: 1 } },
+  };
+  const show = (width: number, allDone: boolean, over: Partial<ListInput> = {}) => {
+    const rows = buildRows(input({ tickets, allDone, pastRun: (path) => runs[path.match(/(\d+)-x/)![1]!], ...over }));
+    return plain(renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now, keys: "" }, width, 16));
+  };
+
+  it("show when their run started, how long it worked, what it used and its id", () => {
+    const lines = show(140, true);
+    assert.match(lines, /✓ {2}Dec 14 01 {2}Lisp +resolved +5m 00s {3}407k {3}\$0\.50 #aaa111\n/);
+    assert.match(lines, /✓ {2}13:42 {2}02 {2}Math +resolved +1m 40s {3}1\.6M {3}\$1\.00 #bbb222\n/);
+    assert.match(lines, /✓ {9}03 {2}By hand +resolved\n/, "no run: nothing");
+  });
+
+  it("are summed up on their line, also while folded, as far as it has room", () => {
+    for (const shown of [true, false]) assert.match(show(140, shown), /✓ +3 done · ⌀ 3m 20s · 2\.0M tok · \$1\.50 +t (hide|show)\n/);
+    assert.match(show(45, false), /✓ +3 done · ⌀ 3m 20s +t show\n/);
+    assert.match(show(140, false, { pastRun: () => undefined }), /✓ +3 done +t show\n/);
+    for (const width of [30, 45, 60, 80, 100, 110]) for (const line of show(width, true).split("\n")) assert.ok(line.length <= width, `${width}: ${line}`);
+  });
+
+  it("go by the run's file, not by the pass, whose time counts interruptions; one in an open pass goes by the pass", () => {
+    const tickets = [{ id: "aoc/01", number: "01", title: "", path: "", result: "merged" as const, run: "aaa111", startedAt: now - 7 * 3_600_000, endedAt: now }];
+    assert.match(show(140, true, { passes: [pass({ status: "finished", closed: "merged", tickets })] }), /01 {2}Lisp +resolved +5m 00s/);
+    const open = show(140, true, { tickets: [ticket("aoc", "01", "Lisp")], passes: [pass({ deadline: now + 1, tickets })] });
+    assert.match(open, /◆ {2}07:00 {2}01 {2}Lisp +merged in pass p1 +7h 00m .*#aaa111/);
   });
 });
 

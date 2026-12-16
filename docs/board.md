@@ -13,7 +13,7 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
    ›         02  I Was Told There Would Be No Math   next
    ·         03  Perfectly Spherical Houses          planned
  ▶ ○         14  Reindeer Olympics                   ready
-   ✓              12 done                                                              t show
+   ✓              12 done · ⌀ 4m 10s · 5.1M tok                                        t show
  ▾ runs without ticket  1
    ?  20:12      Migrate to React Router v7          ? Accept plan?                    6s #5c6862
  ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -29,9 +29,9 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
 - **A feature's head line** counts its open and done tickets and shows its open [autopilot](autopilot.md) pass. Features with nothing open come last and are folded (`▸`). `space` on it folds or unfolds the feature.
 - **A ticket's line** has a mark, its number and title, and what it is doing or why it stopped.
   - With a run: `⟳` running (with its stage), `?` waiting for you, `●` ready to merge, `✗` failed, `■` cancelled, `⚠` interrupted.
-  - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet (with when its run started, how long it took and what it used), `›` and `·` what a running pass takes next.
+  - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet (with when its run started, how long it took, what it used and its id), `›` and `·` what a running pass takes next.
   - The open pass's merged tickets come first, in the order it merged them, then the others by number.
-- **Done tickets** are one line per feature, `✓ n done`. `t` (or `⏎` on that line) lists them below it.
+- **Done tickets** are one line per feature, `✓ n done`, with their mean time and the tokens and cost they used together (`✓ 36 done · ⌀ 4m 10s · 21.4M tok`). `t` (or `⏎` on that line) lists them below it, each with the start, time, tokens, cost and id of its run. They come from the run's file in `.board/runs`; a ticket without one, for example done by hand, has none and does not count in the sums. The time is what the run worked, without the time it lay interrupted.
 - **Looking back:** `⏎` on a merged (`◆`) or done (`✓`) ticket shows the path its run took, with the agent's answers, from the run's file in `.board/runs`: the run a pass merged, else the last one that was merged or delivered (those of a discarded pass do not count). There `i` shows the ticket, `D` what the run changed (from its merge commit, so not for one delivered as a pull request), and `esc` goes back. The live log (`w`) is not kept. A ticket without such a file on this machine shows its text, as before.
 - **Runs without a ticket**, which earlier versions could start, are in a block of their own at the end.
 
