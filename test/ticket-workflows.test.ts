@@ -139,13 +139,35 @@ describe("quick-ticket", () => {
   });
 });
 
+describe("thorough-ticket", () => {
+  it("reviews twice, and starts over with both reviews after a change", async () => {
+    const { run, stages, status } = await runTicket("thorough-ticket", (node, visit, cwd) => {
+      if (node === "implement") write(cwd, `v${visit}`);
+      if (node === "review") return APPROVE;
+      return node === "second_review" ? (visit === 1 ? CHANGES : APPROVE) : "done";
+    });
+    assert.equal(run.status, "succeeded", run.error);
+    const round = ["implement", "checks", "review", "second_review"];
+    assert.deepEqual(stages, ["start", ...round, ...round, "resolve", "exit"]);
+    assert.equal(status, "resolved");
+  });
+
+  it("checks and reviews again what the second review changed", async () => {
+    const { stages } = await runTicket("thorough-ticket", (node, visit, cwd) => {
+      if (node === "implement" || (node === "second_review" && visit === 1)) write(cwd, node);
+      return node.endsWith("review") ? APPROVE : "done";
+    });
+    assert.deepEqual(stages, ["start", "implement", "checks", "review", "second_review", "checks", "review", "second_review", "resolve", "exit"]);
+  });
+});
+
 describe("the resolve stage", () => {
   it("fails the run when the ticket's file is gone, instead of ending it as done", async () => {
-    for (const workflow of ["implement-ticket", "quick-ticket"]) {
+    for (const workflow of ["implement-ticket", "quick-ticket", "thorough-ticket"]) {
       const repo = makeRepo("true");
       const { run } = await runTicket(workflow, (node, _visit, cwd) => {
         if (node === "implement") git(cwd, "rm", "-q", TICKET_PATH);
-        return node === "review" ? APPROVE : "done";
+        return node.endsWith("review") ? APPROVE : "done";
       }, repo);
       assert.equal(run.status, "failed");
       assert.match(run.error ?? "", /ticket not found/);

@@ -22,6 +22,7 @@ In the [list](board.md#the-list), each feature's tickets are a block: the ones i
 |---|---|---|
 | `quick-ticket` | trivial work the checks can judge | implement → checks ⇄ fix → resolve |
 | `implement-ticket` | everything else: the default | implement → checks ⇄ fix → review → resolve |
+| `thorough-ticket` | work where a mistake is expensive: data, security, money, central interfaces | implement → checks ⇄ fix → review → second review → resolve |
 
 A ticket that should not run the default says so in a line of its own, best below its status:
 

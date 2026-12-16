@@ -58,6 +58,7 @@ Bundled in `examples/workflows/`:
 | `goal` | work ⇄ Completion Audit (Done/Continue) → verify ⇄ fixup; from [Fabro](https://github.com/fabro-sh/fabro/tree/main/.fabro/workflows/goal), the audit runs in its own session (`#audit` in the stylesheet) | task |
 | `implement-ticket` | implement → checks ⇄ fix → review against the acceptance criteria → resolve (sets the ticket's `Status:` to `resolved`); no gate, started with `s` on a [backlog](backlog.md) ticket | task, `ticket` |
 | `quick-ticket` | implement → checks ⇄ fix → resolve, no review; for tickets with the line [`Workflow: quick-ticket`](backlog.md#which-workflow-a-ticket-runs) | task, `ticket` |
+| `thorough-ticket` | like `implement-ticket`, with a second, independent review after the first; both check the acceptance criteria, and a change either asks for goes through the checks and both reviews again. Another model for the second one: `#second_review` in the stylesheet | task, `ticket` |
 
 What the planning and implementation workflows do in detail:
 
