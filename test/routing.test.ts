@@ -113,9 +113,11 @@ describe("extractDirective: invalid and irrelevant JSON", () => {
     assert.deepEqual(extractDirective(text), { directive: { outcome: "succeeded" } });
   });
 
-  it("returns nothing when the only candidate is invalid JSON", () => {
-    assert.deepEqual(extractDirective("{outcome: 'succeeded'}"), {});
-    assert.deepEqual(extractDirective('{"outcome": "succeeded"'), {});
+  it("returns no directive when the only candidate is invalid JSON", () => {
+    for (const text of ["{outcome: 'succeeded'}", '{"outcome": "succeeded"']) {
+      assert.equal(extractDirective(text).directive, undefined);
+      assert.equal(extractDirective(text).error, undefined);
+    }
   });
 
   it("skips objects without routing fields", () => {
@@ -202,5 +204,35 @@ describe("extractDirective: field types", () => {
     assert.match(validateDirective({ outcome: "x", failure_reason: 1 }) ?? "", /^outcome/);
     assert.equal(validateDirective({ preferred_next_label: 1, failure_reason: 1 }), "preferred_next_label must be a string");
     assert.equal(validateDirective({ outcome: undefined }), undefined, "undefined counts as absent");
+  });
+});
+
+describe("extractDirective: an answer that is not quite JSON", () => {
+  // what a review with a local model answered, shortened: the last brace is missing
+  const answer = '{"outcome": "succeeded", "preferred_next_label": "Approve", "context_updates": {"review_notes": ["Met add: holds {always}.", "Repo clean."]}';
+
+  it("closes what was left open at the very end", () => {
+    const directive = { outcome: "succeeded", preferred_next_label: "Approve", context_updates: { review_notes: ["Met add: holds {always}.", "Repo clean."] } };
+    assert.deepEqual(extractDirective(answer), { directive });
+    assert.deepEqual(extractDirective(`I tried it [twice, see { above.\n\n\`\`\`json\n${answer}\n\`\`\`\n`), { directive });
+    assert.deepEqual(extractDirective(answer.slice(0, -1)), { directive }, "two braces");
+  });
+
+  it("prefers it to an earlier complete object", () => {
+    assert.equal(extractDirective(`The last round said {"preferred_next_label": "Changes"}.\n${answer}`).directive?.preferred_next_label, "Approve");
+  });
+
+  it("does not complete an answer that was cut off", () => {
+    for (const cut of ['{"outcome": "succeeded", "preferred_next_label": "Appr', '{"outcome": "succeeded", "context_updates": {"review_notes": ["one", "two"', '{"outcome": "succeeded"']) {
+      const { directive, invalid } = extractDirective(cut);
+      assert.equal(directive, undefined, cut);
+      assert.ok(invalid, cut);
+    }
+  });
+
+  it("says what is wrong with an object it cannot read", () => {
+    assert.match(extractDirective('Done.\n{"outcome": "succeeded", "context_updates": {"review_notes": ["a" "b"]}}').invalid ?? "", /Expected ',' or '\]'/);
+    assert.equal(extractDirective("All good, no object at all").invalid, undefined);
+    assert.equal(extractDirective('Code: {"a": 1').invalid, undefined);
   });
 });

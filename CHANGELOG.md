@@ -5,6 +5,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 ## [0.17.1] - 2026-12-16
 
 - Added: the workflow `audit-ticket` for the last ticket of a feature with a `spec.md`: do all its tickets together do what the spec promises? An agent tries every point of the spec on the running program and writes `audit.md` with a verdict and its proof, and a ticket for each gap. A script checks that no point is left out, a review tries to prove the verdicts wrong. No code changes. If something was missing, the run also writes the ticket for the next audit
+- Fixed: a review's finished verdict was thrown away, and the review repeated, when the model forgot the last closing bracket of its answer. It is added now; an answer that was cut off is still asked for again. When the answer has another mistake, the model is told which
 
 ## [0.17.0] - 2026-12-16
 

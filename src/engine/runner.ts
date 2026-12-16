@@ -1023,16 +1023,17 @@ export class WorkflowRunner {
       if (limit.expired && !this.cancelled) return await timedOut();
       if (result.aborted || this.cancelled) throw new CancelledError();
 
-      let { directive, error } = extractDirective(result.text);
+      let { directive, error, invalid } = extractDirective(result.text);
       const retries = Math.max(0, int(node.attrs, "output_retries") ?? 2);
       for (let k = 0; wantsRouting && (!directive || error) && k < retries; k++) {
-        this.log({ kind: "info", text: `Routing JSON missing or invalid${error ? ` (${error})` : ""}, correction ${k + 1}/${retries}` });
+        const why = error ?? invalid;
+        this.log({ kind: "info", text: `Routing JSON missing or invalid${why ? ` (${why})` : ""}, correction ${k + 1}/${retries}` });
         result = await limit.prompt(
-          `Your response contains no valid routing JSON${error ? ` (${error})` : ""}. Reply now with only the JSON object.`,
+          `Your response contains no valid routing JSON${why ? ` (${why})` : ""}. Reply now with only the JSON object.`,
         );
         if (limit.expired && !this.cancelled) return await timedOut();
         if (result.aborted || this.cancelled) throw new CancelledError();
-        ({ directive, error } = extractDirective(result.text));
+        ({ directive, error, invalid } = extractDirective(result.text));
       }
 
       const context: Record<string, unknown> = {
@@ -1044,7 +1045,7 @@ export class WorkflowRunner {
 
       if (wantsRouting && (!directive || error)) {
         return {
-          outcome: { status: "failed", failureReason: error ?? "no routing directive" },
+          outcome: { status: "failed", failureReason: error ?? (invalid ? `routing JSON invalid: ${invalid}` : "no routing directive") },
           summary: "routing missing",
           context,
           ...(modelInfo.model ? { model: modelInfo.model } : {}),

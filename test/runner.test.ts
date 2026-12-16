@@ -705,12 +705,12 @@ describe("WorkflowRunner", () => {
         judge [prompt="judge", output_schema="routing", output_retries=1]
         start -> judge
         judge -> exit [condition="outcome=succeeded"] }`,
-      { llm: { judge: ["not json", "still not"] } },
+      { llm: { judge: ['{"outcome": "succeeded", "context_updates": {"a" 1}}', "still not"] } },
     );
     const final = await runner.run();
     assert.equal(final.status, "failed");
     assert.equal(rec.prompts.length, 2);
-    assert.match(rec.prompts[1]!.text, /no valid routing JSON/);
+    assert.match(rec.prompts[1]!.text, /no valid routing JSON \(Expected ':'/, "says what is wrong");
   });
 
   it("stops the run on a failed model call instead of looping through the fix edge", async () => {
