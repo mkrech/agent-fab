@@ -2,10 +2,11 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.17.0] - 2026-12-16
 
 - Added: the workflow `research-ticket` for a ticket that asks a question instead of building something. An agent researches in the repo and on the web and writes a document with a source for every statement the answer rests on (`docs/research/`), a script checks that the sources exist, and a review opens them and compares. No code changes. Tickets blocked by it find the document in their worktree
 - Added: the board from the shell, for scripts and cron: `agent-fab tickets`, `agent-fab start <ticket>` and `agent-fab auto <feature>`. With `--wait` they return when the run or the pass has ended, and the exit code says how; `--json` gives the result as JSON. See docs/command-line.md, also for starting the autopilot at a fixed time
+- Changed: the tools in pi and opencode wait up to two minutes for a ticket or an autopilot pass to start, instead of 15 or 30 seconds: agent-fab may check the model again first
 
 ## [0.16.6] - 2026-12-16
 
