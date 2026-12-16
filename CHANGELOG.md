@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.16.4] - 2026-12-16
 
 - Added: the README shows the workflows `implement-ticket` and `versions-ticket` as drawings
 
