@@ -14,7 +14,7 @@ import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { startControlServer, startTicket } from "../src/control/server.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
-import { commitAll } from "../src/exec/git.ts";
+import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-auto-")));
@@ -93,6 +93,8 @@ function executors(agent: Agent): (run: RunState) => Executors {
     },
     runCommand: runShell,
     checkpoint: commitAll,
+    head: headCommit,
+    tag: tagHead,
   });
 }
 
@@ -258,6 +260,23 @@ describe("AutoPilot", () => {
     assert.equal(done.status, "finished");
     assert.deepEqual(results(done), ["01 merged: merged by hand", "02 merged"]);
     assert.equal(git(repo, "show", `${pass.branch}:part.txt`), "part");
+  });
+
+  it("judges a run with versions by its last version, which is what it would merge", async () => {
+    const repo = makeRepo({
+      // the ticket is resolved after the last version: m would not bring that in
+      ".board/workflows/late.dot": `digraph Late { graph [goal="{{ inputs.ticket }}"] start [shape=Mdiamond] exit [shape=Msquare]
+        work [script="echo part > part.txt", version=true]
+        resolve [script="sed -i.bak 's/ready-for-agent/resolved/' .scratch/feat/issues/01-a.md && rm .scratch/feat/issues/*.bak"] start -> work -> resolve -> exit }`,
+      ".scratch/feat/issues/01-a.md": `${ticket("01", "A", "ready-for-agent")}\nWorkflow: late\n`,
+    });
+    const { manager, pilot } = pilotFor(repo, { failing: new Set() });
+    const pass = await settled(pilot, await pilot.start("feat"));
+    const run = manager.get(pass.current!)!.state;
+    assert.match(readFileSync(join(run.worktree, ".scratch/feat/issues/01-a.md"), "utf8"), /resolved/);
+    assert.equal(run.versions?.length, 1);
+    assert.equal(pass.status, "halted");
+    assert.match(pass.reason!, /its ticket is not resolved \(Status ready-for-agent\)/);
   });
 
   it("ends after maxTickets merged tickets, and once its time is up", async () => {

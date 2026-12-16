@@ -13,12 +13,12 @@ Every criterion met and proven:
 {
   "outcome": "succeeded",
   "preferred_next_label": "Ticket done",
-  "context_updates": { "goal_status": "complete", "next_version": "" }
+  "context_updates": { "next_version": "" }
 }
 
 Otherwise:
 {
   "outcome": "succeeded",
   "preferred_next_label": "Next version",
-  "context_updates": { "goal_status": "incomplete", "next_version": "The next concrete improvement." }
+  "context_updates": { "next_version": "The next concrete improvement." }
 }

@@ -21,8 +21,11 @@ const key = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 /** The ticket workflow of this name; throws with what there is instead */
 export function findTicketWorkflow(name: string, workflows: readonly WorkflowInfo[]): WorkflowInfo {
-  const named = workflows.filter((w) => key(workflowFileName(w)) === key(name) || key(w.name) === key(name));
-  const found = named.find(isTicketWorkflow);
+  const byFile = workflows.filter((w) => key(workflowFileName(w)) === key(name));
+  // a copy under another file name may still have the graph name of its original: the file name wins
+  const named = byFile.length > 0 ? byFile : workflows.filter((w) => key(w.name) === key(name));
+  // one that cannot be read shows no fields: its error says more than "takes no ticket"
+  const found = named.find(isTicketWorkflow) ?? named.find((w) => !w.load.workflow);
   if (!found) {
     const all = [...new Set(workflows.filter(isTicketWorkflow).map(workflowFileName))].join(", ");
     throw new Error(named.length > 0 ? `workflow ${name} takes no ticket; there are ${all}` : `no workflow ${name}; there are ${all}`);

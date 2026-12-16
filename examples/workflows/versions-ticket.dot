@@ -51,8 +51,9 @@ digraph VersionsTicket {
 
     // an audit that changed files itself: they need a check, and are in no version yet
     audit -> checks  [condition="internal.stage_changed && !internal.budget_exhausted && !internal.stop_requested", weight=4]
-    audit -> resolve [label="Ticket done", condition="outcome=succeeded && context.goal_status=complete && !internal.stage_changed", weight=3]
-    audit -> exit    [label="Time up", condition="internal.budget_exhausted || internal.stop_requested", weight=2]
+    audit -> resolve [label="Ticket done", condition="outcome=succeeded && preferred_label=\"Ticket done\" && !internal.stage_changed", weight=3]
+    // time up or stop; without a label, which the audit could choose
+    audit -> exit    [condition="internal.budget_exhausted || internal.stop_requested", weight=2]
     audit -> next    [label="Next version"]
 
     resolve -> exit [condition="outcome=succeeded"]

@@ -395,7 +395,7 @@ describe("WorkflowRunner", () => {
       const runner = new WorkflowRunner(workflow!, state, executors, { now: () => clock });
       return { runner, state, rec, tags, advance: (m: number) => (clock += m * MIN) };
     }
-    const incomplete = (next: string) => `{"outcome":"succeeded","preferred_next_label":"Next version","context_updates":{"goal_status":"incomplete","next_version":"${next}"}}`;
+    const incomplete = (next: string) => `{"outcome":"succeeded","preferred_next_label":"Next version","context_updates":{"next_version":"${next}"}}`;
 
     it("publishes versions until the budget is used up", async () => {
       const { runner, rec, tags } = versionsSetup(
@@ -428,7 +428,7 @@ describe("WorkflowRunner", () => {
     });
 
     it("ends once the ticket is done without using up the budget", async () => {
-      const done = '{"outcome":"succeeded","preferred_next_label":"Ticket done","context_updates":{"goal_status":"complete","next_version":""}}';
+      const done = '{"outcome":"succeeded","preferred_next_label":"Ticket done","context_updates":{"next_version":""}}';
       const { runner, tags } = versionsSetup({ audit: [incomplete("more"), done] }, [0, 0], { next: 2, audit: 1 });
       const final = await runner.run();
       assert.equal(final.status, "succeeded", final.error);

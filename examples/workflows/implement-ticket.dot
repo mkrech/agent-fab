@@ -1,8 +1,9 @@
 // Implement Ticket: one ticket from the backlog (.scratch/<feature>/issues/<NN>-<slug>.md, written
 // by /to-tickets) is built, checked and reviewed against its acceptance criteria. Started with s on
-// a ticket in the backlog, which fills in the ticket field; or with N and the ticket's path.
+// a ticket in the backlog, by the autopilot or from the chat.
 //
-// The workflow of tickets without a Workflow: line; quick-ticket leaves out the review.
+// The workflow of tickets without a Workflow: line; quick-ticket leaves out the review,
+// thorough-ticket adds a second one, versions-ticket builds step by step.
 //
 // No gate before implementing: the tickets were cut and approved with /to-tickets, and each fits one
 // fresh context. The approval is the merge: after exit the run waits on the board (D diff, m merge).

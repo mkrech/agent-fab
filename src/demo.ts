@@ -27,8 +27,8 @@ function answerFor(prompt: string, nodeId: string): string {
   // versions-ticket: the audit answers with its own labels
   if (nodeId === "audit") {
     return Math.random() < 0.5
-      ? `Every criterion is met and proven.\n\n{"outcome": "succeeded", "preferred_next_label": "Ticket done", "context_updates": {"goal_status": "complete", "next_version": ""}}`
-      : `One criterion is still open.\n\n{"outcome": "succeeded", "preferred_next_label": "Next version", "context_updates": {"goal_status": "incomplete", "next_version": "a test for the edge case"}}`;
+      ? `Every criterion is met and proven.\n\n{"outcome": "succeeded", "preferred_next_label": "Ticket done", "context_updates": {"next_version": ""}}`
+      : `One criterion is still open.\n\n{"outcome": "succeeded", "preferred_next_label": "Next version", "context_updates": {"next_version": "a test for the edge case"}}`;
   }
   if (prompt.includes("## Routing")) {
     const approve = Math.random() < 0.65;

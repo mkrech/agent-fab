@@ -288,7 +288,7 @@ export function describePlan(plan: AutoPreview): string[] {
     ...plan.order.map((t) => `  ${t.number} ${t.title}${t.workflow ? ` · ${t.workflow}` : ""}`),
     ...(skipped.length ? ["Not run:", ...skipped] : []),
     ...(plan.replaces ? [`Pass ${plan.replaces.id} merged no ticket: it is discarded first (its branch ${plan.replaces.branch} is deleted).`] : []),
-    `Each run that succeeds (checks, review) is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
+    `Each run that resolves its ticket is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
     `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
   ];
 }

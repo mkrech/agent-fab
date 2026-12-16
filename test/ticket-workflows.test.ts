@@ -161,8 +161,8 @@ describe("thorough-ticket", () => {
   });
 });
 
-const DONE = '{"outcome": "succeeded", "preferred_next_label": "Ticket done", "context_updates": {"goal_status": "complete", "next_version": ""}}';
-const MORE = '{"outcome": "succeeded", "preferred_next_label": "Next version", "context_updates": {"goal_status": "incomplete", "next_version": "subtract"}}';
+const DONE = '{"outcome": "succeeded", "preferred_next_label": "Ticket done", "context_updates": {"next_version": ""}}';
+const MORE = '{"outcome": "succeeded", "preferred_next_label": "Next version", "context_updates": {"next_version": "subtract"}}';
 
 describe("versions-ticket", () => {
   it("builds version by version until the audit finds the ticket done, and resolves it in a last version", async () => {
@@ -176,6 +176,15 @@ describe("versions-ticket", () => {
     // what m merges: the last version, with the ticket's new Status
     assert.match(git(repo, "show", `${run.versions!.at(-1)!.tag}:${TICKET_PATH}`), /Status:\*\* resolved/);
     assert.equal(git(repo, "show", `${run.versions!.at(-1)!.tag}:code.txt`), "v2");
+  });
+
+  it("goes by the verdict of the last audit, not of an earlier one", async () => {
+    const { stages } = await runTicket("versions-ticket", (node, visit, cwd) => {
+      if (node === "next") write(cwd, `v${visit}`);
+      if (node === "audit" && visit === 1) write(cwd, "audit"); // done, but it changed files itself
+      return node === "audit" ? (visit === 2 ? '{"outcome": "succeeded", "preferred_next_label": "Next version"}' : DONE) : "done";
+    });
+    assert.deepEqual(stages, ["start", "next", "checks", "audit", "checks", "audit", "next", "checks", "audit", "resolve", "exit"]);
   });
 
   it("checks what the audit changed before the ticket counts as done", async () => {
