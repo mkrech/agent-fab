@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="982" height="312" viewBox="0 0 982 312" role="img" aria-label="The thorough-ticket workflow: implement, checks with a fix loop, a review of the acceptance criteria, a review of the code that tries to break the program, back with the findings of both if either asks for changes, then the ticket is resolved and the run waits to be merged" font-family="Helvetica, Arial, sans-serif" font-size="13">
-  <title>The thorough-ticket workflow: implement, checks with a fix loop, a review of the acceptance criteria, a review of the code that tries to break the program, back with the findings of both if either asks for changes, then the ticket is resolved and the run waits to be merged</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="982" height="312" viewBox="0 0 982 312" role="img" aria-label="The thorough-ticket workflow: implement, checks with a fix loop, a review of the acceptance criteria, a review of the code that tries to break the program, back once with everything both found if either asks for changes, then the ticket is resolved and the run waits to be merged" font-family="Helvetica, Arial, sans-serif" font-size="13">
+  <title>The thorough-ticket workflow: implement, checks with a fix loop, a review of the acceptance criteria, a review of the code that tries to break the program, back once with everything both found if either asks for changes, then the ticket is resolved and the run waits to be merged</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b1bac4"/></marker>
     <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
@@ -58,8 +58,12 @@
   <path d="M318,222 L318,176" class="back"/>
   <text x="326" y="203" text-anchor="start" class="w">again</text>
   <path d="M646,124 L646,96 L135,96 L135,124" class="back"/>
-  <text x="390.5" y="89" text-anchor="middle" class="w">Changes from either review: back with the findings of both</text>
-  <text x="646" y="196" text-anchor="middle" class="l">runs the program like a hostile</text>
-  <text x="646" y="211" text-anchor="middle" class="l">user and tries to break it</text>
+  <text x="390.5" y="89" text-anchor="middle" class="w">Changes from either review: back once, with everything both found</text>
+  <text x="474" y="196" text-anchor="middle" class="l">breaks code on purpose,</text>
+  <text x="474" y="211" text-anchor="middle" class="l">only in a copy: do tests fail?</text>
+  <text x="646" y="196" text-anchor="middle" class="l">attacks the running program;</text>
+  <text x="646" y="211" text-anchor="middle" class="l">lost data must be fixed</text>
+  <path d="M412,224 L412,230 L708,230 L708,224" fill="none" stroke="#b1bac4" stroke-width="1"/>
+  <text x="560" y="248" text-anchor="middle" class="l">From round 2 on: the fixes, and what changed since</text>
   <text x="28" y="294" text-anchor="start" class="l">Not shown: a review that changed files itself goes back to the checks, and one without a verdict is repeated.</text>
 </svg>
