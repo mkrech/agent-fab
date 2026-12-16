@@ -17,4 +17,4 @@ Each round costs another audit and review, so name everything at once:
 
 If the stages above show an earlier review (`review`) with Approve or Changes, this is a later round: check what it asked for, and try the verdicts that changed since.
 
-Choose the label Approve if every verdict holds. Otherwise choose Changes and list all required changes in context_updates.review_notes, each with the point, the command you ran and what came out. With either label, the notes begin with one line per `met`: what you tried against it.
+Choose the label Approve if every verdict holds. Otherwise choose Changes and list all required changes in context_updates.review_notes, each with the point, the command you ran and what came out. The required changes come first, as long notes are cut at the end. After them, with either label, one short line per `met`: what you tried against it.
