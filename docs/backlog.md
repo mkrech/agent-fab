@@ -62,6 +62,8 @@ A ticket that should not run the default says so in a line of its own, best belo
 
 - **When it runs:** last, so block it by the feature's other tickets. In an autopilot pass it sees what the pass has built so far. A point that an open ticket covers is marked `open` and gets no second one.
 - **After it:** read `audit.md` (`D` shows it) and merge. Only then are the new tickets in the backlog. Set the status of one you do not want to `wontfix` instead of deleting it: the next audit waits for its number, and takes the gap for decided. If something was missing, there is also a ticket for the next audit, blocked by the others, so `A` on the feature closes the gaps and audits again.
+- **How far to trust it:** in a trial with a local model, on a small program with six planted gaps and green tests, the audit found all six and reported none that was not there. For a promise about every wrong input it first named one case; the review found three more and sent it back. A verdict is still that of a model: run the proof of a point that matters to you.
+- **Cost:** in that trial 29 minutes for the audit of 18 points and 15 for the review, then another round of both, about 4 million tokens; the server had other work, too
 
 ## From spec to code
 
