@@ -11,7 +11,7 @@ import { nextBudget } from "../board/manager.ts";
 import { prUrlOf } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
 import { mergedRunDiff } from "../exec/git.ts";
-import { workflowOf } from "../board/ticket-workflow.ts";
+import { isTicketWorkflow, workflowOf } from "../board/ticket-workflow.ts";
 import { DEFAULT_FEATURE, createTicket, parseBlockers, splitList, ticketFeatures } from "../board/new-ticket.ts";
 import { loadWorkflowFile } from "../workflow/load.ts";
 import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextWanting, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
@@ -20,7 +20,7 @@ import { renderTicket } from "./ticket-view.ts";
 import { heldByPass, passKeys, renderAutopilot } from "./autopilot-view.ts";
 import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, describePlan, emptyPass, heldTickets, plannedTickets } from "../board/auto.ts";
 import { BoardStatusReporter } from "./board-status.ts";
-import { ConfirmDialog, type Dialog, InputDialog, NewRunDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
+import { ConfirmDialog, type Dialog, InputDialog, StartTicketDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
 import { c, fit, overlay, sanitize, spread, wrapText } from "./draw.ts";
 import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
 import { renderWatch } from "./watch-view.ts";
@@ -274,7 +274,7 @@ export class BoardApp implements Component, Focusable {
     else this.notify(`Models ok: ${result.state === "ok" ? result.models.join(", ") || "none" : ""}`);
   }
 
-  /** s on a ticket: the new-run dialog with its workflow, the ticket's title and path filled in */
+  /** s on a ticket: the start dialog with its workflow, the ticket's title and path filled in */
   private startTicket(ticket: Ticket | undefined): void {
     if (!ticket) return;
     const runs = this.manager.list();
@@ -291,12 +291,12 @@ export class BoardApp implements Component, Focusable {
       this.notify(`Ticket ${ticket.number}: ${(err as Error).message}`, "error");
       return;
     }
-    this.openNewRun({ workflow, inputs: { task: `${ticket.number}: ${ticket.title}`, ticket: ticket.path } });
+    this.openStart({ workflow, inputs: { task: `${ticket.number}: ${ticket.title}`, ticket: ticket.path } });
   }
 
-  private openNewRun(prefill?: { workflow?: string; inputs?: Record<string, string> }): void {
-    const workflows = this.manager.listWorkflows();
-    const dialog: NewRunDialog = new NewRunDialog(
+  private openStart(prefill: { workflow: string; inputs: Record<string, string> }): void {
+    const workflows = this.manager.listWorkflows().filter(isTicketWorkflow);
+    const dialog: StartTicketDialog = new StartTicketDialog(
       workflows,
       (req) => {
         void (async () => {
@@ -785,7 +785,6 @@ export class BoardApp implements Component, Focusable {
   /** Keys that work on every line; true if handled */
   private handleGlobalKey(data: string): boolean {
     if (data === "n") this.openNewTicket();
-    else if (data === "N") this.openNewRun();
     else if (data === "t") this.allDone = !this.allDone;
     else if (data === "c") void this.recheckModels();
     else if (data === "A") this.openAutopilot();

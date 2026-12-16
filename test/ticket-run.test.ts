@@ -12,7 +12,8 @@ import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
-import { NewRunDialog } from "../src/tui/dialogs.ts";
+import { isTicketWorkflow } from "../src/board/ticket-workflow.ts";
+import { StartTicketDialog } from "../src/tui/dialogs.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { str } from "../src/workflow/model.ts";
 import { render, shellQuote } from "../src/workflow/template.ts";
@@ -147,10 +148,10 @@ describe("starting a ticket", () => {
     assert.equal(runForTicket(ticket({ path: "y.md" }), runs), undefined);
   });
 
-  it("prefills the new-run dialog with implement-ticket, the title as task and the ticket path", () => {
+  it("prefills the start dialog with implement-ticket, the title as task and the ticket path", () => {
     const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
     let submitted: { workflowPath: string; title: string; inputs: Record<string, string> } | undefined;
-    const dialog = new NewRunDialog(manager.listWorkflows(), (req) => (submitted = req), () => {}, {
+    const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), (req) => (submitted = req), () => {}, {
       workflow: TICKET_WORKFLOW,
       inputs: { task: "01: Add", ticket: ".scratch/calc/issues/01-add.md" },
     });
@@ -167,7 +168,7 @@ describe("starting a ticket", () => {
   it("keeps the ticket when another workflow is chosen, and fills its fields of the same name", () => {
     const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
     let submitted: { workflowPath: string; inputs: Record<string, string> } | undefined;
-    const dialog = new NewRunDialog(manager.listWorkflows(), (req) => (submitted = req), () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
+    const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), (req) => (submitted = req), () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
     // to the workflow field, then to another one
     for (let i = 0; i < 5; i++) dialog.handleInput("\x1b[A");
     for (let i = 0; i < 20 && !/◀ QuickTicket/.test(strip(dialog.render(120))); i++) dialog.handleInput("\x1b[C");
@@ -207,10 +208,10 @@ describe("starting a ticket twice", () => {
     await manager.shutdown();
   });
 
-  it("the new-run dialog ignores a second ⏎ while the run is being started, and accepts input again after a failure", () => {
+  it("the start dialog ignores a second ⏎ while the run is being started, and accepts input again after a failure", () => {
     const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
     let submits = 0;
-    const dialog = new NewRunDialog(manager.listWorkflows(), () => submits++, () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
+    const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), () => submits++, () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
     dialog.handleInput("\r");
     dialog.handleInput("\r");
     dialog.handleInput("\x13");

@@ -42,5 +42,5 @@ press("w");
 show("Watch");
 press("\u001b");
 press("n");
-show("New run");
+show("New ticket");
 process.exit(0);

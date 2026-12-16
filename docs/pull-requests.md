@@ -1,15 +1,15 @@
 # Pull and merge requests
 
-Any run can be delivered as a pull request (GitHub) or merge request (GitLab) instead of a local merge. This is not a node of the workflow graph but a step after the run (switched on with `pull_request=true` or `p`): the same `quick` or `feature` run ends either with `m` or as a PR/MR. There are two ways:
+Any run can be delivered as a pull request (GitHub) or merge request (GitLab) instead of a local merge. This is not a node of the workflow graph but a step after the run (switched on with `pull_request=true` or `p`): the same run ends either with `m` or as a PR/MR. There are two ways:
 
 - **`p` on a finished run**, after reviewing it with `D`. Works for successful runs of any workflow
 - **`pull_request=true`** in the graph of the workflow you start: after a successful run, the delivery follows automatically, without asking
 
 Not delivered, neither with `p` nor automatically: runs with versions (merge those with `m`; a PR/MR would also contain the work after the last version), runs that reached the exit after a failed stage, and runs without changes against the base branch (`pull_request=true` skips them and notes it in the log, `p` refuses them). There is no `force` for unsuccessful runs: a run that did not succeed is resumed, fixed or discarded, not delivered. The delivery runs without the run's time budget and soft stop. Requests are opened ready for review, not as drafts, and without auto-merge.
 
-Both run the building block `lib/deliver-pr.dot` in the run's worktree and branch; its stages appear as `deliver/…` on its line (`deliver_pr/…` if the workflow has a node `deliver` of its own). The "New Run" dialog does not list it. agent-fab uses `.board/workflows/lib/deliver-pr.dot` of the repo if it exists (`agent-fab init` copies it), otherwise the bundled one; without a usable file `p` says so before asking, and the dialog refuses workflows with `pull_request=true`. If the delivery fails, the run fails with the reason; fix the cause (e.g. `gh auth login`) and press `p` again, the delivery starts afresh and an open request of the branch is reused. As long as no request was opened, `m` still merges the run locally.
+Both run the building block `lib/deliver-pr.dot` in the run's worktree and branch; its stages appear as `deliver/…` on its line (`deliver_pr/…` if the workflow has a node `deliver` of its own). No ticket can name it. agent-fab uses `.board/workflows/lib/deliver-pr.dot` of the repo if it exists (`agent-fab init` copies it), otherwise the bundled one; without a usable file `p` says so before asking, and the dialog refuses workflows with `pull_request=true`. If the delivery fails, the run fails with the reason; fix the cause (e.g. `gh auth login`) and press `p` again, the delivery starts afresh and an open request of the branch is reused. As long as no request was opened, `m` still merges the run locally.
 
-To plan first and push only after a look at the result, run `feature` (plan, gate, implement, checks, review) or `implement-plan` without `pull_request=true` and press `p` once you are happy with it. Up to 0.7, the bundled `forge-pr` chained these steps as sub-workflows; since 0.8.0 you can build such a chain with [imports](workflows.md#imports).
+To push only after a look at the result, leave `pull_request=true` out and press `p` once you are happy with the run.
 
 What `deliver-pr` does:
 

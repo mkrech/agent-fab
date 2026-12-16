@@ -216,7 +216,7 @@ export async function setupRepo(options: SetupOptions): Promise<number> {
   log("");
   log("Ready. Next:");
   log(`  agent-fab ${repo}`);
-  log("      open the board (n: new ticket, N: new run)");
+  log("      open the board (n: new ticket, s: start it)");
   log("  pi install npm:agent-fab");
   log("      optional: see and answer the board from pi");
   return 0;

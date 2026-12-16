@@ -33,7 +33,7 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
   - The open pass's merged tickets come first, in the order it merged them, then the others by number.
 - **Done tickets** are one line per feature, `✓ n done`. `t` (or `⏎` on that line) lists them below it.
 - **Looking back:** `⏎` on a merged (`◆`) or done (`✓`) ticket shows the path its run took, with the agent's answers, from the run's file in `.board/runs`: the run a pass merged, else the last one that was merged or delivered (those of a discarded pass do not count). There `i` shows the ticket, `D` what the run changed (from its merge commit, so not for one delivered as a pull request), and `esc` goes back. The live log (`w`) is not kept. A ticket without such a file on this machine shows its text, as before.
-- **Runs without a ticket** (`N`) are in a block of their own at the end.
+- **Runs without a ticket**, which earlier versions could start, are in a block of their own at the end.
 
 **Checking tickets for the autopilot.** `space` on a ticket's line checks it (`☑`); once one is checked, the others its feature could run show a box (`☐`), and the head line counts them (`· 3 checked`). `s` (or `A`) then shows the plan of a pass over just the checked tickets, by number, with their count as the limit; `esc` clears the checks. Only a ticket a pass could run can be checked: ready-for-agent, committed, without a run of its own, not merged in an open pass and not taken by a running one; `space` on another one says why. A checked ticket that waits for one that is neither done nor checked says so, as the pass would skip it. The checks are in one feature, as a pass goes over one, and they last while the board is open.
 
@@ -61,7 +61,6 @@ Up to 0.14 `v` showed a kanban board instead. The list replaced it: parallel run
 | `space` | check a ticket for the autopilot; on a feature's head line: fold or unfold it |
 | `i` | the ticket: on its line (`⏎` shows its run, if it has or had one), and in the details of its run |
 | `n` | new ticket in the [backlog](backlog.md): title, what to build, criteria (separated by `;`), blocked by, feature; `⏎` creates and commits it, `ctrl+s` also starts it |
-| `N` | new run without a ticket: choose workflow (`←→`), enter task and further fields (e.g. `spec` for `create-plan`, `plan` for `implement-plan`); `esc` cancels |
 | `s` on a ticket | start a run for it (see [Backlog](backlog.md)); on a feature's head line: the autopilot over that feature; with tickets checked: the autopilot over those |
 | `⏎` | details: execution path, stage outputs, gate answers (✎ = with note); on a merged or done ticket: those of the run that did it; on another ticket without a run: the ticket; on a feature's head line: its pass's overview, or fold it |
 | `w` / `s` | watch: live stream from pi. Input is sent with `⏎` as steer, toggled with `tab` as follow-up |

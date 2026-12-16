@@ -26,7 +26,7 @@ import { validateAgents } from "../src/workflow/validate.ts";
 import { BUILTIN_AGENTS } from "../src/exec/agents.ts";
 import { fabEnv } from "../src/env.ts";
 
-const HELP = `agent-fab – a board that runs your tickets and workflows with a coding agent (pi, opencode)
+const HELP = `agent-fab – a board that runs your tickets through workflows with a coding agent (pi, opencode)
 
 Usage:
   agent-fab [repo]         open the board for a git repo (default: current directory). The runs

@@ -29,7 +29,7 @@ agent-fab ~/calc                   # open the board
     1) node  2) python  3) plain (default): 2
   created: /Users/you/calc (branch main, python skeleton, first commit)
 2. agent-fab files
-  .board/workflows/: 31 file(s) created
+  .board/workflows/: 19 file(s) created
   .board/check.sh: created (template for python)
 3. Agent
   ? Coding agent for this repo's runs (--agent and AGENT_FAB_AGENT still win)
@@ -55,7 +55,7 @@ On the board, `n` writes a ticket to the backlog and `s` starts a run for it; fr
 Requirements in the repo:
 
 - at least one commit; in the main checkout, the branch you want to merge into is checked out
-- workflows, specs, plans and `.board/check.sh` are **committed**: runs work in the worktree and only see committed files
+- workflows, specs, tickets and `.board/check.sh` are **committed**: runs work in the worktree and only see committed files
 - checks: the examples call `.board/check.sh`; without the file they fall back to `npm test` (when `package.json` exists), otherwise they fail; see [Checks](workflows.md#checks)
 
 ## pi packages
@@ -65,10 +65,9 @@ agent-fab itself needs no pi extension, only a pi with at least one usable model
 | Package | Install | Purpose | Required? |
 |---|---|---|---|
 | Provider of your choice, e.g. [pi-provider-kiro](https://www.npmjs.com/package/pi-provider-kiro) | `pi install npm:pi-provider-kiro` | models via Kiro (`kiro/claude-sonnet-5-5` …); without the extension, the built-in providers or your own in `~/.pi/agent/models.json` work | one provider yes, which one doesn't matter |
-| [pi-subagents](https://github.com/nicobailon/pi-subagents) | `pi install npm:pi-subagents` | `subagent` tool: the simplify rounds in `implement-plan` run in parallel with three `reviewer` subagents (opencode has subagents built in) | no, without it they run sequentially |
-| [Matt Pocock's Skills](https://github.com/mattpocock/skills) | `pi install git:github.com/mattpocock/skills` | develop the spec in the pi chat (`/skill:grill-with-docs`, `/skill:to-spec`), see [From spec to code](backlog.md#from-spec-to-code) | no, `create-plan-from-task` works without a spec too |
+| [Matt Pocock's Skills](https://github.com/mattpocock/skills) | `pi install git:github.com/mattpocock/skills` | develop the spec and cut it into tickets in the pi chat (`/skill:grill-with-docs`, `/skill:to-spec`, `/skill:to-tickets`), see [From spec to code](backlog.md#from-spec-to-code) | no, tickets can be written with `n` or asked for in the chat |
 
-The default model and thinking level live in `~/.pi/agent/settings.json` (`defaultProvider`, `defaultModel`, `defaultThinkingLevel`), see [Models](workflows.md#models). If a workflow restricts `pi.extensions`, the provider and subagent extensions must be in the list.
+The default model and thinking level live in `~/.pi/agent/settings.json` (`defaultProvider`, `defaultModel`, `defaultThinkingLevel`), see [Models](workflows.md#models). If a workflow restricts `pi.extensions`, the provider extension must be in the list.
 
 The runs of a repo live in one daemon per repo (lock `.board/lock`), which `agent-fab` starts on demand; within it, any number of runs can run in parallel, and closing the board leaves them running (see [Runs in the background](board.md#runs-in-the-background)). For access from another machine, start agent-fab in a herdr pane.
 
@@ -89,8 +88,7 @@ Relative paths are relative to the repo; `--worktrees=<dir>` works too. A direct
 |---|---|---|
 | `.board/workflows/` | own workflows including `prompts/` and `scripts/` | yes |
 | `.board/check.sh` | tests ([convention](workflows.md#checks)) | yes |
-| `.board/build.sh`, `.board/lint.sh` | optional preflight checks of `implement-plan` | yes |
-| `.scratch/<feature>/spec.md`, `plan.md` | spec and plan (convention of Matt's local tracker and `create-plan`) | yes |
+| `.scratch/<feature>/spec.md` | the feature's spec, if it has one (convention of Matt's local tracker) | yes |
 | `.scratch/<feature>/issues/<NN>-<slug>.md` | tickets for the [backlog](backlog.md) (`/to-tickets`) | yes |
 | `.board/runs/<id>.json` | state of the runs | no |
 | `.board/sessions/<id>/` | pi sessions of the runs (with subagent results) | no |

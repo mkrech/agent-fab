@@ -1,4 +1,4 @@
-// Dialogs: human gate or pi question, new run, confirmation.
+// Dialogs: human gate or pi question, starting a ticket, confirmation.
 
 import { Input, matchesKey } from "@earendil-works/pi-tui";
 import type { WorkflowInfo } from "../board/manager.ts";
@@ -175,9 +175,9 @@ export class QuestionDialog implements Dialog {
   }
 }
 
-// ------------------------------------------------------------------ New run
+// ------------------------------------------------------------------ Start a ticket
 
-export interface NewRunRequest {
+export interface StartTicketRequest {
   workflowPath: string;
   title: string;
   inputs: Record<string, string>;
@@ -199,9 +199,9 @@ function pathPreview(info: WorkflowInfo): string {
   return path.join(" → ") + (id ? " → …" : "");
 }
 
-export class NewRunDialog implements Dialog {
+export class StartTicketDialog implements Dialog {
   private readonly workflows: WorkflowInfo[];
-  private readonly onSubmit: (req: NewRunRequest) => void;
+  private readonly onSubmit: (req: StartTicketRequest) => void;
   private readonly onClose: () => void;
   private wfIndex = 0;
   private field = 0;
@@ -210,16 +210,16 @@ export class NewRunDialog implements Dialog {
   private error: string | undefined;
   /** Submitted, the run is being started (model check, worktree): further keys except esc are ignored */
   private starting = false;
-  /** Values to fill in for inputs of whichever workflow is chosen (e.g. the ticket it was started from) */
+  /** Values to fill in for inputs of whichever workflow is chosen (the ticket and its title) */
   private readonly preset: Record<string, string>;
 
   /**
-   * `prefill`: start with this workflow (by name or path) and these values, e.g. for a ticket: its
-   * workflow, its title as the task and its path in the ticket field. The person
-   * can still change all of it, also choose another workflow; the values then fill in its fields of
-   * the same name.
+   * `workflows`: the ones to choose from. `prefill`: start with this one (by name or path) and
+   * these values: the ticket's title as the task and its path in the ticket field. The person can
+   * still change all of it, also choose another workflow; the values then fill in its fields of the
+   * same name.
    */
-  constructor(workflows: WorkflowInfo[], onSubmit: (req: NewRunRequest) => void, onClose: () => void, prefill?: { workflow?: string; inputs?: Record<string, string> }) {
+  constructor(workflows: WorkflowInfo[], onSubmit: (req: StartTicketRequest) => void, onClose: () => void, prefill?: { workflow?: string; inputs?: Record<string, string> }) {
     this.workflows = workflows;
     this.onSubmit = onSubmit;
     this.onClose = onClose;
@@ -382,7 +382,7 @@ export class NewRunDialog implements Dialog {
     lines.push("");
     if (this.starting) lines.push(c.orange("Starting … (creating the worktree)"));
     lines.push(c.gray(this.starting ? "esc close (the run still starts)" : "←→ select workflow · tab/↑↓ field · ⏎ next/start · esc cancel"));
-    return box(lines.map((l) => ` ${l}`), w, { border: c.lightBlue, title: c.white("New run") });
+    return box(lines.map((l) => ` ${l}`), w, { border: c.lightBlue, title: c.white("Start ticket") });
   }
 }
 

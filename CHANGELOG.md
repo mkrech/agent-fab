@@ -8,9 +8,11 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 - Added: the workflow `quick-ticket` for small tickets: implement, checks with fix loop, resolve, no review
 - Added: the workflow `thorough-ticket` for tickets where a mistake is expensive: two independent reviews, both against the acceptance criteria
 - Added: the workflow `versions-ticket`, which builds a ticket version by version within a time budget and resolves it once an audit finds every acceptance criterion met
-- Changed: the autopilot halts at a run that ended without resolving its ticket, instead of merging it as done
 - Added: `internal.stage_changed` for conditions: true if the previous stage changed files
+- Changed: the autopilot halts at a run that ended without resolving its ticket, instead of merging it as done
 - Changed: the agent stages of `implement-ticket` and of the update (`u`) have a timeout: 60 minutes to implement, 30 to fix, resolve conflicts or review. Time in which a question waits for you does not count
+- Changed: the demo starts its tickets with different workflows, and one of its agents asks a question
+- Removed: `N` and the eight workflows without a ticket (`quick`, `bugfix`, `feature`, `create-plan`, `create-plan-from-task`, `implement-plan`, `versions`, `goal`): every run has a ticket now. Instead of `quick` there is `quick-ticket`, instead of `versions` and `goal` `versions-ticket`, and instead of a plan you cut tickets in the chat (see "From spec to code" in docs/backlog.md). Copies in `.board/workflows/` stay where they are but can no longer be started, unless they read `{{ inputs.ticket }}`. Finish interrupted runs of the bundled ones before you update: without their file they can only be merged or discarded, not resumed, updated (`u`) or delivered (`p`)
 - Fixed: a review that changed files itself was approved without another check. `implement-ticket` and the update now run the checks and the review again. Repos with their own copy from `agent-fab init` keep the old flow until they take over the new file
 - Fixed: a ticket run whose last stage could not set the ticket to resolved ended as successful; it now fails
 - Fixed: a review that ends without a verdict is repeated instead of sending the run back to implement

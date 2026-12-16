@@ -1,12 +1,13 @@
 // Demo mode: simulated pi sessions and commands, so you can try the board without tokens. The demo
-// repo has a backlog; the board starts some of its tickets the way s does, and one run without a ticket.
+// repo has a backlog; the board starts some of its tickets the way s does.
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BACKLOG_DIR, TICKET_WORKFLOW } from "./board/backlog.ts";
-import { BUNDLED_WORKFLOWS, RunManager } from "./board/manager.ts";
+import { BACKLOG_DIR } from "./board/backlog.ts";
+import { RunManager } from "./board/manager.ts";
 import { ticketMarkdown, titleSlug } from "./board/new-ticket.ts";
+import { workflowOf } from "./board/ticket-workflow.ts";
 import type { Executors, LlmSession, LlmSessionOptions, RunState } from "./engine/types.ts";
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -23,29 +24,32 @@ const rand = (min: number, max: number) => min + Math.floor(Math.random() * (max
 const FILES = ["src/middleware/rateLimit.ts", "src/routes/auth.ts", "src/lib/redis.ts", "test/rateLimit.test.ts", "src/config.ts"];
 
 function answerFor(prompt: string, nodeId: string): string {
+  // versions-ticket: the audit answers with its own labels
+  if (nodeId === "audit") {
+    return Math.random() < 0.5
+      ? `Every criterion is met and proven.\n\n{"outcome": "succeeded", "preferred_next_label": "Ticket done", "context_updates": {"goal_status": "complete", "next_version": ""}}`
+      : `One criterion is still open.\n\n{"outcome": "succeeded", "preferred_next_label": "Next version", "context_updates": {"goal_status": "incomplete", "next_version": "a test for the edge case"}}`;
+  }
   if (prompt.includes("## Routing")) {
     const approve = Math.random() < 0.65;
     return approve
       ? `The changes cover the plan, tests are in place.\n\n{"outcome": "succeeded", "preferred_next_label": "Approve"}`
       : `Two things are still missing: the Retry-After header and a test for the edge case.\n\n{"outcome": "succeeded", "preferred_next_label": "Changes", "context_updates": {"review_notes": "Retry-After header missing; test for exactly reaching the limit missing"}}`;
   }
-  if (nodeId === "plan") {
-    return "1. Create rateLimit middleware in src/middleware\n2. Limits per IP and per user, values from the configuration\n3. Redis as storage, in-memory fallback for tests\n4. Tests for boundary values and the 429 response\n\nOpen question: should the limit be configurable per route?";
-  }
-  if (nodeId === "diagnose") {
-    return "Cause: parseConfig loses nested values because Object.assign only copies shallowly. Reproduction: test/config.nested.test.ts fails. Plan: use deepMerge.";
-  }
   return "Done. Changes are in the worktree, the tests pass locally.";
 }
 
 class DemoSession implements LlmSession {
   private readonly options: LlmSessionOptions;
+  private question: DemoQuestion | undefined;
   private abortController = new AbortController();
   private tokens = 0;
   private cost = 0;
 
-  constructor(options: LlmSessionOptions) {
+  /** `question`: the agent asks it once, as an extension's dialog would */
+  constructor(options: LlmSessionOptions, question?: DemoQuestion) {
     this.options = options;
+    this.question = question;
   }
 
   async prompt(text: string) {
@@ -59,6 +63,13 @@ class DemoSession implements LlmSession {
       if (signal.aborted) return { text: "", aborted: true };
       log({ kind: "text", text: `${word} `, append: true });
       await sleep(rand(20, 70), signal);
+    }
+    if (this.question) {
+      const { title, options } = this.question;
+      this.question = undefined;
+      const answer = await this.options.onUiRequest({ id: `demo-${this.options.runId}`, method: "select", title, options });
+      if (signal.aborted) return { text: "", aborted: true };
+      log({ kind: "info", text: `(demo) answer: ${answer.value ?? "none"}` });
     }
     for (let i = 0; i < steps; i++) {
       if (signal.aborted) return { text: "", aborted: true };
@@ -102,10 +113,11 @@ class DemoSession implements LlmSession {
 /** Simulated executors of the demo (exported for tests) */
 export function demoExecutors(run: RunState): Executors {
   let commandRuns = 0;
+  const asks = TICKETS.find((t) => t.question && run.inputs.ticket?.endsWith(`-${titleSlug(t.title)}.md`))?.question;
   return {
     async openSession(options) {
       await sleep(300);
-      return new DemoSession({ ...options, model: options.model ?? "claude-sonnet-4-5" });
+      return new DemoSession({ ...options, model: options.model ?? "claude-sonnet-4-5" }, options.nodeId === "implement" && (run.visits.implement ?? 0) <= 1 ? asks : undefined);
     },
     async runCommand(options) {
       // the delivery as PR/MR (p): pretend to push, open a request and see a green CI
@@ -132,7 +144,7 @@ export function demoExecutors(run: RunState): Executors {
         output += `${JSON.stringify(routing)}\n`;
         return { exitCode: 0, output, timedOut: false };
       }
-      // implement-ticket's resolve node: the demo has no branch, so the ticket changes with the merge (m)
+      // the workflow's resolve node: the demo has no branch, so the ticket changes with the merge (m)
       if (/Status resolved/.test(options.script) && run.inputs.ticket) {
         const output = `Ticket ${run.inputs.ticket}: Status resolved (demo: written when you merge with m)\n`;
         options.onOutput(output);
@@ -167,6 +179,11 @@ export function demoExecutors(run: RunState): Executors {
   };
 }
 
+interface DemoQuestion {
+  title: string;
+  options: string[];
+}
+
 interface DemoTicket {
   feature: string;
   title: string;
@@ -174,6 +191,10 @@ interface DemoTicket {
   criteria: string[];
   status?: string;
   blockedBy?: string[];
+  /** Its Workflow: line; without, implement-ticket */
+  workflow?: string;
+  /** The agent asks this while it implements, so the board also shows a line that waits for you */
+  question?: DemoQuestion;
   /** Status resolved, every criterion ticked */
   done?: true;
   /** Started by the demo itself, this many ms after the board opens */
@@ -181,7 +202,7 @@ interface DemoTicket {
 }
 
 /**
- * The demo repo's backlog: done tickets, tickets the demo starts with implement-ticket (as s does),
+ * The demo repo's backlog: done tickets, tickets the demo starts with their workflow (as s does),
  * ready ones left for s, one blocked and one waiting. Numbers follow the order within the feature.
  */
 const TICKETS: DemoTicket[] = [
@@ -204,6 +225,7 @@ const TICKETS: DemoTicket[] = [
     title: "Rate limit middleware for the auth endpoints",
     what: "Count requests per IP and per user and answer 429 over the limit.",
     criteria: ["429 over the limit", "tests for exactly reaching the limit"],
+    workflow: "thorough-ticket",
     startAfter: 0,
   },
   {
@@ -218,6 +240,7 @@ const TICKETS: DemoTicket[] = [
     title: "Document the limits in the API reference",
     what: "A section on the limits and the 429 response.",
     criteria: ["section in docs/api.md"],
+    workflow: "quick-ticket",
   },
   {
     feature: "cli",
@@ -231,6 +254,7 @@ const TICKETS: DemoTicket[] = [
     title: "Add --verbose flag to the run command",
     what: "Print each step of the run command with --verbose.",
     criteria: ["--verbose and -v", "test for the output"],
+    question: { title: "Where should --verbose print to?", options: ["stderr, so pipes stay clean", "stdout"] },
     startAfter: 700,
   },
   {
@@ -245,6 +269,7 @@ const TICKETS: DemoTicket[] = [
     title: "Export utility type helpers",
     what: "Export the type helpers from the package's entry point.",
     criteria: ["exported from index.ts"],
+    workflow: "quick-ticket",
   },
   {
     feature: "cli",
@@ -255,13 +280,17 @@ const TICKETS: DemoTicket[] = [
   },
 ];
 
-/** A run without a ticket, so the board also shows a gate (Pending) */
-const FREE_RUN = { workflow: "feature.dot", title: "Migrate to React Router v7", delay: 2100 };
+interface DemoStart {
+  path: string;
+  title: string;
+  workflow?: string;
+  startAfter: number;
+}
 
 /** Write the demo tickets into the repo; returns the paths (relative) of those to start, with their delay */
-export function seedDemoBacklog(repo: string): { path: string; title: string; startAfter: number }[] {
+export function seedDemoBacklog(repo: string): DemoStart[] {
   const numbers = new Map<string, number>();
-  const starts: { path: string; title: string; startAfter: number }[] = [];
+  const starts: DemoStart[] = [];
   for (const t of TICKETS) {
     const n = (numbers.get(t.feature) ?? 0) + 1;
     numbers.set(t.feature, n);
@@ -269,12 +298,12 @@ export function seedDemoBacklog(repo: string): { path: string; title: string; st
     const dir = join(repo, BACKLOG_DIR, t.feature, "issues");
     mkdirSync(dir, { recursive: true });
     const path = join(BACKLOG_DIR, t.feature, "issues", `${number}-${titleSlug(t.title)}.md`);
-    let text = ticketMarkdown(number, { feature: t.feature, title: t.title, what: t.what, criteria: t.criteria, ...(t.blockedBy ? { blockedBy: t.blockedBy } : {}) });
+    let text = ticketMarkdown(number, { feature: t.feature, title: t.title, what: t.what, criteria: t.criteria, ...(t.blockedBy ? { blockedBy: t.blockedBy } : {}), ...(t.workflow ? { workflow: t.workflow } : {}) });
     const status = t.done ? "resolved" : t.status;
     if (status) text = text.replace("**Status:** ready-for-agent", `**Status:** ${status}`);
     if (t.done) text = text.replaceAll("- [ ]", "- [x]");
     writeFileSync(join(repo, path), text);
-    if (t.startAfter !== undefined) starts.push({ path, title: `${number}: ${t.title}`, startAfter: t.startAfter });
+    if (t.startAfter !== undefined) starts.push({ path, title: `${number}: ${t.title}`, ...(t.workflow ? { workflow: t.workflow } : {}), startAfter: t.startAfter });
   }
   return starts;
 }
@@ -287,14 +316,14 @@ export function resolveDemoTicket(file: string): void {
 }
 
 /**
- * The demo has no git: a merge of an implement-ticket run sets its ticket to resolved here, which
- * a real run does on its branch (resolve node) and the merge brings into the base branch.
+ * The demo has no git: a merge of a run that went through its resolve node sets the ticket to
+ * resolved here, which a real run does on its branch and the merge brings into the base branch.
  */
 class DemoManager extends RunManager {
   override async merge(id: string): Promise<void> {
     const state = this.list().find((r) => r.id === id);
     await super.merge(id);
-    if (state?.workflowName === TICKET_WORKFLOW && state.inputs.ticket) resolveDemoTicket(join(this.repo, state.inputs.ticket));
+    if (state?.inputs.ticket && state.history.some((h) => h.nodeId === "resolve" && h.status === "succeeded")) resolveDemoTicket(join(this.repo, state.inputs.ticket));
   }
 }
 
@@ -304,10 +333,8 @@ export function createDemoManager(): RunManager {
   mkdirSync(repo);
   const starts = seedDemoBacklog(repo);
   const manager = new DemoManager({ repo, noGit: true, executors: demoExecutors });
-  const ticketWorkflow = join(BUNDLED_WORKFLOWS, "implement-ticket.dot");
   for (const s of starts) {
-    setTimeout(() => void manager.createRun(ticketWorkflow, s.title, { task: s.title, ticket: s.path }), s.startAfter);
+    setTimeout(() => void manager.createRun(workflowOf(s, manager.listWorkflows()).path, s.title, { task: s.title, ticket: s.path }), s.startAfter);
   }
-  setTimeout(() => void manager.createRun(join(BUNDLED_WORKFLOWS, FREE_RUN.workflow), FREE_RUN.title, { task: FREE_RUN.title }), FREE_RUN.delay);
   return manager;
 }

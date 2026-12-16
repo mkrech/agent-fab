@@ -1,5 +1,5 @@
 // Update: brings a finished run up to date with its base branch before it is merged. A building
-// block, not a workflow of its own (it is in lib/, so the "New Run" dialog does not list it).
+// block, not a workflow of its own (it is in lib/, so no ticket can name it).
 // agent-fab runs it when you press u on a finished run, or when m finds that the base
 // branch moved since the run started (merging stale work could break what landed meanwhile).
 //

@@ -91,14 +91,14 @@ describe("RunManager with git", () => {
     assert.ok(mini, "workflow from .board/workflows is found");
     assert.deepEqual(mini.inputs, ["task"]);
     assert.ok(workflows.some((w) => w.bundled), "examples are included too");
-    assert.ok(workflows.some((w) => w.bundled && w.name === "Quick"), "examples that were not copied stay visible");
+    assert.ok(workflows.some((w) => w.bundled && w.name === "QuickTicket"), "examples that were not copied stay visible");
 
     // Copying an example into the repo removes the bundled one with the same name from the list
-    writeFileSync(join(repo, ".board", "workflows", "quick.dot"), readFileSync(join(BUNDLED_WORKFLOWS, "quick.dot")));
-    const after = manager.listWorkflows().filter((w) => w.name === "Quick");
+    writeFileSync(join(repo, ".board", "workflows", "quick-ticket.dot"), readFileSync(join(BUNDLED_WORKFLOWS, "quick-ticket.dot")));
+    const after = manager.listWorkflows().filter((w) => w.name === "QuickTicket");
     assert.equal(after.length, 1);
     assert.equal(after[0]?.bundled, false);
-    rmSync(join(repo, ".board", "workflows", "quick.dot"));
+    rmSync(join(repo, ".board", "workflows", "quick-ticket.dot"));
 
     const state = await manager.createRun(mini.path, "Feature X", { task: "Feature X" });
     assert.equal(state.branch, `run/${state.id}`);
@@ -794,7 +794,7 @@ describe("RunManager with git", () => {
     roots.push(root);
     git(root, "init", "-q");
     const manager = new RunManager({ repo: root, executors: fakeExecutors });
-    const quick = manager.listWorkflows().find((w) => w.name === "Quick")!;
+    const quick = manager.listWorkflows().find((w) => w.name === "QuickTicket")!;
     await assert.rejects(manager.createRun(quick.path, "Z", { task: "Z" }), /no commit yet/);
   });
 });
