@@ -26,9 +26,10 @@ function answers(state: RunState, stages: StageRecord[], title: string): string[
   });
 }
 
+/** Long enough for a review's notes: the next review has to see all that was asked for */
 function formatValue(value: unknown): string {
   const s = typeof value === "string" ? value : JSON.stringify(value);
-  return clip(s.replace(/\s+/g, " "), 300);
+  return clip(s.replace(/\s+/g, " "), 4000);
 }
 
 /**

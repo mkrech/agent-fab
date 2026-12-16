@@ -13,7 +13,7 @@ Each round costs another build and two reviews, so the agent must get everything
 - What you saw lose or corrupt data, open a security hole, or crash or give a wrong result on input a user can well give, is a required change now, not a note. Do not weigh it down because the program is small or has one user.
 - What needs far-fetched input and does no lasting damage is no required change. Leave it out or mention it in one line.
 
-If the stages above show an earlier code review, this is a later round: `git log --oneline` has a commit for each `implement`. First check that what the earlier review asked for is fixed, then what the last commit changed, and run the program once more. Ask for something new only if it does the damage named above.
+If the stages above show an earlier code review (`second_review`) with a verdict, Approve or Changes, this is a later round. First check that what it asked for is fixed (its `second_review_notes` are above), then everything that changed since: `git log --oneline` has a commit for each stage that changed files. Run the program once more. Ask for something new only if it does the damage named above.
 
 Change nothing in the repo, not even for a moment: to see what happens when code is different, change a copy outside it, without its `.git`, which would still belong to this run. What running the program left in the repo (`git status --short`) you remove again, otherwise it counts as a change and everything is checked anew. Do not ask for changes that are only a matter of taste.
 

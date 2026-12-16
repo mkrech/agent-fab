@@ -5,6 +5,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 ## [Unreleased]
 
 - Changed: the code review of `thorough-ticket` names everything that does damage in the first round instead of noting some of it as unimportant, and leaves far-fetched input alone. In later rounds both reviews look at what changed since, not at everything again
+- Fixed: a new session, such as a later review's, saw only the first 300 characters of what an earlier stage had noted (`review_notes` and other `context_updates`), often not even the second point of a list; now it is 4000
 - Fixed: a review that tried how the tests react to broken code did so in the run's worktree; an interruption at that moment could have left the broken code there. The reviews and the audit of all workflows now use a copy outside it
 
 ## [0.16.5] - 2026-12-16
