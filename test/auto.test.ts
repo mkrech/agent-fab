@@ -239,6 +239,13 @@ describe("AutoPilot", () => {
     const limited = await pilot.preview("feat", { maxTickets: 1 });
     assert.deepEqual([limited.order.map((t) => t.number), limited.beyond, limited.skipped.map((s) => s.number)], [["01"], ["02"], ["03", "04"]]);
     assert.match(describePlan(limited).join("\n"), /^Over the limit of 1, not run either: 02$/m);
+    // in pi and opencode the plan is a text that may not scroll: not a line for every ticket that is not ready
+    const many = Array.from({ length: 40 }, () => limited.skipped[0]!);
+    const beyond = Array.from({ length: 12 }, (_, i) => String(i + 50));
+    const text = describePlan({ ...limited, skipped: many, beyond });
+    assert.ok(text.length < 20, `${text.length} lines`);
+    assert.ok(text.includes("  and 30 more"));
+    assert.ok(text.includes("Over the limit of 1, not run either: 50, 51, 52, 53, 54, 55, 56, 57, 58, 59 and 2 more"));
     assert.match(describePlan(plan).join("\n"), /^ {2}01 A\n {2}02 B · quick-ticket\nNot run:\n {2}03 C: no workflow slow-ticket; there are [^\n]*\n {2}04 D: blocked by 03 \(skipped\)$/m);
     const pass = await settled(pilot, await pilot.start("feat"));
     assert.deepEqual(pass.tickets.map((t) => `${t.number} ${t.result}`), ["01 merged", "02 merged", "03 skipped", "04 skipped"]);

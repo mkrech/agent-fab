@@ -673,9 +673,10 @@ export class AutopilotDialog implements Dialog {
   private list(width: number): string[] {
     const { order, skipped, beyond, maxTickets } = this.plan;
     const number = Math.max(...[...order, ...skipped].map((t) => t.number.length)) + 2;
-    const workflow = Math.min(Math.floor(width / 3), Math.max(...order.map((t) => t.workflow?.length ?? 0)));
+    const workflows = order.map((t) => sanitize(t.workflow ?? ""));
+    const workflow = Math.min(Math.floor(width / 3), Math.max(...workflows.map((name) => name.length)));
     const title = Math.max(8, width - number - (workflow > 0 ? workflow + 2 : 0));
-    const lines = order.map((t) => `${c.gray(fit(t.number, number))}${c.white(fit(sanitize(t.title), title))}${workflow > 0 ? `  ${c.gray(fit(t.workflow ?? "", workflow))}` : ""}`);
+    const lines = order.map((t, i) => `${c.gray(fit(t.number, number))}${c.white(fit(sanitize(t.title), title))}${workflow > 0 ? `  ${c.gray(fit(workflows[i]!, workflow))}` : ""}`);
     if (skipped.length > 0) {
       lines.push("", c.gray("Not run:"));
       for (const s of skipped) {
@@ -692,8 +693,10 @@ export class AutopilotDialog implements Dialog {
     const inner = w - 4;
     const gray = (text: string) => wrapText(text, inner).map((l) => c.gray(l));
     const n = plan.order.length;
+    const chosen = plan.only?.length;
+    const count = chosen === undefined ? `${n}` : chosen > n ? `${n} of ${chosen} chosen` : `${n} chosen`;
     const head = [
-      ...wrapText(c.bold(c.white(`${n}${plan.only ? " chosen" : ""} ticket${n === 1 ? "" : "s"}, one after another · at most ${plan.hours} h`)), inner),
+      ...wrapText(c.bold(c.white(`${count} ticket${(chosen ?? n) === 1 ? "" : "s"}, one after another · at most ${plan.hours} h`)), inner),
       ...gray(`onto a new branch auto/${plan.feature}-<date> from ${plan.from}; ${plan.from} stays as it is`),
     ];
     const list = this.list(inner);
@@ -725,8 +728,8 @@ export class AutopilotDialog implements Dialog {
     this.scroll = Math.min(this.scroll, Math.max(0, list.length - page));
     const below = list.length - this.scroll - page;
     const more = [this.scroll > 0 ? `↑ ${this.scroll}` : "", below > 0 ? `↓ ${below}` : ""].filter(Boolean).join(" · ");
-    const shown = [...list.slice(this.scroll, this.scroll + page), more ? c.darkGray(`${more} more`) : ""];
-    return this.frame([...top, ...gap, ...shown, ...gap, ...bottom, ...gap, c.gray(`${keys} · ↑↓ scroll`)], w);
+    const shown = [...list.slice(this.scroll, this.scroll + page), ...(more ? [c.darkGray(`${more} more`)] : [])];
+    return this.frame([...top, ...gap, ...shown, ...gap, ...bottom, ...gap, c.gray(more ? `${keys} · ↑↓ scroll` : keys)], w);
   }
 
   private frame(lines: string[], width: number): string[] {

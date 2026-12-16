@@ -301,6 +301,9 @@ export function emptyPass(p: AutoPass): boolean {
   return !p.closed && p.status !== "running" && !p.tickets.some((t) => t.result === "merged");
 }
 
+/** How many skipped tickets describePlan tells the reasons of */
+const MOST_SKIPPED = 10;
+
 /** "48, 49, 50 and 12 more" */
 export function someNumbers(numbers: readonly string[], most = 10): string {
   return numbers.length > most ? `${numbers.slice(0, most).join(", ")} and ${numbers.length - most} more` : numbers.join(", ");
@@ -308,7 +311,9 @@ export function someNumbers(numbers: readonly string[], most = 10): string {
 
 /** The plan of a pass in words, for the confirmation before it starts in pi or opencode (the board: AutopilotDialog) */
 export function describePlan(plan: AutoPreview): string[] {
-  const skipped = plan.skipped.map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
+  // a feature may have any number of tickets that are not ready, and this text does not scroll everywhere
+  const skipped = plan.skipped.slice(0, MOST_SKIPPED).map((s) => `  ${s.number} ${s.title}: ${s.reason}`);
+  if (plan.skipped.length > MOST_SKIPPED) skipped.push(`  and ${plan.skipped.length - MOST_SKIPPED} more`);
   return [
     `Autopilot over ${plan.feature}${plan.only ? `, only the ${plan.only.length} chosen ticket(s)` : ""}, one ticket after another (if each succeeds):`,
     ...plan.order.map((t) => `  ${t.number} ${t.title}${t.workflow ? ` · ${t.workflow}` : ""}`),

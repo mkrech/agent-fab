@@ -42,6 +42,7 @@ describe("the autopilot's start dialog", () => {
     const text = open(plan({ only: ["aoc/38", "aoc/39", "aoc/40"], replaces: { id: "p1", branch: "auto/aoc-1" } })).show().join("\n");
     assert.match(text, /3 chosen tickets, one after another/);
     assert.match(text, /Pass p1 merged no ticket: it is discarded first \(its branch auto\/aoc-1 is/);
+    assert.match(open(plan({ only: ["aoc/37", "aoc/38", "aoc/39", "aoc/40"] })).show().join("\n"), /3 of 4 chosen tickets, one/, "one of them cannot run");
     assert.match(open(plan({ order: days(1, 1) })).show().join("\n"), /│ 1 ticket, one/);
   });
 
@@ -75,6 +76,7 @@ describe("the autopilot's start dialog", () => {
         assert.ok(lines.every((l) => visibleWidth(l) === visibleWidth(lines[0]!) && visibleWidth(l) <= width), `${width}×${height}`);
         assert.match(lines.at(-2)!, /y start · n cancel/, `${width}×${height}`);
         assert.match(lines.join("\n"), /Day 1 /, `${width}×${height}`);
+        assert.equal(/↑↓/.test(lines.at(-2)!), /↓ \d+ more/.test(lines.join("\n")), `${width}×${height}: the key only if there is more`);
       }
     }
   });
@@ -84,6 +86,11 @@ describe("the autopilot's start dialog", () => {
     const text = open(p).show(100, 11).join("\n");
     assert.match(text, /Pass p1 merged no ticket/);
     assert.doesNotMatch(text, /Halts at/);
+  });
+
+  it("draws no control characters from a ticket", () => {
+    const p = plan({ order: [{ ...ticket(1, "A\x1b[31m title"), workflow: "quick\x1b[31m-ticket" }], skipped: [{ ...ticket(2), reason: "no workflow \x1b[31mx", kind: "elsewhere" }] });
+    assert.ok(open(p).dialog.render(120, 40).every((l) => !l.includes("\x1b[31m")));
   });
 
   it("starts with y only: j moves down here", () => {
