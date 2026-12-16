@@ -568,6 +568,36 @@ describe("WorkflowRunner", () => {
       assert.match(rec.prompts[0]!.text, /Context from the run so far[\s\S]*Stages so far/);
     });
 
+    it("hands over both reviews again after two interruptions, with the session resumed, lost or never saved", async () => {
+      const source = `digraph R { graph [goal="x"] start [shape=Mdiamond] exit [shape=Msquare]
+        build  [prompt="build", thread_id="impl", fidelity="full"]
+        first  [prompt="first"]
+        second [prompt="second"]
+        rework [prompt="rework", thread_id="impl", fidelity="full"]
+        start -> build -> first -> second -> rework -> exit }`;
+      const llm = { first: ["criterion 2 open"], second: ["leaks a handle"] };
+      for (const session of ["resumed", "lost", "none"]) {
+        const { runner, state, rec } = setup(source, { llm, hang: ["rework"] });
+        const next = (hang: string[]) => {
+          const mock = mockExecutors({ hang }, () => state.currentNode ?? "", { resumable: session === "resumed" });
+          return { runner: new WorkflowRunner(loadWorkflowSource(source).workflow!, state, mock.executors), rec: mock.rec };
+        };
+        const interrupt = async (run: { runner: WorkflowRunner; rec: Recorder }) => {
+          const done = run.runner.run();
+          await waitFor(() => run.rec.prompts.at(-1)?.nodeId === "rework");
+          await run.runner.cancel();
+          await done;
+          state.status = "interrupted";
+          if (session === "none") delete state.threads!.impl!.resume;
+        };
+        await interrupt({ runner, rec });
+        await interrupt(next(["rework"]));
+        const last = next([]);
+        assert.equal((await last.runner.run()).status, "succeeded", state.error);
+        assert.match(last.rec.prompts[0]!.text, /criterion 2 open[\s\S]*leaks a handle/, session);
+      }
+    });
+
     it("keeps counting tokens and costs where the run stopped, with its thread session resumed or lost", async () => {
       for (const resumable of [true, false]) {
         // implement used 100 in the thread impl before the interruption in fix

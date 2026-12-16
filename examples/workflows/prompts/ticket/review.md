@@ -7,6 +7,6 @@ Your part is whether the ticket is done. Another review after you looks for bugs
 3. Check the tests: would they fail if the behaviour broke? Is a case missing that a criterion names or implies?
 4. Check that only this ticket was built, and that what the ticket says beside the criteria holds, too.
 
-Change nothing yourself. Go through all criteria even if an early one fails: the agent gets your findings once, together with those of the other review.
+Change nothing yourself, and remove what your own runs left in the repo (`git status --short`). Go through all criteria even if an early one fails: the agent gets your findings once, together with those of the other review.
 
 Choose the label Approve only if every criterion is met and proven and you found nothing that must change. Otherwise choose Changes and list all required changes in context_updates.review_notes, each with its file and what is wrong.

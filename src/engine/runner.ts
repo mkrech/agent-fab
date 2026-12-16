@@ -462,15 +462,16 @@ export class WorkflowRunner {
     const previous = [...this.state.history].reverse().find((s) => s.next === nodeId);
     if (previous) this.incoming = outgoing(this.workflow, previous.nodeId).find((e) => e.to === nodeId);
 
-    // If a thread points at the cancelled stage, reset it to the stage before: the delta block
-    // then repeats what has happened since (pi may lose a cancelled message)
+    // If a thread points at the cancelled stage, reset it to its last one that ended: the delta
+    // block then repeats what has happened since (pi may lose a cancelled message)
     const lastIndex = this.state.history.length - 1;
     for (const [key, info] of Object.entries(this.state.threads ?? {})) {
       if (info.lastIndex !== lastIndex) continue;
       let before = -1;
       for (let i = lastIndex - 1; i >= 0; i--) {
-        const n = this.workflow.nodes.get(this.state.history[i]!.nodeId);
-        if (n && this.threadKeyOf(n) === key) {
+        const earlier = this.state.history[i]!;
+        const n = this.workflow.nodes.get(earlier.nodeId);
+        if (n && earlier.status !== "cancelled" && this.threadKeyOf(n) === key) {
           before = i;
           break;
         }
@@ -981,7 +982,8 @@ export class WorkflowRunner {
       // new session; after a lost thread session, as in Fabro, with a detailed summary
       const house = innermostHouse(node);
       const sub = house ? { name: this.workflow.subflows?.get(house)?.name ?? house, goal: this.templateScope(true, node).goal ?? this.state.goal } : undefined;
-      head.push(buildPreamble(this.state, resumeToken ? "summary:high" : fidelity, sub, resumeToken ? (saved?.lastIndex ?? stageIndex) + 1 : undefined));
+      const since = saved && saved.lastIndex >= 0 ? saved.lastIndex + 1 : undefined;
+      head.push(buildPreamble(this.state, resumeToken ? "summary:high" : fidelity, sub, since));
     } else {
       // everything since this thread's last stage (also across a restart)
       const delta = buildDelta(this.state, (saved?.lastIndex ?? stageIndex) + 1, stageIndex);

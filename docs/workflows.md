@@ -71,7 +71,7 @@ Edges choose the next stage with `condition=`, e.g. `checks -> exit [condition="
 | `outcome`, `preferred_label` | outcome and chosen label of the previous stage |
 | `context.KEY` (or `KEY`) | a value in the run's context, e.g. set by `context_updates` |
 | `internal.stage_changed` | true if the previous stage changed files (agent-fab); e.g. to check again after a review that did: `review -> checks [condition="preferred_label!=Changes && internal.stage_changed", weight=2]` |
-| `internal.label.NODE` | the label the stage NODE chose last, empty if none (agent-fab); lets a later stage's edge depend on it, e.g. after two reviews in a row: `second_review -> implement [condition="preferred_label && internal.label.review!=Approve", weight=3]` |
+| `internal.label.NODE` | the label the stage NODE chose last, empty if none (agent-fab); lets a later stage's edge depend on it, e.g. after two reviews in a row: `second_review -> implement [condition="internal.label.review!=Approve", weight=3]` |
 | other `internal.*` | budget and versions, see [Versions and time budget](#versions-and-time-budget) |
 
 | Operator | Compares |

@@ -46,7 +46,7 @@ digraph ThoroughTicket {
     review -> second_review [label="Changes", weight=1]
 
     // the first review asked for changes: back with both, whatever the second one says
-    second_review -> implement     [condition="preferred_label && internal.label.review!=Approve", weight=3]
+    second_review -> implement     [condition="outcome!=failed && internal.label.review!=Approve || preferred_label && internal.label.review!=Approve", weight=3]
     second_review -> checks        [condition="preferred_label!=Changes && internal.stage_changed", weight=2]
     second_review -> second_review [condition="outcome=failed && !preferred_label"]
     second_review -> resolve       [label="Approve"]

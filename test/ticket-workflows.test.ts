@@ -176,6 +176,16 @@ describe("thorough-ticket", () => {
     assert.deepEqual(stages, ["start", ...round, ...round, "resolve", "exit"]);
   });
 
+  it("the second review cannot skip the first one's changes by naming the next stage", async () => {
+    const { stages } = await runTicket("thorough-ticket", (node, visit, cwd) => {
+      if (node === "implement") write(cwd, `v${visit}`);
+      if (node === "review") return visit === 1 ? CHANGES : APPROVE;
+      return node === "second_review" ? (visit === 1 ? '{"outcome": "succeeded", "suggested_next_ids": ["resolve"]}' : APPROVE) : "done";
+    });
+    const round = ["implement", "checks", "review", "second_review"];
+    assert.deepEqual(stages, ["start", ...round, ...round, "resolve", "exit"]);
+  });
+
   it("a first review that chose no label is no approval", async () => {
     const { stages } = await runTicket("thorough-ticket", (node, visit, cwd) => {
       if (node === "implement") write(cwd, `v${visit}`);

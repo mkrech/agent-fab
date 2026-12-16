@@ -6,7 +6,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 
 - Changed: the two reviews of `thorough-ticket` share the work. The first checks the acceptance criteria and their tests, the second the code (bugs, security, design), and it runs the program like a hostile user to break it. Both always run, and `implement` gets the findings of both in one go; so far the second one ran only once the first had approved. A copy in `.board/workflows` stays as it is
 - Added: `internal.label.NODE` in a workflow's conditions: the label a stage chose last, for an edge further on
-- Fixed: when several stages answered since an agent's last turn, it got only the last answer, and a long one without its end, where a review's notes are
+- Fixed: when several stages answered since an agent's last turn, it got only the last answer, and a long one without its end, where a review's notes are. After a second interruption of the same stage, it got none of the answers again
 
 ## [0.16.4] - 2026-12-16
 
