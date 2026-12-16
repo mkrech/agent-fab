@@ -4,7 +4,7 @@
 
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { elapsedOf } from "../engine/runner.ts";
+import { workedMs } from "../engine/runner.ts";
 import type { RunState, RunStats } from "../engine/types.ts";
 import type { AutoPass } from "./auto.ts";
 import { BOARD_DIR } from "./manager.ts";
@@ -38,18 +38,12 @@ export function closedAs(run: RunState | undefined): RunState["closed"] {
   return run?.closed ?? (run?.merged ? "merged" : undefined);
 }
 
-/** How long a closed run worked: without the time it lay interrupted; from start to end if an older run did not count it */
-export function workedMs(run: RunState): number | undefined {
-  const active = elapsedOf(run, 0);
-  if (active > 0) return active;
-  return run.finishedAt !== undefined ? run.finishedAt - run.createdAt : undefined;
-}
-
 /** What the list shows of the run that did a ticket, after it left the board */
 export interface PastRun {
   id: string;
   startedAt: number;
-  workedMs?: number;
+  /** Without the time it lay interrupted */
+  workedMs: number;
   stats: RunStats;
 }
 
@@ -106,8 +100,7 @@ export class SavedRuns {
       const as = closedAs(run);
       if (!run || !as) continue;
       const ticket = as === "discarded" ? undefined : run.inputs?.ticket;
-      const worked = workedMs(run);
-      const past = { id, startedAt: run.createdAt, ...(worked !== undefined ? { workedMs: worked } : {}), stats: run.stats ?? { tokens: 0, cost: 0 } };
+      const past = { id, startedAt: run.createdAt, workedMs: workedMs(run, run.updatedAt ?? run.createdAt), stats: run.stats ?? { tokens: 0, cost: 0 } };
       this.closed.set(id, { ...(ticket ? { ticket } : {}), at: run.finishedAt ?? run.updatedAt ?? 0, past });
     }
     const dir = join(this.repo, BOARD_DIR, "auto");

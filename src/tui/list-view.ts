@@ -126,8 +126,10 @@ export function buildRows(input: ListInput): ListRow[] {
   blocks.sort((a, b) => Number(b.active) - Number(a.active) || a.feature.localeCompare(b.feature));
 
   const mergedBy = (t: Ticket) => {
-    const inPass = mergedIn.get(t.id);
-    const past = inPass || isDone(t) ? input.pastRun?.(t.path, inPass?.run) : undefined;
+    const merged = mergedIn.get(t.id);
+    // a done ticket goes by the last run that did it, which may be a later one than the pass's
+    const past = (isDone(t) ? input.pastRun?.(t.path) : undefined) ?? (merged ? input.pastRun?.(t.path, merged.run) : undefined);
+    const inPass = past && merged?.run !== undefined && past.id !== merged.run ? undefined : merged;
     return { ...(inPass ? { inPass } : {}), ...(past ? { past } : {}) };
   };
 
@@ -326,16 +328,9 @@ function rowStats(row: ListRow): RunStats | undefined {
   return rowRun(row)?.stats ?? (row.kind === "ticket" ? (row.inPass?.stats ?? row.past?.stats) : undefined);
 }
 
-/**
- * When the run of a ticket started and how long it took, after the run left the list. A done ticket
- * goes by the run's file, which leaves out the time the run lay interrupted; one merged in an open
- * pass by what the pass kept, as the mean on the pass's line does
- */
-function ranAt(row: TicketRow): { startedAt?: number; tookMs?: number } {
-  const { inPass, past } = row;
-  if (past && (isDone(row.ticket) || !inPass)) return { startedAt: past.startedAt, ...(past.workedMs !== undefined ? { tookMs: past.workedMs } : {}) };
-  const tookMs = inPass ? ticketTime(inPass) : undefined;
-  return { ...(inPass?.startedAt !== undefined ? { startedAt: inPass.startedAt } : {}), ...(tookMs !== undefined ? { tookMs } : {}) };
+/** When the run of a ticket started and how long it worked, after the run left the list */
+function ranAt({ inPass, past }: TicketRow): { startedAt: number | undefined; tookMs: number | undefined } {
+  return { startedAt: inPass?.startedAt ?? past?.startedAt, tookMs: inPass?.workedMs ?? past?.workedMs ?? (inPass ? ticketTime(inPass) : undefined) };
 }
 
 /** The mean time of done tickets and what they used together, for those whose run is known */

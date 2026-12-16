@@ -1,7 +1,7 @@
 // What a run's lines say: its state, time, versions and budget, diff.
 
 import type { Column } from "../board/columns.ts";
-import { remainingOf } from "../engine/runner.ts";
+import { remainingOf, workedMs } from "../engine/runner.ts";
 import { prUrlOf } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
 import { c, formatDuration, formatRunCost, formatTokens } from "./draw.ts";
@@ -19,8 +19,9 @@ export const COLUMN_COLOR: Record<Column, (s: string) => string> = {
   merge: c.lightBlue,
 };
 
+/** ELAPSED: how long it worked, without the time it lay interrupted */
 export function elapsed(state: RunState, now: number): string {
-  return formatDuration((state.finishedAt ?? now) - state.createdAt);
+  return formatDuration(workedMs(state, now));
 }
 
 /** "v3 · ⏱12m", "stop" – empty if the run has neither versions nor a budget */

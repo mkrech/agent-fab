@@ -289,7 +289,7 @@ describe("ticket times", () => {
 
     // the run to look back at: the one the pass merged, also while its pull request is open; not one of a discarded pass
     const withRun = { ...p, status: "finished" as const, tickets: p.tickets.map((t) => ({ ...t, run: `r${t.number}` })) };
-    const pastRun = (path: string, id?: string) => ({ id: id ?? `last of ${path.slice(-7, -5)}`, startedAt: 0, stats: { tokens: 0, cost: 0 } });
+    const pastRun = (path: string, id?: string) => ({ id: id ?? `last of ${path.slice(-7, -5)}`, startedAt: 0, workedMs: 0, stats: { tokens: 0, cost: 0 } });
     const past = (closed: AutoPass["closed"], all = tickets) =>
       buildRows(input({ tickets: all, allDone: true, pastRun, passes: [{ ...withRun, ...(closed ? { closed } : {}) }] })).flatMap((r) => (r.kind === "ticket" ? [`${r.ticket.number} ${r.past?.id ?? "-"}${r.inPass ? " timed" : ""}`] : []));
     assert.deepEqual(past(undefined), ["01 r01 timed", "02 r02 timed", "03 -"]);
@@ -302,7 +302,7 @@ describe("ticket times", () => {
 describe("done tickets", () => {
   const now = Date.parse("2026-12-16T14:00:00");
   const tickets = [done("aoc", "01", "Lisp"), done("aoc", "02", "Math"), done("aoc", "03", "By hand"), ticket("aoc", "04", "Houses")];
-  const runs: Record<string, { id: string; startedAt: number; workedMs?: number; stats: { tokens: number; cost: number } }> = {
+  const runs: Record<string, { id: string; startedAt: number; workedMs: number; stats: { tokens: number; cost: number } }> = {
     "01": { id: "aaa111", startedAt: Date.parse("2026-12-14T22:13:00"), workedMs: 300_000, stats: { tokens: 407_000, cost: 0.5 } },
     "02": { id: "bbb222", startedAt: Date.parse("2026-12-16T13:42:00"), workedMs: 100_000, stats: { tokens: 1_593_000, cost: 1 } },
   };
@@ -325,11 +325,23 @@ describe("done tickets", () => {
     for (const width of [30, 45, 60, 80, 100, 110]) for (const line of show(width, true).split("\n")) assert.ok(line.length <= width, `${width}: ${line}`);
   });
 
-  it("go by the run's file, not by the pass, whose time counts interruptions; one in an open pass goes by the pass", () => {
-    const tickets = [{ id: "aoc/01", number: "01", title: "", path: "", result: "merged" as const, run: "aaa111", startedAt: now - 7 * 3_600_000, endedAt: now }];
-    assert.match(show(140, true, { passes: [pass({ status: "finished", closed: "merged", tickets })] }), /01 {2}Lisp +resolved +5m 00s/);
-    const open = show(140, true, { tickets: [ticket("aoc", "01", "Lisp")], passes: [pass({ deadline: now + 1, tickets })] });
-    assert.match(open, /◆ {2}07:00 {2}01 {2}Lisp +merged in pass p1 +7h 00m .*#aaa111/);
+  it("take the same time while their pass is open and afterwards: what the run worked, without interruptions", () => {
+    const entry = { id: "aoc/01", number: "01", title: "", path: "", result: "merged" as const, run: "aaa111", startedAt: now - 7 * 3_600_000, endedAt: now };
+    const took = (over: object, status: string) => {
+      const p = pass({ deadline: now + 1, tickets: [{ ...entry, ...over }], ...(status === "resolved" ? { status: "finished", closed: "merged" } : {}) });
+      return show(140, true, { tickets: [ticket("aoc", "01", "Lisp", { status })], passes: [p], folds: new Map([["aoc", false]]) });
+    };
+    for (const status of ["ready-for-agent", "resolved"]) {
+      assert.match(took({ workedMs: 300_000 }, status), /07:00 {2}01 {2}Lisp .* 5m 00s .*#aaa111/, status);
+      assert.match(took({}, status), /07:00 {2}01 {2}Lisp .* 5m 00s .*#aaa111/, `${status}, a pass that did not keep it: from the run's file`);
+    }
+    assert.match(took({ workedMs: 300_000 }, "ready-for-agent"), /⌀ 5m 00s/);
+  });
+
+  it("show the last run when a later one than the pass's did the ticket again", () => {
+    const entry = { id: "aoc/01", number: "01", title: "", path: "", result: "merged" as const, run: "old000", startedAt: 0, endedAt: 60_000, workedMs: 60_000, stats: { tokens: 9_000, cost: 0 } };
+    const lines = show(140, true, { passes: [pass({ status: "finished", closed: "merged", tickets: [entry] })] });
+    assert.match(lines, /Dec 14 01 {2}Lisp +resolved +5m 00s {3}407k .*#aaa111/);
   });
 });
 
