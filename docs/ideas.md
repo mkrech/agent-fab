@@ -275,6 +275,53 @@ Workaround without ACP: `opencode run "…"` or `kiro-cli chat --no-interactive 
 
 First step: a manual test whether the installed versions offer `acp` and which methods they support (`initialize`, a short prompt over stdin).
 
+## More ticket workflows
+
+Every run has a ticket, so a new workflow takes one, too. Each one more makes the choice in the dialog of `s` harder: it has to do something the others cannot, not be a variant of one.
+
+### `architecture-ticket`: document the architecture with arc42
+
+[arc42](https://arc42.org) has a fixed outline of 12 sections, which a workflow can work through and check:
+
+```
+start → read → questions (gate) → write → checks ⇄ fix → review → resolve → exit
+```
+
+1. **Read:** collect facts from the code, each with the file that proves it
+2. **Questions:** ask in one go what the code cannot answer; what stays unanswered is marked as open in the document
+3. **Write:** `docs/architecture/` with Mermaid diagrams, short; sections without content are left out
+4. **Checks:** a script finds files and links that do not exist, and text left over from the template
+5. **Review:** compares each statement with the code
+
+| The code shows | Only the user knows |
+|---|---|
+| context and interfaces (3), building blocks (5), runtime (6), deployment (7), crosscutting concepts (8), technical debt (11), glossary (12) | goals and stakeholders (1), constraints (2), the reasons for the strategy and the decisions (4, 9), quality goals (10), which risks matter (11) |
+
+Without the questions a model invents the right column, and it sounds convincing.
+
+- **Update:** run again after a feature, it looks only at what changed since and brings those sections up to date. `implement` and the code review could read the document and keep to it
+- **Limits:** not worth it for small projects; in an autopilot pass the questions wait for an answer
+- **First trial:** agent-fab itself, where `decisions.md` and `architecture.svg` show whether the result is right
+
+### `audit-ticket`: is the whole feature done?
+
+After Fabro's [Definition of Done](https://docs.fabro.sh/examples/definition-of-done.md). Each ticket is reviewed on its own, but nobody checks after an autopilot pass whether all of them together meet the spec. The audit is the feature's last ticket, blocked by the others: it goes through `spec.md` point by point, changes no code and writes a ticket for each gap. A new pass takes those once the last one is merged. Worth it only for a feature with a `spec.md`.
+
+### `bugfix-ticket`: prove the bug first
+
+Write a test that shows the bug, let a script check that it fails, then fix until everything is green. So no bug is "fixed" that never existed, and the test stays. (A `bugfix` without a ticket existed until 0.15.)
+
+### Looked at in Fabro
+
+| Workflow | What it does | Assessment |
+|---|---|---|
+| `patch-cves` | goes through Dependabot alerts and opens PRs | needs a schedule, which agent-fab does not have |
+| `pr-simplify` | simplifies the code of a PR afterwards | rather a stage in a workflow than one of its own |
+| [Semantic Port](https://docs.fabro.sh/examples/semantic-port.md) | carries the commits of one repo over to another language | only for projects kept in two languages |
+| `goal` | works until an audit finds the goal met | `versions-ticket` does this |
+| `implement-plan`, [REPL Handoff](https://docs.fabro.sh/examples/repl-handoff.md) | implements a plan made in the chat | here the chat cuts tickets from it |
+| Parallel Review, Ensemble | several models at once | needs parallel nodes, see below |
+
 ## Skill for changing workflows
 
 A pi skill that safely changes or creates workflow graphs:
@@ -316,5 +363,9 @@ Extensions:
 ## Further ideas from the tests
 
 - **Resume runs after a restart** instead of marking them "interrupted" (reopen the pi session).
-- **Parallel nodes** (`component` / `tripleoctagon`), e.g. several research or review stages at once.
+- **Parallel nodes** (`component` / `tripleoctagon`), e.g. several research or review stages at once. Looked at for the two reviews of `thorough-ticket` and set aside, they stay one after the other:
+  - With one model server it would have saved about 6 of 46 minutes; fewer rounds save more.
+  - Reviews do not only read: they start the program and break code to try the tests. Side by side in one worktree they would disturb each other.
+  - A write ban on the worktree and its `.git` worked with opencode and pi under `sandbox-exec`, but only on macOS; Linux needs bubblewrap (not tried). Tools that write into the project (caches, builds) fail under it. opencode's own `edit` permission does not stop the shell from writing.
+- **Wait for subagents:** opencode always runs its subagents in the background, pi did so in the trial. agent-fab takes the agent's answer as the end of the stage, before their results are in; the bundled workflows use none.
 - **Research workflow** as a bundled example (research stage before the implementation, result in `docs/research.md`).
