@@ -198,7 +198,7 @@ export function runKeys(run: RunState, delivered = false): string[] {
   const p = deliveryStateBlocker(run) === undefined && run.diff?.files !== 0 ? ["p PR"] : [];
   switch (run.status) {
     case "running":
-      return ["⏎ run", "w watch", "s steer", "f finish", "b budget", `x cancel ${id}`];
+      return ["⏎ log", "o run", "s steer", "f finish", "b budget", `x cancel ${id}`];
     case "waiting":
       return ["a answer", "⏎ run", `x cancel ${id}`];
     case "interrupted":
@@ -247,7 +247,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
   if (row?.kind === "feature") {
     if (row.pass) own.push(...passLineKeys(row.pass, row.pass.current !== undefined && ctx.onBoard(row.pass.current)).filter((k) => !overChecked.length || !k.startsWith("s ")));
     else if (ctx.hasAutopilot && row.open > 0 && checked === 0) own.push(`s autopilot over ${row.feature}`);
-    own.push(`space ${row.folded ? "unfold" : "fold"}`, ...overChecked);
+    own.push(`space ${row.folded ? "unfold" : "fold"}`, ...(ctx.hasAutopilot && row.open > 0 && !row.pass && checked === 0 ? ["* check all"] : []), ...overChecked);
   } else if (row?.kind === "ticket") {
     if (row.run) own.push(...forRun(row.run, row.delivered), "i ticket", ...overChecked);
     else {
@@ -259,7 +259,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
     }
   } else if (row?.kind === "done") own.push(row.shown ? "t hide done" : "t show done", ...overChecked);
   else if (row?.kind === "run") own.push(...forRun(row.run), ...overChecked);
-  const all = ["tab next for you", "n new ticket", "/ search", ctx.daemon ? "q detach  Q stop" : "q quit"];
+  const all = ["tab next for you", "n new ticket", "/ search", "v split", ctx.daemon ? "q detach  Q stop" : "q quit"];
   return ` ${[...own, ...all].join("  ")}`;
 }
 
@@ -404,6 +404,15 @@ export function listHeader(model: HeaderModel, width: number, height: number): s
   const room = width - 3 - visibleWidth(filterLine);
   const where = visibleWidth(repo) > room ? fit(repo, Math.max(0, room)) : repo;
   return [spread(` ${c.cyan(BANNER[0]!)}`, stats, width), fit(` ${c.cyan(BANNER[1]!)}`, width), fit(` ${c.cyan(BANNER[2]!)}`, width), fit(` ${where}  ${filterLine}`, width)];
+}
+
+/** The row under a line of the screen, for the mouse (see renderList) */
+export function listRowAt(rows: readonly ListRow[], selected: number, line: number, width: number, height: number): number | undefined {
+  const banner = width >= BANNER_MIN_WIDTH && height >= BANNER_MIN_HEIGHT;
+  const head = (banner ? BANNER.length + 1 : 2) + 1;
+  const [start, end] = rowWindow(rows.length, Math.max(0, selected), Math.max(1, height - head - 4));
+  const at = start + line - head - (start > 0 ? 1 : 0);
+  return at >= start && at < end ? at : undefined;
 }
 
 export function renderList(model: ListModel, width: number, height: number): string[] {

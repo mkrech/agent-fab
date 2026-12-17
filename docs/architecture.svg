@@ -36,7 +36,7 @@
 
   <rect x="290" y="125" width="180" height="60" class="box" fill="#e6f0ff" stroke="#4a7bd0"/>
   <text x="380" y="150" text-anchor="middle" class="t">TUI</text>
-  <text x="380" y="169" text-anchor="middle" class="s">src/tui · pi-tui</text>
+  <text x="380" y="169" text-anchor="middle" class="s">src/ui · OpenTUI</text>
 
   <rect x="500" y="125" width="180" height="60" class="box" fill="#e6f0ff" stroke="#4a7bd0"/>
   <text x="590" y="150" text-anchor="middle" class="t">Control socket</text>

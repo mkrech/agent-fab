@@ -19,7 +19,7 @@ import { RemoteBoard } from "../src/control/remote-board.ts";
 import { Backlog } from "../src/board/backlog.ts";
 import { heldByPass } from "../src/tui/autopilot-view.ts";
 import { BoardApp } from "../src/tui/app.ts";
-import { stripTerminalSequences, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type Daemon, keepAwake, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
@@ -218,7 +218,7 @@ describe("the autopilot on the board", () => {
     const board = await RemoteBoard.connect(socketPath(repo, sockets));
     const backlog = new Backlog(repo);
     await backlog.refresh();
-    const app = new BoardApp({ manager: board, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, onQuit: () => {}, onStop: () => {} });
+    const app = new BoardApp({ manager: board, backlog, tui: { requestRender() {} }, terminal: { rows: 40, columns: 160 }, demo: false, onQuit: () => {}, onStop: () => {} });
     try {
       assert.match(screen(app), /q detach {2}Q stop/);
       assert.doesNotMatch(screen(app), /autopilot \w+ ·|◆/, "no open pass on any line");
@@ -305,7 +305,7 @@ describe("the autopilot on the board", () => {
     await backlog.refresh();
     const make = (autopilot: unknown) => {
       if (autopilot) Object.defineProperty(manager, "autopilot", { value: autopilot, configurable: true });
-      return new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, onQuit: () => {} });
+      return new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 40, columns: 160 }, demo: false, onQuit: () => {} });
     };
     const bare = make(undefined);
     assert.doesNotMatch(screen(bare), /autopilot over calc/);

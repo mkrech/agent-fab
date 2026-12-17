@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // agent-fab: TUI that runs tickets and workflows (DOT graphs) with the pi coding agent.
 
+import { mkdtempSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { ProcessTerminal, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 import { Backlog } from "../src/board/backlog.ts";
 import { type BoardConfig, agentMismatch, chooseAgent, readBoardConfig } from "../src/board/config.ts";
-import type { Board } from "../src/board/board.ts";
 import { LockError } from "../src/board/lock.ts";
-import { BOARD_DIR, RunManager } from "../src/board/manager.ts";
+import { RunManager } from "../src/board/manager.ts";
 import { PROJECT_STACKS, type ProjectStack, type Prompter, setupRepo } from "../src/board/setup.ts";
 import { formatPass, shownPasses } from "../src/board/auto.ts";
 import { BoardClient } from "../src/control/client.ts";
@@ -19,14 +19,13 @@ import { type ControlServer, startControlServer } from "../src/control/server.ts
 import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
 import { GitError, checkGitVersion, repoRoot } from "../src/exec/git.ts";
-import { BoardApp } from "../src/tui/app.ts";
+import { runUi } from "../src/ui-process.ts";
 import { VERSION } from "../src/version.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { validateAgents } from "../src/workflow/validate.ts";
 import { BUILTIN_AGENTS } from "../src/exec/agents.ts";
 import { fabEnv } from "../src/env.ts";
 import { CLI_COMMANDS, type CliCommand, parseCli, runCli } from "../src/cli.ts";
-import { type Ui, chooseUi, findOpentui, runOpentui } from "../src/opentui.ts";
 
 const HELP = `agent-fab – a board that runs your tickets through workflows with a coding agent (pi, opencode)
 
@@ -71,12 +70,12 @@ Options:
                              runs as opencode acp (command: AGENT_FAB_OPENCODE)
   --worktrees <dir>          directory for the worktrees of new runs, absolute or relative to the
                              repo (default: next to the repo, or AGENT_FAB_WORKTREES)
-  --ui <default|opentui>     the board to open (default: AGENT_FAB_UI, then default). opentui is a
-                             second, smaller one: tickets, autopilot, live log, answers, coloured
-                             diff. It needs the package agent-fab-opentui and the daemon
   --no-daemon                runs live in the board's process and end when it quits (as before
                              0.6; also AGENT_FAB_DAEMON=0). AGENT_FAB_CONTROL=0 implies it and turns
                              the control socket off
+
+The board runs on the Bun that comes with agent-fab (another one: AGENT_FAB_BUN).
+AGENT_FAB_MOUSE=0 leaves the mouse to the terminal.
   -h, --help                 this help
 `;
 
@@ -171,6 +170,9 @@ async function init(args: string[], agent: string | undefined): Promise<number> 
   return setupRepo({ dir: dir ?? process.cwd(), stack, yes, interactive, prompt: terminalPrompter(), ...(agent ? { agent } : {}) });
 }
 
+/** AGENT_FAB_MOUSE=0 leaves the mouse to the terminal */
+const MOUSE = fabEnv("MOUSE") !== "0";
+
 /** Serve the board on its control socket; the board works without it, so failures only warn */
 async function startControl(manager: RunManager, demo: boolean, backlog: Backlog): Promise<ControlServer | undefined> {
   if (fabEnv("CONTROL") === "0") return undefined;
@@ -182,114 +184,25 @@ async function startControl(manager: RunManager, demo: boolean, backlog: Backlog
   }
 }
 
-interface TuiSetup {
-  board: Board;
-  demo: boolean;
-  backlog: Backlog;
-  /** q, SIGTERM, SIGHUP; returns a message to print once the screen is restored */
-  quit: () => Promise<string | void>;
-  /** Q: stop the daemon (only for a daemon's board) */
-  stop?: () => Promise<string | void>;
-  /** Shown when the board opens */
-  warning?: string;
-}
-
-/** Show the board; returns how to leave it from outside (the daemon went away) */
-function startTui(setup: TuiSetup): { exit: (message: string, code: number) => void } {
-  const terminal = new ProcessTerminal();
-  const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
-  let leaving = false;
-  const leave = (message: string | void, code: number) => {
-    tui.stop();
-    if (message) console.error(message);
-    process.exit(code);
-  };
-  const finish = async (action: () => Promise<string | void>) => {
-    if (leaving) return;
-    leaving = true;
-    try {
-      leave(await action(), 0);
-    } catch (err) {
-      leave(`agent-fab: ${(err as Error).message}`, 1);
-    }
-  };
-  const app = new BoardApp({
-    manager: setup.board,
-    tui,
-    terminal,
-    demo: setup.demo,
-    backlog: setup.backlog,
-    onQuit: () => void finish(setup.quit),
-    ...(setup.stop ? { onStop: () => void finish(setup.stop!) } : {}),
-  });
-  tui.setLayoutRoot(new VStack([{ component: app, basis: 0, grow: 1, minSize: 1 }]));
-  tui.setFocus(app);
-  if (!setup.demo) app.offerResume();
-  if (setup.warning) app.warn(setup.warning);
-  setup.board.subscribe(() => tui.requestRender());
-  setInterval(() => tui.requestRender(), 200).unref();
-  process.on("SIGTERM", () => void finish(setup.quit));
-  process.on("SIGHUP", () => void finish(setup.quit));
-  tui.start();
-  return {
-    exit(message, code) {
-      if (leaving) return;
-      leaving = true;
-      leave(message, code);
-    },
-  };
-}
-
-/** The board in this process: its runs end when it quits (demo, --no-daemon) */
-async function runLocalTui(manager: RunManager, demo: boolean): Promise<void> {
-  // one backlog for the board and the control socket
+/**
+ * The board over runs that live in this process and end with it (demo, --no-daemon). The board is
+ * a process of its own, so it gets a socket nobody else knows; the repo's is for control from outside.
+ */
+async function runLocalBoard(manager: RunManager, demo: boolean): Promise<number> {
+  // one backlog for both sockets
   const backlog = new Backlog(manager.repo, { noGit: demo });
   const control = await startControl(manager, demo, backlog);
-  startTui({
-    board: manager,
-    demo,
-    backlog,
-    quit: async () => {
-      await manager.shutdown().catch(() => {});
-      await control?.close().catch(() => {});
-    },
-  });
-}
-
-/** The demo in the OpenTUI board: this process serves the simulated runs on a socket of their own */
-async function runOpentuiDemo(): Promise<number> {
-  const found = findOpentui();
-  const manager = createDemoManager();
-  const path = join(manager.repo, "board.sock");
-  const control = await startControlServer(manager, { path, demo: true, backlog: new Backlog(manager.repo, { noGit: true }), daemon: { onShutdown: () => {} } });
+  const dir = mkdtempSync(join(tmpdir(), "agent-fab-ui-"));
+  const path = join(dir, "s");
+  const own = await startControlServer(manager, { path, demo, backlog, daemon: { onShutdown: () => {} } });
   try {
-    return await runOpentui(found, path);
+    return await runUi({ socket: path, daemon: false, demo, mouse: MOUSE });
   } finally {
     await manager.shutdown().catch(() => {});
-    await control.close().catch(() => {});
+    await control?.close().catch(() => {});
+    await own.close().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
   }
-}
-
-const activeRuns = (board: Board) => board.list().filter((r) => r.status === "running" || r.status === "waiting").length;
-
-/** The board of the repo's daemon: q disconnects, the runs keep going */
-function runRemoteTui(board: RemoteBoard, warning?: string): void {
-  const ui = startTui({
-    board,
-    demo: false,
-    ...(warning ? { warning } : {}),
-    backlog: new Backlog(board.repo),
-    quit: async () => {
-      const active = activeRuns(board);
-      board.close();
-      if (active > 0) return `${active} run(s) keep running in the background. agent-fab opens them again; agent-fab stop ends them.`;
-    },
-    stop: async () => {
-      await board.shutdown();
-      return "Stopped the agent-fab daemon of this repo.";
-    },
-  });
-  board.onClose(() => ui.exit(`The agent-fab daemon of this repo stopped; see ${join(board.repo, BOARD_DIR, "daemon.log")}.`, 1));
 }
 
 const notListening = (err: unknown) => ["ENOENT", "ECONNREFUSED"].includes((err as NodeJS.ErrnoException).code ?? "");
@@ -405,13 +318,11 @@ async function main(): Promise<number> {
   let piCommand: string | undefined;
   const envAgent = fabEnv("AGENT") || undefined;
   let flagAgent: string | undefined;
-  let ui: Ui;
   let worktreeDir = fabEnv("WORKTREES") || undefined;
   try {
     piCommand = takeOption(args, "--pi") ?? piCommand;
     flagAgent = takeOption(args, "--agent");
     worktreeDir = takeOption(args, "--worktrees") ?? worktreeDir;
-    ui = chooseUi(takeOption(args, "--ui"), fabEnv("UI"));
   } catch (err) {
     console.error((err as Error).message);
     return 2;
@@ -438,9 +349,7 @@ async function main(): Promise<number> {
   const noDaemon = args.includes("--no-daemon") || fabEnv("DAEMON") === "0" || fabEnv("CONTROL") === "0";
   const rest = args.filter((a) => a !== "--no-daemon");
   if (rest.includes("--demo")) {
-    if (ui === "opentui") return runOpentuiDemo();
-    await runLocalTui(createDemoManager(), true);
-    return -1;
+    return runLocalBoard(createDemoManager(), true);
   }
 
   const command = ["serve", "stop", "status"].includes(rest[0] ?? "") ? rest.shift() : undefined;
@@ -487,23 +396,11 @@ async function main(): Promise<number> {
   if (command === "stop") return stopCommand(repo);
   if (command === "status") return statusCommand(repo);
 
-  if (ui === "opentui") {
-    if (noDaemon) {
-      console.error("The OpenTUI board needs the daemon: not with --no-daemon, AGENT_FAB_DAEMON=0 or AGENT_FAB_CONTROL=0");
-      return 2;
-    }
-    // before the daemon starts: nothing is left running when the package is missing
-    const found = findOpentui();
+  if (!noDaemon) {
     const board = await connectDaemon(repo, options);
     const warning = agentMismatch(board.info.agent, agent ?? "pi", agentFrom);
     board.close();
-    return runOpentui(found, socketPath(repo), warning);
-  }
-
-  if (!noDaemon) {
-    const board = await connectDaemon(repo, options);
-    runRemoteTui(board, agentMismatch(board.info.agent, agent ?? "pi", agentFrom));
-    return -1;
+    return runUi({ socket: socketPath(repo), daemon: true, demo: false, mouse: MOUSE, ...(warning ? { warning } : {}) });
   }
 
   const manager = new RunManager({
@@ -530,8 +427,7 @@ async function main(): Promise<number> {
   // the models of all workflows, once in the background: the header shows a failure, and runs are
   // refused while it lasts (c checks again)
   void manager.checkAllModels();
-  await runLocalTui(manager, false);
-  return -1;
+  return runLocalBoard(manager, false);
 }
 
 /** process.exit drops what a pipe has not taken yet (from 64 KB on, e.g. tickets --json) */
@@ -539,7 +435,6 @@ const flushed = () => Promise.all([process.stdout, process.stderr].map((s) => ne
 
 main().then(
   async (code) => {
-    if (code < 0) return;
     await flushed();
     process.exit(code);
   },

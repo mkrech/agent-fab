@@ -4,7 +4,14 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 
 ## [Unreleased]
 
-- Added: a second board, drawn with OpenTUI: `agent-fab --ui opentui` (or `AGENT_FAB_UI=opentui`) shows the same list, opens live logs on the full screen or beside it, plans the autopilot over the tickets you check and starts it, answers questions, steers agents and shows coloured diffs, side by side or unified. It is a package of its own, `agent-fab-opentui`, which brings the Bun it needs. The board so far stays the default. See docs/opentui.md
+- Changed: the board is drawn with [OpenTUI](https://opentui.com) instead of pi-tui. It looks and works as before, with the same keys. It runs as a process of its own on Bun, which comes with agent-fab (the `bun` package; about 160 MB more to install); the daemon, the runs and the autopilot stay on Node. `AGENT_FAB_BUN` names another Bun
+- Changed: `⏎` on a running run opens its live log; `o` shows the details of any run
+- Added: `v` puts the details beside the list: the live log, the ticket, or the autopilot's pass or plan
+- Added: diffs with syntax colours, side by side (`v`: unified), `n`/`p` for the next and previous file
+- Added: agent text in the live log shows as Markdown
+- Added: the mouse: click to select and open, wheel to scroll; marked text goes to the clipboard. `AGENT_FAB_MOUSE=0` turns it off
+- Added: `*` checks every ticket of a feature the autopilot would run, and with tickets checked its plan shows above the keys
+- Fixed: pasted text only goes into text fields, never to the board's keys
 
 ## [0.17.1] - 2026-12-16
 

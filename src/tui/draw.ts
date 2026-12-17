@@ -1,6 +1,6 @@
 // Drawing helpers: colors, widths, borders, overlays. Every line is exactly as wide as requested.
 
-import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./terminal-text.ts";
 
 const ESC = "\u001b[";
 const wrap = (code: string) => (text: string) => `${ESC}${code}m${text}${ESC}0m`;

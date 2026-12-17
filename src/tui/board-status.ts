@@ -9,13 +9,20 @@
 //            the person looks, so agent-fab does not report idle over it
 //   idle     otherwise (also after runs were cancelled: the person did that themselves)
 // Herdr knows only these four states, so a failure is reported as blocked, not as error.
-// The terminal title names the run. pi-tui sends the status only to terminals that answer its
-// OSC 7501 query and clears it on quit; PI_PROGRAM_STATUS=0 turns the status off, =1 forces it on.
+// The terminal title names the run. OpenTUI sends both (src/ui/screen.ts); PI_PROGRAM_STATUS=0
+// turns the status off.
 
-import type { ProgramStatus } from "@earendil-works/pi-tui";
 import type { RunState } from "../engine/types.ts";
 
 const APP = "agent-fab";
+
+export interface ProgramStatus {
+  state: "idle" | "working" | "blocked" | "done";
+  app: string;
+  /** What a blocked program waits for */
+  kind?: "question";
+  message?: string;
+}
 
 export interface BoardStatus {
   status: ProgramStatus;
@@ -49,7 +56,7 @@ export function boardStatus(runs: readonly RunState[], failed: readonly RunState
   return { status: { state: "idle", app: APP }, title: APP };
 }
 
-/** What the reporter needs from the terminal (pi-tui's Terminal has both) */
+/** What the reporter needs from the terminal */
 export interface StatusTerminal {
   setProgramStatus(status: ProgramStatus): void;
   setTitle(title: string): void;

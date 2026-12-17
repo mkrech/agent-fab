@@ -1,5 +1,5 @@
-// The default board draws its lines as text with SGR colours (src/tui/draw.ts); this turns them into
-// OpenTUI's styled text, so that both boards draw the same list. Every other sequence is dropped.
+// The board draws its lines as text with SGR colours (src/tui/draw.ts); this turns them into
+// OpenTUI's styled text. Every other sequence is dropped.
 
 import { RGBA, StyledText, type TextChunk, createTextAttributes } from "@opentui/core";
 import { clean } from "./text.ts";

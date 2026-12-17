@@ -1,16 +1,15 @@
 // Renders the TUI headless with demo data and prints the screens as text (without ANSI).
 // Useful for checking the layout without a real terminal:  node scripts/snapshot.ts [width] [height]
 
-import type { Terminal, TUI } from "@earendil-works/pi-tui";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import { createDemoManager } from "../src/demo.ts";
 import { BoardApp } from "../src/tui/app.ts";
 
 const width = Number(process.argv[2] ?? 140);
 const height = Number(process.argv[3] ?? 40);
 const manager = createDemoManager();
-const terminal = { rows: height, columns: width } as unknown as Terminal;
-const tui = { requestRender() {} } as unknown as TUI;
+const terminal = { rows: height, columns: width };
+const tui = { requestRender() {} };
 const app = new BoardApp({ manager, tui, terminal, demo: true, onQuit: () => {} });
 
 const show = (label: string) => {

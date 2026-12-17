@@ -2,7 +2,7 @@
 // fn+↑/↓, which some terminals keep for their own scrollback), so every view that scrolls also
 // takes shift+↑/↓ and, where no text field needs them, ctrl+u/ctrl+d (as in less and vim).
 
-import { matchesKey } from "@earendil-works/pi-tui";
+import { matchesKey } from "./keys.ts";
 
 /** -1 = up, 1 = down; page = a full page, half = half a page */
 export interface ScrollStep {

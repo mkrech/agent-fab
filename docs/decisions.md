@@ -6,7 +6,7 @@ agent-fab runs a subset of the [Fabro workflow language](https://docs.fabro.sh/r
 
 | Topic | Decision |
 |---|---|
-| Language, UI | TypeScript (Node ≥ 22.18, type stripping), `@earendil-works/pi-tui` on the alternate screen |
+| Language, UI | TypeScript (Node ≥ 22.18, type stripping); the board is drawn with OpenTUI. OpenTUI needs Bun (or Node ≥ 26.4 with `--experimental-ffi`), so the board is a process of its own on the Bun that the `bun` package brings, and everything that must not stop (daemon, runs, autopilot) stays on Node. The board's views are text and know nothing of OpenTUI: another library would replace only `src/ui/`. Up to 0.17 the board used pi-tui in agent-fab's own process |
 | Agent | pi via `pi --mode rpc`, a small client of its own (`src/exec/pi-rpc.ts`) instead of `RpcClient`, because the latter starts `node dist/cli.js` and does not forward extension dialogs |
 | Isolation | one git worktree per run: `../<repo>-run-<id>`, or `<dir>/<repo>-run-<id>` with `--worktrees <dir>` / `AGENT_FAB_WORKTREES` (relative to the repo; a directory inside the repo is excluded via `info/exclude`), branch `run/<id>`, base = branch checked out at start |
 | Checkpoints | commit after every agent and command stage if something changed (`agent-fab(<id>): <node> #<visit>`) |

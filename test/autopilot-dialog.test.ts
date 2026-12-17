@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "../src/tui/terminal-text.ts";
 import type { AutoPreview } from "../src/board/auto.ts";
 import { AutopilotDialog } from "../src/tui/dialogs.ts";
 

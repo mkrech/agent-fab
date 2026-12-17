@@ -33,9 +33,11 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
-      - name: OpenTUI board
+      # what npm installs starts: the build in dist/, Bun and OpenTUI from the dependencies
+      - name: Installed package
         run: |
-          npm ci --prefix opentui-board
-          npm run typecheck --prefix opentui-board
-          npm test --prefix opentui-board
-          npm run build --prefix opentui-board
+          npm pack
+          npm install --global ./agent-fab-*.tgz
+          cd "$RUNNER_TEMP"
+          (sleep 15; printf q; sleep 1; printf y) | timeout 60 script -qec "stty cols 120 rows 35; agent-fab --demo" screen.txt > /dev/null
+          grep -q "START  NO  TICKET" screen.txt

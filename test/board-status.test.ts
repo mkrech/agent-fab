@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ProgramStatus, Terminal, TUI } from "@earendil-works/pi-tui";
-import { formatProgramStatus } from "@earendil-works/pi-tui";
 import type { RunManager } from "../src/board/manager.ts";
 import type { RunState } from "../src/engine/types.ts";
-import { BoardStatusReporter, boardStatus } from "../src/tui/board-status.ts";
+import { BoardStatusReporter, type ProgramStatus, boardStatus } from "../src/tui/board-status.ts";
 
 const run = (title: string, status: RunState["status"], id = title) => ({ id, title, status }) as RunState;
 
@@ -31,10 +29,6 @@ describe("board status for the terminal (OSC 7501, shown by Herdr)", () => {
     assert.equal(boardStatus([run("A", "waiting"), failed], [failed]).status.message, "Gate: A", "a gate comes first");
     const y = run("Y", "failed");
     assert.equal(boardStatus([failed, y], [failed, y]).title, "agent-fab · 2 failed: X, …");
-  });
-
-  it("encodes as Herdr expects it (pi-tui's encoder)", () => {
-    assert.match(formatProgramStatus(boardStatus([run("Calc", "waiting")]).status), /^\x1b\]7501;state=blocked:app=agent-fab:kind=question:msg=/);
   });
 
   it("passes on only changes; done after a success, kept until something changes", () => {
@@ -119,10 +113,10 @@ describe("board status in the app", () => {
       columns: 160,
       setProgramStatus: (s: ProgramStatus) => statuses.push(s),
       setTitle: (t: string) => titles.push(t),
-    } as unknown as Terminal;
+    };
     const app = new BoardApp({
       manager: { list: () => runs, repo: "/tmp/r" } as unknown as RunManager,
-      tui: { requestRender() {} } as unknown as TUI,
+      tui: { requestRender() {} },
       terminal,
       demo: false,
       onQuit: () => {},

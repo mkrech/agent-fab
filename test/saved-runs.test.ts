@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { stripTerminalSequences, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import type { AutoPass } from "../src/board/auto.ts";
 import { Backlog } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
@@ -150,7 +150,7 @@ describe("a merged or done ticket in the list", () => {
     const manager = { repo, list: () => [], get: () => undefined, autopilot: { passes: () => [pass] }, diff: () => assert.fail("not on the board"), discard: () => assert.fail("only looked at") } as unknown as Board;
     const backlog = new Backlog(repo);
     await backlog.refresh();
-    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 30, columns: 140 } as unknown as Terminal, demo: false, onQuit: () => {} });
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 30, columns: 140 }, demo: false, onQuit: () => {} });
     const screen = () => app.render(140).map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
     const until = async (what: RegExp) => {
       for (let i = 0; i < 200 && !what.test(screen()); i++) await new Promise((r) => setTimeout(r, 10));
@@ -178,8 +178,9 @@ describe("a merged or done ticket in the list", () => {
     app.handleInput("\x1b");
     assert.match(screen(), /What abc123 answered/, "back at the same stage");
     app.handleInput("D");
-    await until(/\+by abc123/);
-    assert.match(screen(), /Diff run\/abc123 against auto\/aoc/);
+    await until(/Diff run\/abc123 against auto\/aoc/);
+    const content = app.screen(140).body?.content;
+    assert.match(content?.kind === "diff" ? content.text : "", /\+by abc123/, "the screen draws the diff itself");
     app.handleInput("\x1b");
     assert.match(screen(), /What abc123 answered/);
     app.handleInput("\x1b");
