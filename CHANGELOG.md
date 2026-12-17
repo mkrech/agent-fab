@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [0.18.2] - 2026-12-17
+
+- Fixed: installing agent-fab no longer makes npm warn about the blocked install script of `bun`: Bun now comes without one
+
 ## [0.18.1] - 2026-12-17
 
 - Fixed: `npm test` and `npm publish` in a checkout no longer fail when npm blocks the install script of `bun`, as newer versions do. The board never needed it: the warning about it when you install agent-fab can be ignored
