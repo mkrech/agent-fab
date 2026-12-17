@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.18.0] - 2026-12-17
 
 - Changed: the board is drawn with [OpenTUI](https://opentui.com) instead of pi-tui. It has the same views and functions; what works differently is below. It runs as a process of its own on Bun, which comes with agent-fab (the `bun` package; about 160 MB more to install); the daemon, the runs and the autopilot stay on Node. `AGENT_FAB_BUN` names another Bun. Installing warns about the engine of `@opentui/core` on Node below 26.4: that is for running it in Node, which agent-fab does not
 - Changed: `⏎` on a running run opens its live log; `o` shows the details of any run
