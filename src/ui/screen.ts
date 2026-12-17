@@ -29,6 +29,8 @@ export function dataOf(key: Pick<KeyEvent, "name" | "ctrl" | "meta" | "option" |
 const within = (box: BoxRenderable, at: { x: number; y: number }) => box.visible && at.x >= box.x && at.x < box.x + box.width && at.y >= box.y && at.y < box.y + box.height;
 
 export interface ScreenOptions extends Omit<AppOptions, "tui" | "terminal" | "pane"> {
+  /** Text was marked with the mouse: the terminal cannot copy it itself */
+  onMark?: (text: string) => void;
   /** The board cannot be drawn: it would fail again with the next frame */
   onFail: (err: Error) => void;
 }
@@ -36,11 +38,17 @@ export interface ScreenOptions extends Omit<AppOptions, "tui" | "terminal" | "pa
 export function mountScreen(renderer: CliRenderer, options: ScreenOptions): { app: BoardApp; close: () => void } {
   const style = syntaxStyle(renderer);
   let pressed: { x: number; y: number } | undefined;
+  /** The press was one on the list, and the mouse has not moved since */
+  let clicking = false;
   const root = new BoxRenderable(renderer, {
     width: "100%", height: "100%",
     // on release in the same place: a press may also start marking text
     onMouseDown: (event) => {
       pressed = event.button === 0 ? { x: event.x, y: event.y } : undefined;
+      clicking = app.onList(event.x);
+    },
+    onMouseDrag: (event) => {
+      if (pressed && (pressed.x !== event.x || pressed.y !== event.y)) clicking = false;
     },
     onMouseUp: (event) => {
       if (pressed && pressed.x === event.x && pressed.y === event.y) app.click(event.x, event.y);
@@ -170,6 +178,12 @@ export function mountScreen(renderer: CliRenderer, options: ScreenOptions): { ap
   renderer.keyInput.on("paste", (event) => {
     event.preventDefault();
     app.paste(new TextDecoder().decode(event.bytes));
+  });
+  // a second click marks a word by itself: on the list it opens the line instead
+  renderer.on("selection", (selection) => {
+    if (clicking) return renderer.clearSelection();
+    const text = selection.getSelectedText();
+    if (text) options.onMark?.(text);
   });
   renderer.on("resize", tryDraw);
   const stop = options.manager.subscribe(requestRender);

@@ -115,7 +115,8 @@ async function mount({ runs = [], logs = {}, tickets = [], passes = [], width = 
   t.renderer.setProgramStatus = (status) => statuses.push(status) > 0;
   let quits = 0;
   const failures: Error[] = [];
-  const screen = mountScreen(t.renderer, { manager: board, backlog, demo: false, onQuit: () => quits++, onStop: () => {}, onFail: (err) => failures.push(err) });
+  const marked: string[] = [];
+  const screen = mountScreen(t.renderer, { manager: board, backlog, demo: false, onQuit: () => quits++, onStop: () => {}, onFail: (err) => failures.push(err), onMark: (text) => marked.push(text) });
   open.push(() => {
     screen.close();
     t.renderer.destroy();
@@ -149,7 +150,7 @@ async function mount({ runs = [], logs = {}, tickets = [], passes = [], width = 
   const shot = (name: string) => {
     if (process.env.SHOT) writeFileSync(`${process.env.SHOT}-${name}.json`, JSON.stringify(t.captureSpans()));
   };
-  return { t, calls, statuses, failures, backlog, frame, press, click, shot, app: screen.app, change: () => listeners.forEach((l) => l()), quits: () => quits, sent: (name: string) => calls.filter((c) => c[0] === name) };
+  return { t, calls, statuses, failures, marked, backlog, frame, press, click, shot, app: screen.app, change: () => listeners.forEach((l) => l()), quits: () => quits, sent: (name: string) => calls.filter((c) => c[0] === name) };
 }
 
 describe("the list", () => {
@@ -172,6 +173,32 @@ describe("the list", () => {
     assert.equal(s.quits(), 1);
   });
 
+  it("shows beside the list the path of a run, and below it its log, question or result", async () => {
+    const stage = (nodeId: string, type: string, status: string, summary?: string) => ({ nodeId, label: nodeId, type, status, visit: 1, startedAt: 0, endedAt: 14_000, ...(summary ? { summary } : {}) });
+    const history = [stage("start", "start", "succeeded"), stage("implement", "agent", "succeeded"), stage("checks", "command", "failed", "FAIL: 2 tests"), stage("fix", "agent", "succeeded"), { ...stage("checks", "command", "running"), startedAt: Date.now() - 8000, endedAt: undefined }] as unknown as RunState["history"];
+    const s = await mount({
+      width: 150,
+      runs: [
+        run("a", { title: "Limits", currentNode: "checks", currentType: "command", history, visits: { start: 1, implement: 1, checks: 2, fix: 1 } }),
+        run("b", { title: "Plan it", status: "waiting", history: history.slice(0, 2), pending: { id: "q", kind: "gate", nodeId: "gate", title: "Accept the plan?", details: "## Steps\n\n1. first", detailsFormat: "markdown", options: [], freeform: false, createdAt: 1 } }),
+        run("c", { title: "Broken", status: "failed", error: "checks failed", history: history.slice(0, 3), context: { "command.output": "not ok 1 - limits\nFAIL: 2 tests" } }),
+      ],
+      logs: { a: [entry("command", "$ npm test\nok 1", 1, "checks")] },
+    });
+    await s.press("v");
+    const working = await s.click("Limits");
+    assert.match(working, /─ Path · 5 stages · 1 loop ─/);
+    assert.match(working, /✓ implement +agent +14s[\s\S]*✗ checks +cmd +14s +FAIL: 2 tests[\s\S]*✓ fix [\s\S]*checks +cmd +8s[\s\S]*─ Live · checks ─[\s\S]*\$ npm test/);
+    s.shot("beside-working");
+    const waiting = await s.click("Plan it");
+    assert.match(waiting, /─ Question · a answer ─[\s\S]*Accept the plan\?[\s\S]*Steps[\s\S]*1\. first/);
+    assert.deepEqual(s.sent("unwatch"), [["unwatch", "a"]], "no log, so it is not sent");
+    s.shot("beside-waiting");
+    const failed = await s.click("Broken");
+    assert.match(failed, /─ Error · checks ─[\s\S]*checks failed[\s\S]*not ok 1 - limits/);
+    s.shot("beside-failed");
+  });
+
   it("selects by click, opens by a second one, moves with the wheel", async () => {
     const s = await mount({ tickets: TICKETS });
     assert.match(await s.click("Retry-After"), /▶.*03 +Retry-After/);
@@ -189,6 +216,7 @@ describe("the list", () => {
     const log = await s.click("Ticket a");
     assert.match(log, /▶.*Ticket a.*│/);
     assert.match(log, /│ +First log/);
+    assert.match(log, /─ Path · 0 stages ─+[\s\S]*─ Live · implement ─+[\s\S]*First log/);
     assert.match(log, /v split .*q detach/, "the keys have the whole width");
     s.shot("split");
     assert.deepEqual(s.sent("watch"), [["watch", "a"]]);
@@ -313,7 +341,10 @@ describe("the live log", () => {
     await s.t.mockMouse.release(40, y);
     await s.t.mockMouse.click(30, y, 2);
     assert.match(await s.frame(), /TICKET +STATUS/, "still the list");
+    assert.equal(s.marked.length, 1, "what was dragged over is copied");
     assert.match(await s.click("Retry-After"), /What Retry-After header means/);
+    assert.equal(s.marked.length, 1, "a click, also a quick second one, copies nothing");
+    assert.equal(s.t.renderer.getSelection()?.getSelectedText() || "", "");
   });
 
   it("sets thinking apart: indented, dim and in italics", async () => {
@@ -330,16 +361,12 @@ describe("the live log", () => {
     const s = await mount({ runs: [run("a")], logs: { a: Array.from({ length: 20 }, (_, i) => entry("info", `entry number ${i}`, i)) } });
     await s.click("Ticket a");
     const y = (await s.press("enter")).split("\n").findIndex((l) => l.includes("number 12"));
-    let marked = "";
-    s.t.renderer.on("selection", (selection) => {
-      marked = selection.getSelectedText();
-    });
     await s.t.mockMouse.pressDown(3, y);
     await s.t.mockMouse.moveTo(18, y);
     s.change();
     await s.frame();
     await s.t.mockMouse.release(18, y);
-    assert.match(marked, /^entry number 12?$/);
+    assert.match(s.marked.join("|"), /^entry number 12?$/);
   });
 
   it("steers: typed letters and pasted text are no keys", async () => {

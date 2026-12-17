@@ -15,7 +15,7 @@ import { isTicketWorkflow, workflowOf } from "../board/ticket-workflow.ts";
 import { DEFAULT_FEATURE, createTicket, parseBlockers, splitList, ticketFeatures } from "../board/new-ticket.ts";
 import { loadWorkflowFile } from "../workflow/load.ts";
 import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextWanting, listRowAt, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
-import { renderDetail } from "./detail-view.ts";
+import { renderBesideRun, renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { heldByPass, passKeys, renderAutopilot } from "./autopilot-view.ts";
 import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, emptyPass, heldTickets, plannedTickets } from "../board/auto.ts";
@@ -27,7 +27,7 @@ import { matchesKey } from "./keys.ts";
 import { graphemes } from "./terminal-text.ts";
 import { planLine, planLines, planOf } from "./plan-view.ts";
 import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
-import { diffText, statusLine } from "./run-status.ts";
+import { diffText } from "./run-status.ts";
 import { WATCH_BOTTOM, WATCH_TOP, renderWatch } from "./watch-view.ts";
 
 type View =
@@ -901,9 +901,14 @@ export class BoardApp {
     else if (!all) for (const id of ids) this.checks.add(id);
   }
 
+  /** Whether a click in this column is one on the list */
+  onList(column: number): boolean {
+    return !this.dialog && this.view.kind === "board" && column < this.listWidth();
+  }
+
   /** A click: it selects a line of the list, and opens the one that is selected already */
   click(column: number, row: number): void {
-    if (this.dialog || this.view.kind !== "board" || (this.besideList() && column >= this.listWidth())) return;
+    if (!this.onList(column)) return;
     const rows = this.rows();
     const index = this.syncListSelection(rows);
     const at = listRowAt(rows, index, row, this.listWidth(), this.terminal.rows);
@@ -1258,7 +1263,9 @@ export class BoardApp {
   private watching: { runId: string; stop: () => void } | undefined;
 
   private syncWatch(): void {
-    const runId = this.view.kind === "watch" ? this.view.runId : this.view.kind === "board" && this.besideList() ? rowRun(this.currentLine())?.id : undefined;
+    // beside the list only a working run shows its log
+    const beside = this.view.kind === "board" && this.besideList() ? rowRun(this.currentLine()) : undefined;
+    const runId = this.view.kind === "watch" ? this.view.runId : beside?.status === "running" ? beside.id : undefined;
     if (this.watching?.runId === runId) return;
     this.watching?.stop();
     this.watching = runId ? { runId, stop: this.manager.watch(runId) } : undefined;
@@ -1301,7 +1308,7 @@ export class BoardApp {
             unvisited: this.unvisited(run.workflowPath, run.visits),
             now,
             ...(this.ticketOf(run) ? { ticket: true } : {}),
-            ...(past ? { past: closedAs(past) === "delivered" ? `delivered as ${prUrlOf(past) ?? "a pull/merge request"}` : `merged into ${past.baseBranch}` } : {}),
+            ...(past ? { past: this.becameOf(past) } : {}),
           },
           width,
           height,
@@ -1370,13 +1377,15 @@ export class BoardApp {
     const room = width - left - 2;
     const list = this.renderListView(left, height, now);
     const row = this.currentLine();
-    const run = rowRun(row);
+    const past = rowRun(row) ? undefined : this.pastBeside(row);
+    const run = rowRun(row) ?? past;
     let right: string[] = [];
     let body: Screen["body"];
     if (run) {
-      const top = [fit(` ${c.bold(c.white(run.title))}`, room), fit(` ${statusLine(run, now)}`, room), c.darkGray("─".repeat(room))];
-      right = top;
-      body = { left: left + 3, top: top.length, width: room - 1, height: height - top.length - 1, content: { kind: "log", run, log: this.manager.get(run.id)?.log ?? [] } };
+      const model = { run, unvisited: this.unvisited(run.workflowPath, run.visits), now, ...(past ? { past: this.becameOf(past) } : {}) };
+      const beside = renderBesideRun(model, room, height - 1);
+      right = beside.lines;
+      if (beside.log) body = { left: left + 3, top: right.length, width: room - 1, height: Math.max(1, height - right.length - 1), content: { kind: "log", run, log: this.manager.get(run.id)?.log ?? [] } };
     } else if (row?.kind === "ticket") {
       right = renderTicket(row.ticket, this.backlog.all(), { scroll: 0 }, room, height, undefined, this.heldLabel(row.ticket.id));
     } else if (row?.kind === "feature" && row.pass) {
@@ -1390,6 +1399,21 @@ export class BoardApp {
     // the keys have the whole width: the list's, as its line is the one they work on
     lines[height - 1] = fit(c.gray(this.keys(row)), width);
     return { lines, ...(body ? { body } : {}) };
+  }
+
+  /** The saved run last shown beside the list: the board draws many times a second, and it no longer changes */
+  private besidePast: { id: string; run: RunState | undefined } | undefined;
+
+  /** The run that did a merged or done ticket, from its saved file */
+  private pastBeside(row: ListRow | undefined): RunState | undefined {
+    if (row?.kind !== "ticket" || !row.past) return undefined;
+    if (this.besidePast?.id !== row.past.id) this.besidePast = { id: row.past.id, run: this.saved?.read(row.past.id) };
+    return this.besidePast.run;
+  }
+
+  /** What became of a run that left the board */
+  private becameOf(run: RunState): string {
+    return closedAs(run) === "delivered" ? `delivered as ${prUrlOf(run) ?? "a pull/merge request"}` : `merged into ${run.baseBranch}`;
   }
 
   /** What a pass over the feature would run: over these tickets, or all that are ready */

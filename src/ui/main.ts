@@ -69,6 +69,7 @@ const screen = mountScreen(renderer, {
   backlog: new Backlog(remote.repo, { noGit: setup.demo ?? false }),
   onQuit: () => void quit(),
   ...(setup.daemon ? { onStop: () => void stop() } : {}),
+  onMark: (text) => void renderer.copyToClipboardOSC52(text),
   onFail: (err) => {
     if (leaving) return;
     leaving = true;
@@ -82,11 +83,6 @@ for (const event of ["uncaughtException", "unhandledRejection"] as const) {
   });
 }
 close = screen.close;
-// text marked with the mouse goes to the clipboard, as the terminal cannot select it itself
-renderer.on("selection", (selection) => {
-  const text = selection.getSelectedText();
-  if (text) renderer.copyToClipboardOSC52(text);
-});
 remote.onClose(() => {
   if (leaving) return;
   leaving = true;

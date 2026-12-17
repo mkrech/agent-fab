@@ -191,6 +191,21 @@ describe("a merged or done ticket in the list", () => {
     assert.match(screen(), /▶ ◆ .*01 {2}Day 01/);
   });
 
+  it("shows the path its run took beside the list with v, the ticket with i", async () => {
+    const { app, screen } = await setup("app-beside");
+    app.handleInput("j");
+    app.handleInput("v");
+    assert.match(screen(), /│ +✓ merged into auto\/aoc[\s\S]*│ +─ Path · \d+ stages ─[\s\S]*✓ implement +agent +1m 00s[\s\S]*─ Last response · implement ─[\s\S]*What abc123 answered/);
+    assert.equal(app.screen(140).body, undefined, "there is no live log any more");
+    app.handleInput("i");
+    assert.match(screen(), /What to build on day 01/);
+    app.handleInput("\x1b");
+    app.handleInput("t");
+    for (let i = 0; i < 4; i++) app.handleInput("j");
+    assert.match(screen(), /▶ ✓ .*03 {2}Day 03[\s\S]*/);
+    assert.match(screen(), /│ .*What to build on day 03/, "without a saved run: the ticket");
+  });
+
   it("does so for done tickets; one without a saved run shows the ticket", async () => {
     const { app, screen, until } = await setup("app-done");
     app.handleInput("t");

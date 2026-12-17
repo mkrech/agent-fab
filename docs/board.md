@@ -64,7 +64,7 @@ Up to 0.14 `v` showed a kanban board instead. The list replaced it: parallel run
 | `s` on a ticket | start a run for it (see [Backlog](backlog.md)); on a feature's head line: the autopilot over that feature; with tickets checked: the autopilot over those |
 | `⏎` | on a running run: its live log (as `w`); on one that waits or ended its details: execution path, stage outputs, gate answers (✎ = with note); on a merged or done ticket: those of the run that did it; on another ticket without a run: the ticket; on a feature's head line: its pass's overview, or fold it |
 | `o` | the details of any run, also of a running one |
-| `v` | list and details side by side, from 110 columns on: the live log of the selected run, the ticket, or the autopilot's pass or plan; `v` again for the list alone |
+| `v` | list and details side by side, from 110 columns on. For a run, also of a merged or done ticket: the path it took so far with its loops, and below it the live log, the open question, or the error or output it ended with. For another ticket its text, for a feature the autopilot's pass or plan; `v` again for the list alone |
 | `*` | check every ticket of the feature that a pass could run (also more than its limit of 10), or none of them |
 | `w` / `s` | watch: live stream from the agent; it follows the end until you scroll up, `End` follows again. Input is sent with `⏎` as steer, toggled with `tab` as follow-up |
 | `a` | answer an open question (human gate or dialog of a pi extension), optionally with a note via `tab` |
