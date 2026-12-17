@@ -10,6 +10,7 @@ import type { AutoPass } from "../../src/board/auto.ts";
 import type { Backlog, Ticket } from "../../src/board/backlog.ts";
 import type { Board } from "../../src/board/board.ts";
 import type { LogEntry, PendingQuestion, RunState } from "../../src/engine/types.ts";
+import { DiffPane } from "../../src/ui/diff-pane.ts";
 import { LogPane } from "../../src/ui/log-pane.ts";
 import { dataOf, mountScreen } from "../../src/ui/screen.ts";
 import { splitDiff } from "../../src/ui/text.ts";
@@ -111,7 +112,8 @@ async function mount({ runs = [], logs = {}, tickets = [], passes = [], width = 
   const statuses: Parameters<typeof t.renderer.setProgramStatus>[0][] = [];
   t.renderer.setProgramStatus = (status) => statuses.push(status) > 0;
   let quits = 0;
-  const screen = mountScreen(t.renderer, { manager: board, backlog, demo: false, onQuit: () => quits++, onStop: () => {} });
+  const failures: Error[] = [];
+  const screen = mountScreen(t.renderer, { manager: board, backlog, demo: false, onQuit: () => quits++, onStop: () => {}, onFail: (err) => failures.push(err) });
   open.push(() => {
     screen.close();
     t.renderer.destroy();
@@ -145,7 +147,7 @@ async function mount({ runs = [], logs = {}, tickets = [], passes = [], width = 
   const shot = (name: string) => {
     if (process.env.SHOT) writeFileSync(`${process.env.SHOT}-${name}.json`, JSON.stringify(t.captureSpans()));
   };
-  return { t, calls, statuses, frame, press, click, shot, app: screen.app, change: () => listeners.forEach((l) => l()), quits: () => quits, sent: (name: string) => calls.filter((c) => c[0] === name) };
+  return { t, calls, statuses, failures, backlog, frame, press, click, shot, app: screen.app, change: () => listeners.forEach((l) => l()), quits: () => quits, sent: (name: string) => calls.filter((c) => c[0] === name) };
 }
 
 describe("the list", () => {
@@ -213,6 +215,23 @@ describe("the list", () => {
     assert.deepEqual(s.sent("start"), [["start", "limits", { tickets: ["limits/02", "limits/03", "limits/06"] }]]);
   });
 
+  it("checks every ticket with *, also more than a pass takes without checks", async () => {
+    const s = await mount({ tickets: Array.from({ length: 14 }, (_, i) => ticket(String(i + 1).padStart(2, "0"), `Day ${i + 1}`)) });
+    await s.frame();
+    assert.match(await s.press("*"), /14 checked/);
+    assert.doesNotMatch(await s.press("*"), /checked/);
+  });
+
+  it("gives up with the reason when it cannot be drawn", async () => {
+    const s = await mount({ tickets: TICKETS });
+    s.backlog.all = () => {
+      throw new Error("no backlog");
+    };
+    s.change();
+    await s.frame();
+    assert.equal(s.failures[0]?.message, "no backlog");
+  });
+
   it("fits a small window", async () => {
     const s = await mount({ tickets: TICKETS, width: 50, height: 14 });
     const list = await s.frame();
@@ -248,8 +267,9 @@ describe("the live log", () => {
     log.push(entry("info", "line 81", 81));
     s.change();
     assert.doesNotMatch(await s.frame(), /line 81/);
-    await s.t.mockMouse.scroll(30, 10, "down");
-    await s.t.mockMouse.scroll(30, 10, "down");
+    await s.t.mockMouse.scroll(30, 10, "up");
+    assert.match(await s.frame(), /↑5 lines/, "one line for 81, one for the wheel");
+    for (let i = 0; i < 5; i++) await s.t.mockMouse.scroll(30, 10, "down");
     log.push(entry("info", "line 82", 82));
     s.change();
     assert.match(await s.frame(), /line 82/, "at the end it follows again");
@@ -260,10 +280,12 @@ describe("the live log", () => {
     open.push(() => t.renderer.destroy());
     const pane = new LogPane(t.renderer, syntaxStyle(t.renderer));
     t.renderer.root.add(pane.box);
-    const log = Array.from({ length: 1000 }, (_, i) => entry("info", `line ${i}`, i, `stage${Math.floor(i / 90)}`));
+    const log = Array.from({ length: 3000 }, (_, i) => entry("info", `line ${i}`, i, `stage${Math.floor(i / 300)}`));
+    // a cut log: there was more before
+    log.unshift(entry("info", "line -1", -1, "stage0"));
     pane.update(log);
     const drawn = new Set(pane.box.content.getChildren());
-    for (let i = 1000; i < 1010; i++) {
+    for (let i = 3000; i < 3010; i++) {
       log.push(entry("info", `line ${i}`, i, "stage12"));
       // as the daemon's client does: the oldest go
       log.shift();
@@ -272,7 +294,40 @@ describe("the live log", () => {
     const children = pane.box.content.getChildren();
     assert.equal(children.filter((n) => !drawn.has(n)).length, 11, "ten lines and a heading are new");
     await t.renderOnce();
-    assert.match(t.captureCharFrame(), /line 1009/);
+    assert.match(t.captureCharFrame(), /line 3009/);
+  });
+
+  it("shows a call with a whole script in it on one line", async () => {
+    const s = await mount({ runs: [run("a")], logs: { a: [entry("tool", `bash  python3 - <<EOF\n${"print(1)\n".repeat(30)}EOF`), entry("text", "after", 2)] } });
+    await s.click("Ticket a");
+    assert.equal((await s.press("enter")).split("\n").filter((l) => l.includes("print(1)")).length, 1);
+  });
+
+  it("does not take marking text or another button for a click", async () => {
+    const s = await mount({ tickets: TICKETS });
+    const y = (await s.click("Retry-After")).split("\n").findIndex((l) => l.includes("Retry-After"));
+    await s.t.mockMouse.pressDown(20, y);
+    await s.t.mockMouse.moveTo(40, y);
+    await s.t.mockMouse.release(40, y);
+    await s.t.mockMouse.click(30, y, 2);
+    assert.match(await s.frame(), /TICKET +STATUS/, "still the list");
+    assert.match(await s.click("Retry-After"), /What Retry-After header means/);
+  });
+
+  it("copies marked text, also while the board goes on drawing", async () => {
+    const s = await mount({ runs: [run("a")], logs: { a: Array.from({ length: 20 }, (_, i) => entry("info", `entry number ${i}`, i)) } });
+    await s.click("Ticket a");
+    const y = (await s.press("enter")).split("\n").findIndex((l) => l.includes("number 12"));
+    let marked = "";
+    s.t.renderer.on("selection", (selection) => {
+      marked = selection.getSelectedText();
+    });
+    await s.t.mockMouse.pressDown(3, y);
+    await s.t.mockMouse.moveTo(18, y);
+    s.change();
+    await s.frame();
+    await s.t.mockMouse.release(18, y);
+    assert.match(marked, /^entry number 12?$/);
   });
 
   it("steers: typed letters and pasted text are no keys", async () => {
@@ -345,6 +400,27 @@ describe("the diff", () => {
     s.shot("diff");
     assert.doesNotMatch(await s.press("v"), /a - b;.*a \+ b;/);
     assert.match(await s.press("q"), /TICKET/);
+  });
+
+  it("begins with the overview of git", async () => {
+    const t = await createTestRenderer({ width: 130, height: 20 });
+    open.push(() => t.renderer.destroy());
+    const pane = new DiffPane(t.renderer, syntaxStyle(t.renderer), " a.ts | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-x\n+y\n");
+    t.renderer.root.add(pane.box);
+    await t.renderOnce();
+    assert.match(t.captureCharFrame(), /a\.ts \| 2[\s\S]*1 file changed[\s\S]*a\.ts {2}\+1 −1/);
+  });
+
+  it("shows a very long file, too", async () => {
+    const lines = Array.from({ length: 7000 }, (_, i) => `-old ${i}\n+new ${i}`).join("\n");
+    const t = await createTestRenderer({ width: 130, height: 20 });
+    open.push(() => t.renderer.destroy());
+    const pane = new DiffPane(t.renderer, syntaxStyle(t.renderer), `diff --git a/p.json b/p.json\n--- a/p.json\n+++ b/p.json\n@@ -1,7000 +1,7000 @@\n${lines}\n`);
+    t.renderer.root.add(pane.box);
+    await t.renderOnce();
+    pane.scrollTo("end");
+    await t.renderOnce();
+    assert.match(t.captureCharFrame(), /old 6999.*new 6999/);
   });
 
   it("is split into its files", () => {

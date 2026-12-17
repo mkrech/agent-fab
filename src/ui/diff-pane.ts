@@ -5,9 +5,10 @@ import type { Pane } from "../tui/app.ts";
 import { type FileDiff, clean, splitDiff } from "./text.ts";
 import { C } from "./theme.ts";
 
-/** Longer files and diffs (lockfiles, generated code) are only named: laying them out would block the board */
-const MAX_FILE_LINES = 2000;
-const MAX_LINES = 12_000;
+/** Longer files (lockfiles, generated code) show without syntax colours, which would make scrolling slow */
+const MAX_COLOURED = 10_000;
+/** What goes beyond this is only named: it would take the board seconds to open */
+const MAX_LINES = 100_000;
 /** Below this width two columns have no room */
 const SPLIT_WIDTH = 120;
 
@@ -23,15 +24,16 @@ export class DiffPane implements Pane {
     this.view = renderer.width >= SPLIT_WIDTH ? "split" : "unified";
     this.box = new ScrollBoxRenderable(renderer, { width: "100%", height: "100%" });
     const { head, files } = splitDiff(diff);
-    if (files.length === 0) this.line(clean(head) || "(no changes)", C.dim);
+    // the overview of git: which files, and how much in each
+    if (head || files.length === 0) this.line(clean(head) || "(no changes)", C.dim);
     let total = 0;
     for (const file of files) {
       const lines = file.patch.split("\n").length;
-      const skip = !file.hunks || lines > MAX_FILE_LINES || total + lines > MAX_LINES;
+      const skip = !file.hunks || total + lines > MAX_LINES;
       this.titles.push(this.line(`${clean(file.path)}  +${file.added} −${file.removed}${!file.hunks ? "  (no lines to show)" : skip ? `  (${lines} lines, too long to show)` : ""}`, C.accent));
       if (skip) continue;
       total += lines;
-      this.add(file, style);
+      this.add(file, style, lines <= MAX_COLOURED);
     }
   }
 
@@ -41,8 +43,8 @@ export class DiffPane implements Pane {
     return text;
   }
 
-  private add(file: FileDiff, style: SyntaxStyle): void {
-    const filetype = pathToFiletype(file.path);
+  private add(file: FileDiff, style: SyntaxStyle, coloured: boolean): void {
+    const filetype = coloured ? pathToFiletype(file.path) : undefined;
     const part = new DiffRenderable(this.renderer, {
       diff: clean(file.patch), view: this.view, wrapMode: "word", showLineNumbers: true, syntaxStyle: style, fg: C.text, width: "100%", flexShrink: 0,
       addedBg: C.addedBg, removedBg: C.removedBg, lineNumberFg: C.dim, ...(filetype ? { filetype } : {}),

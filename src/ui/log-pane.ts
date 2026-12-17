@@ -10,8 +10,8 @@ import { styled } from "./ansi.ts";
 import { clean } from "./text.ts";
 import { C } from "./theme.ts";
 
-/** The last entries only: each is laid out, and the log of a long run has thousands */
-const MAX_SHOWN = 600;
+/** As many as the daemon keeps of a run (MAX_LOG in src/board/manager.ts) */
+const MAX_SHOWN = 3000;
 
 /** A log entry, or the heading where another stage begins */
 type Line = Omit<LogEntry, "kind"> & { kind: LogEntry["kind"] | "stage" };
@@ -84,12 +84,14 @@ export class LogPane implements Pane {
 
   private textOf(entry: Line): string {
     const text = clean(entry.text).trim();
+    // a call may have a whole script in it: one line says which
+    const line = text.replace(/\s*\n\s*/g, " ⏎ ");
     if (entry.kind === "thinking") {
       const lines = text.split("\n");
       return (lines.length > 4 ? [`… ${lines.length - 4} lines of thinking`, ...lines.slice(-4)] : lines).join("\n");
     }
-    if (entry.kind === "tool") return `▸ ${text}`;
-    if (entry.kind === "tool_end") return `  ${text}`;
+    if (entry.kind === "tool") return `▸ ${line}`;
+    if (entry.kind === "tool_end") return `  ${line}`;
     if (entry.kind === "stage") return `── ${text} ${"─".repeat(200)}`;
     if (entry.kind === "info") return `• ${text}`;
     return text;
@@ -102,9 +104,11 @@ export class LogPane implements Pane {
     if (entry.kind === "stage") return new TextRenderable(this.renderer, { content: text, fg: C.magenta, width: "100%", height: 1, marginTop: 1, wrapMode: "none" });
     // the prompt line of a command stands out from its output
     if (entry.kind === "command") return new TextRenderable(this.renderer, { content: this.commandText(text), width: "100%" });
-    const fg = { thinking: C.dim, tool: C.accent, tool_end: text.trimStart().startsWith("✗") ? C.err : C.dim,  user: C.magenta, error: C.err, info: C.dim }[entry.kind];
-    return new TextRenderable(this.renderer, { content: text, fg, width: "100%" });
+    const fg = { thinking: C.dim, tool: C.accent, tool_end: text.trimStart().startsWith("✗") ? C.err : C.dim, user: C.magenta, error: C.err, info: C.dim }[entry.kind];
+    const oneLine = entry.kind === "tool" || entry.kind === "tool_end" ? ({ height: 1, wrapMode: "none", truncate: true } as const) : {};
+    return new TextRenderable(this.renderer, { content: text, fg, width: "100%", ...oneLine });
   }
+
   private commandText(text: string) {
     return styled(text.split("\n").map((l) => (l.startsWith("$ ") ? c.yellow(l) : c.gray(l))));
   }

@@ -20,7 +20,7 @@ function inline(tokens: readonly Token[], style: Style): string {
         case "em":
           return inline(inner ?? [], (s) => c.italic(style(s)));
         case "codespan":
-          return c.orange(unescape(t.text as string));
+          return c.orange(t.text as string);
         case "br":
           return "\n";
         case "link": {
@@ -46,7 +46,7 @@ const flow = (tokens: readonly Token[] | undefined, width: number, style: Style 
 function list(token: Tokens.List, width: number): string[] {
   const out: string[] = [];
   token.items.forEach((item, i) => {
-    const bullet = token.ordered ? `${Number(token.start || 1) + i}. ` : "- ";
+    const bullet = token.ordered ? `${(token.start === "" ? 1 : token.start) + i}. ` : "- ";
     const box = item.task ? (item.checked ? "[x] " : "[ ] ") : "";
     const indent = " ".repeat(bullet.length);
     const lines = blocks(item.tokens, Math.max(8, width - bullet.length - box.length), !item.loose);

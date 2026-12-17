@@ -27,13 +27,31 @@ export function dataOf(key: Pick<KeyEvent, "name" | "ctrl" | "meta" | "option" |
   return key.sequence && !/\p{Control}/u.test(key.sequence) ? key.sequence : undefined;
 }
 
-export function mountScreen(renderer: CliRenderer, options: Omit<AppOptions, "tui" | "terminal" | "pane">): { app: BoardApp; close: () => void } {
+const within = (box: BoxRenderable, at: { x: number; y: number }) => box.visible && at.x >= box.x && at.x < box.x + box.width && at.y >= box.y && at.y < box.y + box.height;
+
+export interface ScreenOptions extends Omit<AppOptions, "tui" | "terminal" | "pane"> {
+  /** The board cannot be drawn: it would fail again with the next frame */
+  onFail: (err: Error) => void;
+}
+
+export function mountScreen(renderer: CliRenderer, options: ScreenOptions): { app: BoardApp; close: () => void } {
   const style = syntaxStyle(renderer);
+  let pressed: { x: number; y: number } | undefined;
   const root = new BoxRenderable(renderer, {
     width: "100%", height: "100%",
-    onMouseDown: (event) => app.click(event.x, event.y),
+    // on release in the same place: a press may also start marking text
+    onMouseDown: (event) => {
+      pressed = event.button === 0 ? { x: event.x, y: event.y } : undefined;
+    },
+    onMouseUp: (event) => {
+      if (pressed && pressed.x === event.x && pressed.y === event.y) app.click(event.x, event.y);
+      pressed = undefined;
+    },
     onMouseScroll: (event) => {
-      if (event.scroll?.direction === "up" || event.scroll?.direction === "down") app.wheel(event.scroll.direction === "up" ? -1 : 1, event.x);
+      const direction = event.scroll?.direction;
+      // over the log or the diff it has scrolled that already; what is around them says how far
+      if (within(place, event) && !dialog.visible) requestRender();
+      else if (direction === "up" || direction === "down") app.wheel(direction === "up" ? -1 : 1, event.x);
       event.stopPropagation();
     },
   });
@@ -104,13 +122,20 @@ export function mountScreen(renderer: CliRenderer, options: Omit<AppOptions, "tu
       setLines(dialog, screen.dialog);
     }
   };
+  const tryDraw = () => {
+    try {
+      draw();
+    } catch (err) {
+      options.onFail(err as Error);
+    }
+  };
   let asked = false;
   const requestRender = () => {
     if (asked) return;
     asked = true;
     queueMicrotask(() => {
       asked = false;
-      draw();
+      tryDraw();
     });
   };
 
@@ -147,7 +172,7 @@ export function mountScreen(renderer: CliRenderer, options: Omit<AppOptions, "tu
     event.preventDefault();
     app.paste(new TextDecoder().decode(event.bytes));
   });
-  renderer.on("resize", draw);
+  renderer.on("resize", tryDraw);
   const stop = options.manager.subscribe(requestRender);
   // times, the spinner and the age of a message
   const timer = setInterval(requestRender, 200);

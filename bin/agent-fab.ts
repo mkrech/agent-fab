@@ -19,7 +19,7 @@ import { type ControlServer, startControlServer } from "../src/control/server.ts
 import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
 import { GitError, checkGitVersion, repoRoot } from "../src/exec/git.ts";
-import { runUi } from "../src/ui-process.ts";
+import { findBun, runUi } from "../src/ui-process.ts";
 import { VERSION } from "../src/version.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { validateAgents } from "../src/workflow/validate.ts";
@@ -73,10 +73,10 @@ Options:
   --no-daemon                runs live in the board's process and end when it quits (as before
                              0.6; also AGENT_FAB_DAEMON=0). AGENT_FAB_CONTROL=0 implies it and turns
                              the control socket off
+  -h, --help                 this help
 
 The board runs on the Bun that comes with agent-fab (another one: AGENT_FAB_BUN).
 AGENT_FAB_MOUSE=0 leaves the mouse to the terminal.
-  -h, --help                 this help
 `;
 
 /**
@@ -191,16 +191,18 @@ async function startControl(manager: RunManager, demo: boolean, backlog: Backlog
 async function runLocalBoard(manager: RunManager, demo: boolean): Promise<number> {
   // one backlog for both sockets
   const backlog = new Backlog(manager.repo, { noGit: demo });
-  const control = await startControl(manager, demo, backlog);
   const dir = mkdtempSync(join(tmpdir(), "agent-fab-ui-"));
   const path = join(dir, "s");
-  const own = await startControlServer(manager, { path, demo, backlog, daemon: { onShutdown: () => {} } });
+  let control: Awaited<ReturnType<typeof startControl>>;
+  let own: Awaited<ReturnType<typeof startControlServer>> | undefined;
   try {
+    control = await startControl(manager, demo, backlog);
+    own = await startControlServer(manager, { path, demo, backlog, daemon: { onShutdown: () => {} } });
     return await runUi({ socket: path, daemon: false, demo, mouse: MOUSE });
   } finally {
     await manager.shutdown().catch(() => {});
     await control?.close().catch(() => {});
-    await own.close().catch(() => {});
+    await own?.close().catch(() => {});
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -349,6 +351,7 @@ async function main(): Promise<number> {
   const noDaemon = args.includes("--no-daemon") || fabEnv("DAEMON") === "0" || fabEnv("CONTROL") === "0";
   const rest = args.filter((a) => a !== "--no-daemon");
   if (rest.includes("--demo")) {
+    findBun();
     return runLocalBoard(createDemoManager(), true);
   }
 
@@ -396,6 +399,8 @@ async function main(): Promise<number> {
   if (command === "stop") return stopCommand(repo);
   if (command === "status") return statusCommand(repo);
 
+  // without it there is no board: say so before a daemon or a run starts
+  findBun();
   if (!noDaemon) {
     const board = await connectDaemon(repo, options);
     const warning = agentMismatch(board.info.agent, agent ?? "pi", agentFrom);

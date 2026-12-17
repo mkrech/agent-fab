@@ -1,7 +1,7 @@
 // Starts the board's process (src/ui/main.ts). It runs on Bun, which OpenTUI needs and which comes
 // with agent-fab's dependencies; agent-fab itself, its daemon and the runs stay on Node.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -24,7 +24,11 @@ export interface UiSetup {
 /** agent-fab's Bun, or the one AGENT_FAB_BUN names; `from`: a file whose node_modules has it */
 export function findBun(from: string = fileURLToPath(import.meta.url)): string {
   const own = fabEnv("BUN");
-  if (own) return own;
+  if (own) {
+    // a name alone is looked up in the PATH
+    if (own.includes("/") && !existsSync(own)) throw new Error(`AGENT_FAB_BUN names ${own}, which is not there`);
+    return own;
+  }
   const require = createRequire(from);
   const find = (id: string, ...path: string[]): string | undefined => {
     try {
@@ -38,8 +42,15 @@ export function findBun(from: string = fileURLToPath(import.meta.url)): string {
   // install scripts (--ignore-scripts) it stays there, and the one in bun's is a stub
   const arch = process.arch === "arm64" ? "aarch64" : process.arch;
   const bun = find(`@oven/bun-${process.platform}-${arch}`, "bin", "bun") ?? find("bun", "bin", "bun.exe");
-  if (!bun) throw new Error(`The board needs Bun, which is missing for ${process.platform}-${process.arch}: install agent-fab again (with its optional dependencies), or name one with AGENT_FAB_BUN`);
+  if (!bun) throw new Error(`The board needs Bun, which is missing for ${process.platform}-${process.arch}: install agent-fab again (npm must not leave out optional dependencies), or name one with AGENT_FAB_BUN`);
   return bun;
+}
+
+/** The terminal as it was, after a board that could not see to it: normal screen, cursor, no mouse reports, echo */
+function restoreTerminal(): void {
+  if (!process.stdout.isTTY) return;
+  process.stdout.write("\u001b[?1049l\u001b[?25h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004l\u001b[?1004l\u001b[0m");
+  spawnSync("stty", ["sane"], { stdio: "inherit" });
 }
 
 /** Show the board; resolves with the exit code once it is closed */
@@ -61,8 +72,12 @@ export function runUi(setup: UiSetup): Promise<number> {
       done();
       reject(new Error(`The board could not be started (${bun}): ${err.message}`));
     });
-    child.once("exit", (code) => {
+    child.once("exit", (code, signal) => {
       done();
+      if (signal) {
+        restoreTerminal();
+        console.error(`The board was ended by ${signal}.${setup.daemon ? " The runs go on in the background; agent-fab opens them again." : ""}`);
+      }
       resolve(code ?? 1);
     });
   });

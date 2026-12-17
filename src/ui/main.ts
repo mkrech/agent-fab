@@ -17,10 +17,21 @@ if (!setup.socket) {
   process.exit(2);
 }
 
-const remote = await RemoteBoard.connect(setup.socket);
+const remote = await RemoteBoard.connect(setup.socket).catch((err: Error) => {
+  console.error(`agent-fab: ${err.message}`);
+  process.exit(1);
+});
 // the autopilot lives in a daemon: a board of --demo or --no-daemon has none
 const board: Board = setup.daemon ? remote : Object.create(remote, { autopilot: { value: undefined } });
-const renderer = await createCliRenderer({ exitOnCtrlC: false, exitSignals: [], useKittyKeyboard: null, useMouse: setup.mouse ?? true });
+const renderer = await createCliRenderer({
+  exitOnCtrlC: false,
+  exitSignals: [],
+  useKittyKeyboard: null,
+  useMouse: setup.mouse ?? true,
+  // clicks, dragging and the wheel are enough: each move would be sent through a slow connection
+  enableMouseMovement: false,
+  openConsoleOnError: false,
+});
 
 let leaving = false;
 let close = () => {};
@@ -60,7 +71,18 @@ const screen = mountScreen(renderer, {
   backlog: new Backlog(remote.repo, { noGit: setup.demo ?? false }),
   onQuit: () => void quit(),
   ...(setup.daemon ? { onStop: () => void stop() } : {}),
+  onFail: (err) => {
+    if (leaving) return;
+    leaving = true;
+    void leave(`agent-fab: the board failed: ${err.stack ?? err.message}${setup.daemon ? "\nThe runs go on in the background; agent-fab opens them again." : ""}`, 1);
+  },
 });
+// one action went wrong, not the board
+for (const event of ["uncaughtException", "unhandledRejection"] as const) {
+  process.on(event, (err: unknown) => {
+    if (!leaving) screen.app.warn(`Internal error: ${err instanceof Error ? err.message : String(err)}`);
+  });
+}
 close = screen.close;
 // text marked with the mouse goes to the clipboard, as the terminal cannot select it itself
 renderer.on("selection", (selection) => {

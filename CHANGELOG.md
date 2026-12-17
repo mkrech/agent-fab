@@ -10,7 +10,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 - Added: diffs with syntax colours, side by side (`v`: unified), `n`/`p` for the next and previous file
 - Added: agent text in the live log shows as Markdown
 - Added: the mouse: click to select and open, wheel to scroll; marked text goes to the clipboard. `AGENT_FAB_MOUSE=0` turns it off
-- Added: `*` checks every ticket of a feature the autopilot would run, and with tickets checked its plan shows above the keys
+- Added: `*` checks every ticket of a feature the autopilot could run, also more than the 10 of a pass without checks, and with tickets checked its plan shows above the keys
 - Fixed: pasted text only goes into text fields, never to the board's keys
 
 ## [0.17.1] - 2026-12-16

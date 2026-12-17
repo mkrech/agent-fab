@@ -232,6 +232,8 @@ export interface ListKeysContext {
   /** Tickets checked for a pass, in every feature */
   checked?: number;
   daemon: boolean;
+  /** The window is wide enough for the log beside the list */
+  canSplit?: boolean;
   /** The run of a pass is still on the list */
   onBoard: (runId: string) => boolean;
 }
@@ -259,7 +261,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
     }
   } else if (row?.kind === "done") own.push(row.shown ? "t hide done" : "t show done", ...overChecked);
   else if (row?.kind === "run") own.push(...forRun(row.run), ...overChecked);
-  const all = ["tab next for you", "n new ticket", "/ search", "v split", ctx.daemon ? "q detach  Q stop" : "q quit"];
+  const all = ["tab next for you", "n new ticket", "/ search", ...(ctx.canSplit ? ["v split"] : []), ctx.daemon ? "q detach  Q stop" : "q quit"];
   return ` ${[...own, ...all].join("  ")}`;
 }
 

@@ -37,9 +37,13 @@ describe("findBun", () => {
 
   it("says what to do when there is none, and takes the one AGENT_FAB_BUN names", () => {
     assert.throws(() => findBun(beside()), /needs Bun.*AGENT_FAB_BUN/);
-    process.env.AGENT_FAB_BUN = "/opt/bun";
     try {
-      assert.equal(findBun(beside()), "/opt/bun");
+      for (const own of ["bun", process.execPath]) {
+        process.env.AGENT_FAB_BUN = own;
+        assert.equal(findBun(beside()), own);
+      }
+      process.env.AGENT_FAB_BUN = "/not/there/bun";
+      assert.throws(() => findBun(), /not\/there\/bun, which is not there/);
     } finally {
       delete process.env.AGENT_FAB_BUN;
     }

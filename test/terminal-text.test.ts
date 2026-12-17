@@ -80,6 +80,13 @@ describe("Input", () => {
     assert.equal(typed("a", "up", "\u001b[99~", "ctrl+s").getValue(), "a", "no text in other keys");
   });
 
+  it("does not bring back the text of before with a new value", () => {
+    const input = typed("sent to another run");
+    input.setValue("");
+    input.handleInput(keyData("ctrl+z")!);
+    assert.equal(input.getValue(), "");
+  });
+
   it("shows the part around the cursor in its width", () => {
     const input = new Input();
     input.setValue("abcdefghij");

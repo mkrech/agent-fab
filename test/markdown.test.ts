@@ -146,6 +146,10 @@ describe("renderMarkdown, the rest", () => {
     assert.match(text, /─{60}$/);
   });
 
+  it("numbers a list as it starts, also at 0", () => {
+    assert.equal(strip(renderMarkdown("0. zero\n1. one", 60)), "0. zero\n1. one");
+  });
+
   it("fits every line into the width", () => {
     const md = "# A heading that is long\n\n1. item with `some code` and **bold words in it**\n\n| Column one | Column two that is wide | three |\n|---|---|---|\n| a | b | c |\n\n> a quote that goes on and on and on";
     for (const width of [20, 33, 60]) for (const l of renderMarkdown(md, width)) assert.ok(l.replace(/\x1b\[[0-9;]*m/g, "").length <= width, `${width}: ${l}`);
@@ -153,5 +157,6 @@ describe("renderMarkdown, the rest", () => {
 
   it("leaves entities and HTML as they are meant", () => {
     assert.equal(strip(renderMarkdown("a < b && c > d, `x < y`, <b>tag</b>", 60)), "a < b && c > d, x < y, <b>tag</b>");
+    assert.equal(strip(renderMarkdown("write `&lt;` for &lt;", 60)), "write &lt; for <", "code is meant literally");
   });
 });

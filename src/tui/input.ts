@@ -25,9 +25,9 @@ export class Input {
     return this.chars.join("");
   }
 
-  /** Replace the value, with the cursor at its end */
+  /** Start over with this value, the cursor at its end: ctrl+z does not go back behind it */
   setValue(value: string): void {
-    this.remember();
+    this.undo = [];
     this.typing = false;
     this.chars = graphemes(value);
     this.cursor = this.chars.length;

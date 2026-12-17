@@ -886,14 +886,15 @@ export class BoardApp {
     this.split = !this.split;
   }
 
-  /** *: check every ticket of the feature a pass would run, or none of them */
+  /** *: check every ticket of the feature a pass could run, or none of them */
   private checkAll(feature: string): void {
     if (!this.manager.autopilot) {
       this.notify("Checked tickets are for the autopilot, which runs in the repo's daemon; this board has none", "error");
       return;
     }
-    const { order } = planOf(this.backlog.all(), this.manager.list(), this.passes(), feature, []);
-    const ids = order.map((t) => t.id);
+    // also those over the limit of a pass: it has none over checked tickets
+    const { order, beyond } = planOf(this.backlog.all(), this.manager.list(), this.passes(), feature, []);
+    const ids = [...order, ...beyond].map((t) => t.id);
     const all = ids.length > 0 && ids.length === this.checks.size && ids.every((id) => this.checks.has(id));
     this.checks.clear();
     if (ids.length === 0) this.notify(`No ticket of ${feature} is ready`, "error");
@@ -1396,7 +1397,7 @@ export class BoardApp {
   }
 
   private keys(row: ListRow | undefined): string {
-    return listKeys(row, { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard: (id) => this.manager.get(id) !== undefined, checked: this.checks.size });
+    return listKeys(row, { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard: (id) => this.manager.get(id) !== undefined, checked: this.checks.size, canSplit: this.terminal.columns >= SPLIT_MIN_WIDTH });
   }
 
   /** The line above the keys: what a pass over the checked tickets would run, else the last event */
