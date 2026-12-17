@@ -2,6 +2,10 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [0.18.1] - 2026-12-17
+
+- Fixed: `npm test` and `npm publish` in a checkout no longer fail when npm blocks the install script of `bun`, as newer versions do. The board never needed it: the warning about it when you install agent-fab can be ignored
+
 ## [0.18.0] - 2026-12-17
 
 - Changed: the board is drawn with [OpenTUI](https://opentui.com) instead of pi-tui. It has the same views and functions; what works differently is below. It runs as a process of its own on Bun, which comes with agent-fab (the `bun` package; about 160 MB more to install); the daemon, the runs and the autopilot stay on Node. `AGENT_FAB_BUN` names another Bun. Installing warns about the engine of `@opentui/core` on Node below 26.4: that is for running it in Node, which agent-fab does not
