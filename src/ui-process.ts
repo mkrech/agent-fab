@@ -21,6 +21,12 @@ export interface UiSetup {
   mouse?: boolean;
 }
 
+/** Alpine and others without glibc need a Bun of their own */
+function isMusl(): boolean {
+  const { header } = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
+  return header.glibcVersionRuntime === undefined;
+}
+
 /** agent-fab's Bun, or the one AGENT_FAB_BUN names; `from`: a file whose node_modules has it */
 export function findBun(from: string = fileURLToPath(import.meta.url)): string {
   const own = fabEnv("BUN");
@@ -38,10 +44,11 @@ export function findBun(from: string = fileURLToPath(import.meta.url)): string {
       return undefined;
     }
   };
-  // bun's install script moves the binary from the platform's package into bun's own; without
-  // install scripts (--ignore-scripts) it stays there, and the one in bun's is a stub
-  const arch = process.arch === "arm64" ? "aarch64" : process.arch;
-  const bun = find(`@oven/bun-${process.platform}-${arch}`, "bin", "bun") ?? find("bun", "bin", "bun.exe");
+  // the platform packages of the bun package, without it: its install script would only move the
+  // binary, and npm warns about it. Some versions of npm install both kinds for Linux
+  const id = `@oven/bun-${process.platform}-${process.arch === "arm64" ? "aarch64" : process.arch}`;
+  const ids = process.platform === "linux" && isMusl() ? [`${id}-musl`, id] : [id, `${id}-musl`];
+  const bun = ids.map((i) => find(i, "bin", "bun")).find((file) => file !== undefined);
   if (!bun) throw new Error(`The board needs Bun, which is missing for ${process.platform}-${process.arch}: install agent-fab again (npm must not leave out optional dependencies), or name one with AGENT_FAB_BUN`);
   return bun;
 }

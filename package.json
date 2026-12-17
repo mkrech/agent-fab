@@ -1,6 +1,6 @@
 {
   "name": "agent-fab",
-  "version": "0.18.1",
+  "version": "0.18.2",
   "description": "Terminal board that runs your tickets through coding-agent workflows (pi, opencode): worktrees, human gates, PRs",
   "keywords": [
     "pi-package",
@@ -68,9 +68,16 @@
   },
   "dependencies": {
     "@opentui/core": "0.9.18",
-    "bun": "1.4.5",
     "get-east-asian-width": "1.7.0",
     "marked": "18.0.11"
+  },
+  "optionalDependencies": {
+    "@oven/bun-darwin-aarch64": "1.4.5",
+    "@oven/bun-darwin-x64": "1.4.5",
+    "@oven/bun-linux-aarch64": "1.4.5",
+    "@oven/bun-linux-aarch64-musl": "1.4.5",
+    "@oven/bun-linux-x64": "1.4.5",
+    "@oven/bun-linux-x64-musl": "1.4.5"
   },
   "peerDependencies": {
     "typebox": "*"
