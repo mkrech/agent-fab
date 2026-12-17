@@ -2,16 +2,13 @@
 // Agent text is Markdown, everything else one coloured line or block. It follows its end until
 // someone scrolls up.
 
-import { type CliRenderer, MarkdownRenderable, type Renderable, ScrollBoxRenderable, type SyntaxStyle, TextRenderable } from "@opentui/core";
+import { type CliRenderer, MarkdownRenderable, type Renderable, type SyntaxStyle, TextAttributes, TextRenderable } from "@opentui/core";
+import { MAX_LOG } from "../board/board.ts";
 import type { LogEntry } from "../engine/types.ts";
-import type { Pane } from "../tui/app.ts";
-import { c } from "../tui/draw.ts";
+import { c, sanitize } from "../tui/draw.ts";
 import { styled } from "./ansi.ts";
-import { clean } from "./text.ts";
+import { ScrollPane } from "./scroll-pane.ts";
 import { C } from "./theme.ts";
-
-/** As many as the daemon keeps of a run (MAX_LOG in src/board/manager.ts) */
-const MAX_SHOWN = 3000;
 
 /** A log entry, or the heading where another stage begins */
 type Line = Omit<LogEntry, "kind"> & { kind: LogEntry["kind"] | "stage" };
@@ -22,25 +19,22 @@ interface Shown {
   node: Renderable & { content: unknown };
 }
 
-export class LogPane implements Pane {
-  readonly box: ScrollBoxRenderable;
+export class LogPane extends ScrollPane {
   private shown: Shown[] = [];
-  private readonly renderer: CliRenderer;
   private readonly style: SyntaxStyle;
 
   constructor(renderer: CliRenderer, style: SyntaxStyle) {
-    this.renderer = renderer;
+    super(renderer, { follow: true });
     this.style = style;
-    this.box = new ScrollBoxRenderable(renderer, { width: "100%", height: "100%", stickyScroll: true, stickyStart: "bottom" });
   }
 
   /** Show these entries; keeps what is on the screen already */
   update(log: readonly LogEntry[]): void {
     const entries: Line[] = [];
-    for (const entry of log.length > 0 ? log.slice(-MAX_SHOWN) : LogPane.empty) {
+    for (const entry of log.length > 0 ? log.slice(-MAX_LOG) : LogPane.empty) {
       const last = entries.at(-1)?.nodeId;
       // none above the first of a cut log: it would be another one with each new entry
-      if (entry.nodeId && entry.nodeId !== last && (last !== undefined || log.length <= MAX_SHOWN)) entries.push({ ...entry, kind: "stage", text: entry.nodeId });
+      if (entry.nodeId && entry.nodeId !== last && (last !== undefined || log.length <= MAX_LOG)) entries.push({ ...entry, kind: "stage", text: entry.nodeId });
       entries.push(entry);
     }
     const gone = this.shown.findIndex((s) => s.entry.t === entries[0]?.t && s.entry.kind === entries[0]?.kind && s.text.slice(0, 40) === this.textOf(entries[0]!).slice(0, 40));
@@ -61,29 +55,10 @@ export class LogPane implements Pane {
     for (const s of this.shown.splice(entries.length)) s.node.destroyRecursively();
   }
 
-  get page(): number {
-    return Math.max(1, this.box.viewport.height - 2);
-  }
-
-  get below(): number {
-    return Math.max(0, this.box.scrollHeight - this.box.scrollTop - this.box.viewport.height);
-  }
-
-  scrollBy(lines: number): void {
-    this.box.scrollBy(lines);
-  }
-
-  scrollTo(edge: "start" | "end"): void {
-    this.box.scrollTo(edge === "start" ? 0 : this.box.scrollHeight);
-  }
-
-  toFile(): void {}
-  toggleSplit(): void {}
-
   private static empty: readonly LogEntry[] = [{ t: 0, nodeId: "", kind: "info", text: "No output yet. It appears as soon as the agent is working." }];
 
   private textOf(entry: Line): string {
-    const text = clean(entry.text).trim();
+    const text = sanitize(entry.text).trim();
     // a call may have a whole script in it: one line says which
     const line = text.replace(/\s*\n\s*/g, " ⏎ ");
     if (entry.kind === "thinking") {
@@ -105,6 +80,7 @@ export class LogPane implements Pane {
     // the prompt line of a command stands out from its output
     if (entry.kind === "command") return new TextRenderable(this.renderer, { content: this.commandText(text), width: "100%" });
     const fg = { thinking: C.dim, tool: C.accent, tool_end: text.trimStart().startsWith("✗") ? C.err : C.dim, user: C.magenta, error: C.err, info: C.dim }[entry.kind];
+    if (entry.kind === "thinking") return new TextRenderable(this.renderer, { content: text, fg, attributes: TextAttributes.ITALIC | TextAttributes.DIM, width: "100%", paddingLeft: 2 });
     const oneLine = entry.kind === "tool" || entry.kind === "tool_end" ? ({ height: 1, wrapMode: "none", truncate: true } as const) : {};
     return new TextRenderable(this.renderer, { content: text, fg, width: "100%", ...oneLine });
   }

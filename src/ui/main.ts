@@ -5,7 +5,6 @@
 import { createCliRenderer } from "@opentui/core";
 import { join } from "node:path";
 import { Backlog } from "../board/backlog.ts";
-import type { Board } from "../board/board.ts";
 import { BOARD_DIR } from "../board/manager.ts";
 import { RemoteBoard } from "../control/remote-board.ts";
 import type { UiSetup } from "../ui-process.ts";
@@ -17,12 +16,11 @@ if (!setup.socket) {
   process.exit(2);
 }
 
-const remote = await RemoteBoard.connect(setup.socket).catch((err: Error) => {
+// the autopilot lives in a daemon: a board of --demo or --no-daemon has none
+const remote = await RemoteBoard.connect(setup.socket, { autopilot: setup.daemon === true }).catch((err: Error) => {
   console.error(`agent-fab: ${err.message}`);
   process.exit(1);
 });
-// the autopilot lives in a daemon: a board of --demo or --no-daemon has none
-const board: Board = setup.daemon ? remote : Object.create(remote, { autopilot: { value: undefined } });
 const renderer = await createCliRenderer({
   exitOnCtrlC: false,
   exitSignals: [],
@@ -66,7 +64,7 @@ const stop = () =>
   });
 
 const screen = mountScreen(renderer, {
-  manager: board,
+  manager: remote,
   demo: setup.demo ?? false,
   backlog: new Backlog(remote.repo, { noGit: setup.demo ?? false }),
   onQuit: () => void quit(),

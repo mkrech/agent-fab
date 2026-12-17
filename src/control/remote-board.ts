@@ -4,9 +4,8 @@
 // Workflows are files: it lists them itself.
 
 import type { AutoPass } from "../board/auto.ts";
-import type { Autopilot } from "../board/board.ts";
 import { join } from "node:path";
-import type { Board, BoardRun } from "../board/board.ts";
+import { type Autopilot, type Board, type BoardRun, MAX_LOG } from "../board/board.ts";
 import { BOARD_DIR, type ModelCheckState, type WorkflowInfo, listWorkflowsOf, mergeTargetOf } from "../board/manager.ts";
 import type { LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import { BoardClient } from "./client.ts";
@@ -14,7 +13,6 @@ import type { BoardCall, BoardEvent, BoardInfo, LogEvent } from "./protocol.ts";
 
 /** Actions like merge or a model check may take minutes; a dead daemon closes the socket anyway */
 const CALL_TIMEOUT_MS = 30 * 60_000;
-const MAX_LOG = 3000;
 
 export class DaemonVersionError extends Error {}
 
@@ -28,26 +26,30 @@ export class RemoteBoard implements Board {
   private steerable = new Set<string>();
   private passes: AutoPass[] = [];
   /** The daemon's autopilot, through the socket (a daemon before 0.10.0 sends no passes) */
-  readonly autopilot: Autopilot = {
-    passes: () => this.passes,
-    preview: (feature, options) => this.client.autoPreview(feature, options),
-    start: (feature, options) => this.client.autoStart(feature, options),
-    act: (action, pass) => this.client.autoAction(action, pass),
-  };
+  readonly autopilot?: Autopilot;
   private readonly logs = new Map<string, { base: number; entries: LogEntry[]; watchers: number }>();
   private readonly listeners = new Set<() => void>();
 
-  private constructor(repo: string, client: BoardClient, info: BoardInfo) {
+  private constructor(repo: string, client: BoardClient, info: BoardInfo, autopilot: boolean) {
     this.repo = repo;
     this.client = client;
     this.info = info;
+    if (autopilot) {
+      this.autopilot = {
+        passes: () => this.passes,
+        preview: (feature, options) => client.autoPreview(feature, options),
+        start: (feature, options) => client.autoStart(feature, options),
+        act: (action, pass) => client.autoAction(action, pass),
+      };
+    }
   }
 
   /**
    * Connect to the daemon on a socket and wait for the first board. With version, refuses a
    * daemon of another agent-fab version (it would serve other code than this TUI expects).
+   * autopilot: false for a server that has none (--demo, --no-daemon).
    */
-  static async connect(path: string, options: { version?: string; timeoutMs?: number } = {}): Promise<RemoteBoard> {
+  static async connect(path: string, options: { version?: string; timeoutMs?: number; autopilot?: boolean } = {}): Promise<RemoteBoard> {
     const client = await BoardClient.connect(path, options.timeoutMs);
     try {
       const info = await client.hello();
@@ -58,7 +60,7 @@ export class RemoteBoard implements Board {
             "Stop it with agent-fab stop (running runs are interrupted and can be resumed), then start agent-fab again.",
         );
       }
-      const board = new RemoteBoard(info.repo, client, info);
+      const board = new RemoteBoard(info.repo, client, info, options.autopilot ?? true);
       const first = new Promise<void>((resolve) => {
         client.onEvent((e) => {
           if (e.event === "board") {

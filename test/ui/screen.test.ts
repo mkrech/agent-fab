@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { TextAttributes } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { writeFileSync } from "node:fs";
 import type { AutoPass } from "../../src/board/auto.ts";
@@ -75,9 +76,10 @@ interface Setup {
   passes?: AutoPass[];
   width?: number;
   height?: number;
+  diff?: string;
 }
 
-async function mount({ runs = [], logs = {}, tickets = [], passes = [], width = 120, height = 32 }: Setup) {
+async function mount({ runs = [], logs = {}, tickets = [], passes = [], width = 120, height = 32, diff = DIFF }: Setup) {
   const calls: unknown[][] = [];
   const listeners = new Set<() => void>();
   const note = (name: string, result: unknown) => async (...args: unknown[]) => {
@@ -99,7 +101,7 @@ async function mount({ runs = [], logs = {}, tickets = [], passes = [], width = 
       return () => calls.push(["unwatch", id]);
     },
     canSteer: (id: string) => runs.find((r) => r.id === id)?.status === "running",
-    answer: note("answer", true), steer: note("steer", true), cancel: note("cancel", undefined), diff: async () => DIFF,
+    answer: note("answer", true), steer: note("steer", true), cancel: note("cancel", undefined), diff: async () => diff,
     autopilot: {
       passes: () => passes,
       preview: async (feature: string, o: { tickets?: string[] }) => ({ feature, from: "main", maxTickets: 10, hours: 8, order: tickets.filter((t) => o.tickets?.includes(t.id)), skipped: [], beyond: [], ...(o.tickets ? { only: o.tickets } : {}) }),
@@ -314,6 +316,16 @@ describe("the live log", () => {
     assert.match(await s.click("Retry-After"), /What Retry-After header means/);
   });
 
+  it("sets thinking apart: indented, dim and in italics", async () => {
+    const s = await mount({ runs: [run("a")], logs: { a: [entry("thinking", "hmm, maybe"), entry("info", "started", 2)] } });
+    await s.click("Ticket a");
+    const lines = (await s.press("enter")).split("\n");
+    const at = (text: string) => lines.find((l) => l.includes(text))!.indexOf(text);
+    assert.equal(at("hmm") - at("• started"), 2);
+    const span = s.t.captureSpans().lines.flatMap((l) => l.spans).find((x) => x.text.includes("hmm"))!;
+    assert.equal(span.attributes & (TextAttributes.ITALIC | TextAttributes.DIM), TextAttributes.ITALIC | TextAttributes.DIM);
+  });
+
   it("copies marked text, also while the board goes on drawing", async () => {
     const s = await mount({ runs: [run("a")], logs: { a: Array.from({ length: 20 }, (_, i) => entry("info", `entry number ${i}`, i)) } });
     await s.click("Ticket a");
@@ -400,6 +412,27 @@ describe("the diff", () => {
     s.shot("diff");
     assert.doesNotMatch(await s.press("v"), /a - b;.*a \+ b;/);
     assert.match(await s.press("q"), /TICKET/);
+  });
+
+  it("goes to the next file with n and back with p", async () => {
+    const file = (name: string) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1,60 +1,60 @@\n${Array.from({ length: 60 }, (_, i) => `-${name} old ${i}\n+${name} new ${i}`).join("\n")}\n`;
+    const files = ["one.txt", "two.txt", "three.txt"].map(file).join("");
+    const s = await mount({ runs: [run("a")], diff: ` 3 files changed\n\n${files}` });
+    await s.click("Ticket a");
+    /** The first line of the diff on the screen */
+    const top = (screen: string) => /(\w+\.txt|3 files changed)/.exec(screen.split("\n").slice(2, 4).join("\n"))?.[1];
+    assert.equal(top(await s.press("D")), "3 files changed");
+    assert.equal(top(await s.press("n")), "one.txt");
+    assert.equal(top(await s.press("n")), "two.txt");
+    assert.equal(top(await s.press("n")), "three.txt");
+    assert.equal(top(await s.press("p")), "two.txt");
+    assert.equal(top(await s.press("p")), "one.txt");
+    assert.equal(top(await s.press("p")), "3 files changed");
+
+    const bare = await mount({ runs: [run("a")], diff: files });
+    await bare.click("Ticket a");
+    await bare.press("D");
+    assert.equal(top(await bare.press("n")), "two.txt", "without an overview the first file is at the top already");
   });
 
   it("begins with the overview of git", async () => {

@@ -284,12 +284,6 @@ describe("board_diff, board_log and board_status", () => {
     assert.match(diff, /epsilon\.txt/);
     assert.match(diff, /^\+epsilon$/m);
 
-    // a large diff is cut; uncommitted changes to the run's files count too
-    writeFileSync(join(run.worktree, "epsilon.txt"), "x".repeat(100).concat("\n").repeat(400));
-    const big = await call("board_diff", { run: run.id });
-    assert.match(big, /\(cut: the first 20000 of \d+ characters; stat=true gives the size only, or look at the worktree /);
-    assert.ok(big.length < 20_500);
-
     const log = await call("board_log", { run: run.id });
     assert.match(log, new RegExp(`^agent-fab app\\n  #${run.id} \\[Merge\\] epsilon — Mini › exit \\(succeeded\\)`));
     assert.match(log, /     goal: epsilon\n     workflow: .*mini\.dot\n     time: \d+s active, finished \d{4}-\d\d-\d\d \d\d:\d\d UTC · cost \$0\.00, 0 tokens/);
@@ -303,6 +297,13 @@ describe("board_diff, board_log and board_status", () => {
     const one = await call("board_status", { run: run.id });
     assert.match(one, new RegExp(`     branch: ${run.branch} \\(from main\\) in ${run.worktree}`));
     assert.match(one, /     diff: 1 file\(s\), \+1 −0\n     up to date with main\n     board_log shows its stages and last output, board_diff its changes/);
+
+    // a large diff is cut; uncommitted changes to the run's files count too.
+    // After board_status: the board may still count the diff of the finished run
+    writeFileSync(join(run.worktree, "epsilon.txt"), "x".repeat(100).concat("\n").repeat(400));
+    const big = await call("board_diff", { run: run.id });
+    assert.match(big, /\(cut: the first 20000 of \d+ characters; stat=true gives the size only, or look at the worktree /);
+    assert.ok(big.length < 20_500);
 
     // a worktree removed by hand: board_status says so, board_diff has nothing to show
     rmSync(run.worktree, { recursive: true, force: true });

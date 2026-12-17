@@ -2,7 +2,7 @@
 // OpenTUI's styled text. Every other sequence is dropped.
 
 import { RGBA, StyledText, type TextChunk, createTextAttributes } from "@opentui/core";
-import { clean } from "./text.ts";
+import { sanitize } from "../tui/draw.ts";
 
 const SGR = new RegExp(`${String.fromCharCode(27)}\\[([0-9;]*)m`);
 
@@ -43,7 +43,7 @@ export function styled(lines: readonly string[]): StyledText {
         style = apply(style, part.split(";").map(Number));
         continue;
       }
-      const text = clean(part).replaceAll("\n", " ");
+      const text = sanitize(part).replaceAll("\n", " ");
       if (!text) continue;
       const { fg, bg, ...attributes } = style;
       chunks.push({ __isChunk: true, text, ...(fg ? { fg } : {}), ...(bg ? { bg } : {}), attributes: createTextAttributes(attributes) });

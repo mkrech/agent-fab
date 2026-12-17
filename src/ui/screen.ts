@@ -3,13 +3,12 @@
 
 import { BoxRenderable, type CliRenderer, type KeyEvent, RGBA, TextRenderable } from "@opentui/core";
 import { type AppOptions, BoardApp, type Body, type Pane } from "../tui/app.ts";
-import { visibleWidth } from "../tui/draw.ts";
+import { sanitize, visibleWidth } from "../tui/draw.ts";
 import type { ProgramStatus } from "../tui/board-status.ts";
 import { keyData } from "../tui/keys.ts";
 import { styled } from "./ansi.ts";
 import { DiffPane } from "./diff-pane.ts";
 import { LogPane } from "./log-pane.ts";
-import { clean } from "./text.ts";
 import { C, syntaxStyle } from "./theme.ts";
 
 /** OpenTUI's names of the keys whose name is another one here */
@@ -66,12 +65,12 @@ export function mountScreen(renderer: CliRenderer, options: ScreenOptions): { ap
 
   // ---------------------------------------------------------------- The log and the diff
 
-  let shown: { key: string; pane: LogPane | DiffPane } | undefined;
+  let shown: ({ key: string } & ({ kind: "log"; pane: LogPane } | { kind: "diff"; pane: DiffPane })) | undefined;
   const pane: Pane = {
     scrollBy: (n) => shown?.pane.scrollBy(n),
     scrollTo: (edge) => shown?.pane.scrollTo(edge),
-    toFile: (direction) => shown?.pane.toFile(direction),
-    toggleSplit: () => shown?.pane.toggleSplit(),
+    toFile: (direction) => void (shown?.kind === "diff" && shown.pane.toFile(direction)),
+    toggleSplit: () => void (shown?.kind === "diff" && shown.pane.toggleSplit()),
     get page() {
       return shown?.pane.page ?? 10;
     },
@@ -87,10 +86,10 @@ export function mountScreen(renderer: CliRenderer, options: ScreenOptions): { ap
     const key = content.kind === "log" ? `log ${content.run.id}` : `diff ${content.text}`;
     if (shown?.key !== key) {
       drop();
-      shown = { key, pane: content.kind === "log" ? new LogPane(renderer, style) : new DiffPane(renderer, style, content.text) };
+      shown = content.kind === "log" ? { key, kind: "log", pane: new LogPane(renderer, style) } : { key, kind: "diff", pane: new DiffPane(renderer, style, content.text) };
       place.add(shown.pane.box);
     }
-    if (content.kind === "log") (shown!.pane as LogPane).update(content.log);
+    if (content.kind === "log" && shown?.kind === "log") shown.pane.update(content.log);
   };
 
   // ---------------------------------------------------------------- Drawing
@@ -147,7 +146,7 @@ export function mountScreen(renderer: CliRenderer, options: ScreenOptions): { ap
       // not set up yet, or closing
     }
   };
-  const oneLine = (text: string) => clean(text).replaceAll("\n", " ").trim().slice(0, 500);
+  const oneLine = (text: string) => sanitize(text).replaceAll("\n", " ").trim().slice(0, 500);
   const terminal = {
     rows: renderer.height,
     columns: renderer.width,

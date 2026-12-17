@@ -1,5 +1,5 @@
 // The watch view (⏎ on a running line): what is around a run's live log, which the screen draws
-// (test/ui/log-pane.test.ts): its title and state above, the steer input and the keys below.
+// (test/ui/screen.test.ts): its title and state above, the steer input and the keys below.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";

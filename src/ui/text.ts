@@ -1,11 +1,4 @@
-// Text for the screen and the parts of a git diff, without OpenTUI.
-
-const ESC = String.fromCharCode(27);
-const SEQUENCES = new RegExp(`${ESC}(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^${ESC}\\u0007\\n]*(?:\\u0007|${ESC}\\\\))`, "g");
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
-
-/** Logs, titles and diffs come from agents, commands and files: nothing in them may steer the terminal */
-export const clean = (text: string): string => text.replaceAll(SEQUENCES, "").replaceAll(CONTROL, "").replaceAll("\t", "  ");
+// The parts of a git diff, without OpenTUI.
 
 export interface FileDiff {
   path: string;

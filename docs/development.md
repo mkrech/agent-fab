@@ -13,8 +13,8 @@ The RunManager loads the workflow, creates the worktree and starts a `WorkflowRu
 From a checkout of this repo: `npm install`, then `node bin/agent-fab.ts` instead of `agent-fab` (or `npm link` for the command, which then runs the sources), and `pi install ./agent-fab` for the extension.
 
 ```bash
-npm test                    # node --test: parser, engine, workflows, scripts and merges with real git, backlog, update, control socket, extension, TUI views
-npm run coverage            # the tests with Node's coverage report for the sources (lines, branches, functions, uncovered lines)
+npm test                    # on Node: parser, engine, workflows, scripts and merges with real git, backlog, update, control socket, extension, TUI views; then on Bun: the screen (test/ui/)
+npm run coverage            # the tests with a coverage report for the sources (lines, branches, functions, uncovered lines): Node's, then Bun's for the screen
 npm run typecheck           # tsc
 npm run lint                # Biome, a few rules only (biome.json): floating promises, unused imports and variables, let without a type
 npm run build               # tsc into dist/, for the published package (npm pack and npm publish run it)
@@ -33,8 +33,9 @@ node scripts/e2e.ts         # a ticket with quick-ticket and real pi in a throwa
 | `src/exec/` | pi backend and its RPC client, shell, git (worktrees, merge with conflict and collision checks) |
 | `src/board/` | RunManager (worktrees, state, logs, base check, model check), where a run stands, lock, templates for `check.sh`, backlog (tickets, creating them) |
 | `src/tui/` | the board without a screen: state, keys, and every view as lines of text with colours (list, details, ticket, dialogs, Markdown); plain TypeScript, tested on Node |
-| `src/ui/` | the screen, drawn with [OpenTUI](https://opentui.com): shows what `src/tui/` draws, and the live log and diffs with OpenTUI's own elements; keys, mouse, pasted text. A process of its own on Bun, which `src/ui-process.ts` starts and which talks to the daemon through the control socket; tested on Bun (`test/ui/`) |
-| `src/control/` | control socket: protocol, server (in the board process), client |
+| `src/ui/` | the screen, drawn with [OpenTUI](https://opentui.com): shows what `src/tui/` draws, and the live log and diffs with OpenTUI's own elements; keys, mouse, pasted text. A process of its own on Bun, which talks to the daemon through the control socket; tested on Bun (`test/ui/`) |
+| `src/ui-process.ts` | finds Bun, starts the board's process, passes signals on and restores the terminal if that process dies |
+| `src/control/` | control socket: protocol, server (in the process with the runs), client |
 | `bin/agent-fab.js` | the `agent-fab` command: runs `dist/` when installed from npm (Node strips no types under `node_modules`), the sources in a checkout |
 | `extension/` | pi extension: `board_status`, `board_answer`, `board_start_ticket`, `board_create_ticket`, `board_merge`, `board_discard`, `board_cancel`, `board_diff`, `board_log`, `board_update`, `board_resume`, `board_steer`, `board_deliver`, `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_deliver`, `board_auto_discard`, `/board`, footer and notifications |
 | `scripts/new-repo.sh` | older script version of `agent-fab init --yes` for a checkout (`scripts/new-repo.sh ~/calc --python`) |

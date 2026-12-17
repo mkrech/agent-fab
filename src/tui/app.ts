@@ -893,7 +893,7 @@ export class BoardApp {
       return;
     }
     // also those over the limit of a pass: it has none over checked tickets
-    const { order, beyond } = planOf(this.backlog.all(), this.manager.list(), this.passes(), feature, []);
+    const { order, beyond } = this.plan(feature, []);
     const ids = [...order, ...beyond].map((t) => t.id);
     const all = ids.length > 0 && ids.length === this.checks.size && ids.every((id) => this.checks.has(id));
     this.checks.clear();
@@ -1384,12 +1384,17 @@ export class BoardApp {
       right = renderAutopilot(this.passes(), { selected: Math.max(0, at), scroll: 0 }, room, height, (id) => this.manager.get(id) !== undefined);
     } else if (rowFeature(row)) {
       const feature = rowFeature(row)!;
-      right = planLines(planOf(this.backlog.all(), this.manager.list(), this.passes(), feature, this.checksOf(feature)), room);
+      right = planLines(this.plan(feature, this.checksOf(feature)), room);
     }
     const lines = list.map((l, i) => `${l}${c.darkGray("│")} ${fit(right[i] ?? "", room)}`);
     // the keys have the whole width: the list's, as its line is the one they work on
     lines[height - 1] = fit(c.gray(this.keys(row)), width);
     return { lines, ...(body ? { body } : {}) };
+  }
+
+  /** What a pass over the feature would run: over these tickets, or all that are ready */
+  private plan(feature: string, checked: readonly string[]) {
+    return planOf(this.backlog.all(), this.manager.list(), this.passes(), feature, checked);
   }
 
   private checksOf(feature: string): string[] {
@@ -1405,7 +1410,7 @@ export class BoardApp {
     const [first] = this.checks;
     const feature = first?.slice(0, first.lastIndexOf("/"));
     if (!feature || this.checksOf(feature).length < this.checks.size) return lastEvent(this.manager.list(), this.passes(), now);
-    return planLine(planOf(this.backlog.all(), this.manager.list(), this.passes(), feature, [...this.checks]));
+    return planLine(this.plan(feature, [...this.checks]));
   }
 
   /** The message while it lasts, as a line; it goes once its time is up */

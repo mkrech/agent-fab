@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { c } from "../src/tui/draw.ts";
+import { c, sanitize } from "../src/tui/draw.ts";
 import { Input } from "../src/tui/input.ts";
 import { keyData, matchesKey } from "../src/tui/keys.ts";
 import { sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../src/tui/terminal-text.ts";
@@ -104,5 +104,14 @@ describe("keys", () => {
     assert.ok(!matchesKey("a", "up"));
     assert.equal(keyData("ctrl+x"), "\u0018");
     assert.equal(keyData("f5"), undefined);
+  });
+});
+
+describe("sanitize", () => {
+  it("leaves nothing that steers the terminal, in either ending of a sequence", () => {
+    assert.equal(sanitize("a\u001b[31mred\u001b[0m\tb\r\nc"), "ared  b\nc");
+    assert.equal(sanitize("\u001b]0;title\u0007x\u001b]8;;https://x.test\u001b\\link\u001b]8;;\u001b\\"), "xlink");
+    assert.equal(sanitize("a\u009b31mb\u001b"), "a31mb", "C1 codes, too");
+    assert.equal(sanitize("\u001b]never ended\nnext line"), "]never ended\nnext line", "keeps what follows");
   });
 });

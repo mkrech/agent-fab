@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fabEnv } from "./env.ts";
 
@@ -57,7 +57,7 @@ function restoreTerminal(): void {
 export function runUi(setup: UiSetup): Promise<number> {
   const bun = findBun();
   // .ts in a checkout, .js in the build
-  const main = fileURLToPath(import.meta.url).replace(/ui-process\.(ts|js)$/, join("ui", "main.$1"));
+  const main = fileURLToPath(new URL(`./ui/main${extname(import.meta.url)}`, import.meta.url));
   return new Promise((resolve, reject) => {
     // its own directory: Bun reads .env and bunfig.toml of the one it starts in, not the repo's
     const child = spawn(bun, [main, JSON.stringify(setup)], { cwd: dirname(main), stdio: "inherit" });
