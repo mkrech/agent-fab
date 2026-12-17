@@ -33,3 +33,9 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - name: OpenTUI board
+        run: |
+          npm ci --prefix opentui-board
+          npm run typecheck --prefix opentui-board
+          npm test --prefix opentui-board
+          npm run build --prefix opentui-board

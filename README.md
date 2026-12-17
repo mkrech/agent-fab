@@ -109,6 +109,7 @@ The default, the one for work where a mistake is expensive, the one for larger w
 |---|---|
 | [Getting started](https://github.com/mkrech/agent-fab/blob/main/docs/getting-started.md) | install, `agent-fab init`, requirements in the repo, pi packages, where worktrees live, files in the repo |
 | [The board](https://github.com/mkrech/agent-fab/blob/main/docs/board.md) | all keys, runs in the background (daemon, `agent-fab status`/`stop`/`serve`), updating a run with its base branch, resuming after a restart, status for Herdr |
+| [The OpenTUI board](https://github.com/mkrech/agent-fab/blob/main/docs/opentui.md) | a second board with coloured diffs, `agent-fab --ui opentui` |
 | [Backlog](https://github.com/mkrech/agent-fab/blob/main/docs/backlog.md) | ticket format, starting and creating tickets, done tickets, from spec to code |
 | [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, imports, checks, versions and time budget, models, pi resources |
 | [Pull and merge requests](https://github.com/mkrech/agent-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix |

@@ -5,6 +5,8 @@ import { type AutoPass, emptyPass, formatPass } from "../board/auto.ts";
 import { c, fit, spread } from "./draw.ts";
 import { SCROLL_HINT } from "./scroll.ts";
 
+export { heldByPass } from "../board/list-rows.ts";
+
 /**
  * What can be done with a pass now, as keys of the overview. `onBoard`: its current run is still
  * on the board, which blocks taking the pass over until that run is discarded.
@@ -18,19 +20,6 @@ export function passKeys(p: AutoPass | undefined, onBoard: boolean): { stop: boo
     takeOver: settled && !onBoard,
     runFirst: settled && onBoard,
   };
-}
-
-/**
- * The tickets merged in an open pass, and the pass: done on its branch, still open in the checkout
- * until the pass is taken over (A). The list marks them ◆.
- */
-export function heldByPass(passes: readonly AutoPass[]): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const p of passes) {
-    if (p.closed) continue;
-    for (const t of p.tickets) if (t.result === "merged") out.set(t.id, p.id);
-  }
-  return out;
 }
 
 function merged(p: AutoPass): number {
