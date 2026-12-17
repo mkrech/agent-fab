@@ -1,6 +1,6 @@
 {
   "name": "agent-fab",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "description": "Terminal board that runs your tickets through coding-agent workflows (pi, opencode): worktrees, human gates, PRs",
   "keywords": [
     "pi-package",
@@ -51,8 +51,8 @@
     "start": "node bin/agent-fab.ts",
     "demo": "node bin/agent-fab.ts --demo",
     "check": "node bin/agent-fab.ts check",
-    "test": "node --test test/*.test.ts && bun test ./test/ui",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/*.ts\" --test-coverage-include=\"extension/**\" --test-coverage-include=\"opencode-plugin/**\" test/*.test.ts && bun test --coverage ./test/ui",
+    "test": "node --test test/*.test.ts && node scripts/bun.ts test ./test/ui",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/*.ts\" --test-coverage-include=\"extension/**\" --test-coverage-include=\"opencode-plugin/**\" test/*.test.ts && node scripts/bun.ts test --coverage ./test/ui",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome lint",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
