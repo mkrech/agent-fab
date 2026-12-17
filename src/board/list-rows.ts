@@ -1,5 +1,6 @@
 // The lines of the ticket list, which src/tui/list-view.ts draws: one block per feature, a line per
-// ticket with the ticket's run on it, and the feature's autopilot pass on the block's head line; runs without a ticket in a block of their own at the end.
+// ticket with the ticket's run on it, and the feature's autopilot pass on the block's head line;
+// runs without a ticket in a block of their own at the end.
 
 import { type AutoPass, type AutoTicket, choiceBlocker, passPlan, ticketTime } from "./auto.ts";
 import { deliveredTicket, isDone, runForTicket, type Ticket } from "./backlog.ts";
