@@ -13,7 +13,7 @@ pi install npm:agent-fab           # optional: control running boards from pi, s
 agent-fab --demo                   # look around first: simulated runs, no pi, no tokens
 ```
 
-The board is drawn by a process of its own on [Bun](https://bun.sh), which is installed with agent-fab (about 160 MB); you need not install it yourself. `AGENT_FAB_BUN=<command or path>` uses another one, 1.3.14 or newer. npm may warn `EBADENGINE` for `@opentui/core`, which asks for Node ≥ 26.4 or Bun: it runs on Bun here, so the warning means nothing. With `engine-strict` set, npm refuses instead: install with `--engine-strict=false`.
+The board is drawn by a process of its own on [Bun](https://bun.sh), which is installed with agent-fab (about 160 MB); you need not install it yourself. `AGENT_FAB_BUN=<command or path>` uses another one, 1.3.14 or newer. npm may warn `EBADENGINE` for `@opentui/core`, which asks for Node ≥ 26.4 or Bun: it runs on Bun here, so the warning means nothing. With `engine-strict` set, npm refuses instead: install with `--engine-strict=false`. Newer versions of npm also say that they blocked the install script of `bun` (`install-scripts`): you need not allow it, the board finds Bun without it.
 
 ## Your first project
 
