@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import { loadTickets, runForTicket, TICKET_WORKFLOW, ticketStartBlocker, type Ticket } from "../src/board/backlog.ts";
 import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";

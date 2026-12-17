@@ -2,6 +2,17 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [0.18.0] - 2026-12-17
+
+- Changed: the board is drawn with [OpenTUI](https://opentui.com) instead of pi-tui. It has the same views and functions; what works differently is below. It runs as a process of its own on Bun, which comes with agent-fab (the `bun` package; about 160 MB more to install); the daemon, the runs and the autopilot stay on Node. `AGENT_FAB_BUN` names another Bun. Installing warns about the engine of `@opentui/core` on Node below 26.4: that is for running it in Node, which agent-fab does not
+- Changed: `⏎` on a running run opens its live log; `o` shows the details of any run
+- Added: `v` puts the details beside the list: the path a run took with its live log, question or result below it, the ticket, or the autopilot's pass or plan
+- Added: diffs with syntax colours, side by side (`v`: unified), `n`/`p` for the next and previous file
+- Added: agent text in the live log shows as Markdown
+- Added: the mouse: click to select and open, wheel to scroll; marked text goes to the clipboard. `AGENT_FAB_MOUSE=0` turns it off
+- Added: `*` checks every ticket of a feature the autopilot could run, also more than the 10 of a pass without checks, and with tickets checked its plan shows above the keys
+- Fixed: pasted text only goes into text fields, never to the board's keys
+
 ## [0.17.1] - 2026-12-16
 
 - Added: the workflow `audit-ticket` for the last ticket of a feature with a `spec.md`: do all its tickets together do what the spec promises? An agent tries every point of the spec on the running program and writes `audit.md` with a verdict and its proof, and a ticket for each gap. A script checks that no point is left out, a review tries to prove the verdicts wrong. No code changes. If something was missing, the run also writes the ticket for the next audit

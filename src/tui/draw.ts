@@ -1,6 +1,6 @@
 // Drawing helpers: colors, widths, borders, overlays. Every line is exactly as wide as requested.
 
-import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./terminal-text.ts";
 
 const ESC = "\u001b[";
 const wrap = (code: string) => (text: string) => `${ESC}${code}m${text}${ESC}0m`;
@@ -137,8 +137,10 @@ export function formatTotalCost(runs: { stats: { tokens: number; cost: number } 
   return `${formatCost(total)}${runs.some((r) => costUnknown(r.stats)) ? " +?" : ""}`;
 }
 
-/** Remove control characters (tool/command output can contain ANSI) */
+const SEQUENCES = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u001b\u0007\n]*(?:\u0007|\u001b\\))/g;
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+/** Logs, titles and diffs come from agents, commands and files: nothing in them may steer the terminal */
 export function sanitize(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u001b\][^\u0007]*\u0007/g, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+  return text.replaceAll(SEQUENCES, "").replaceAll(CONTROL, "").replaceAll("\t", "  ");
 }

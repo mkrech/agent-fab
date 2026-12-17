@@ -10,7 +10,7 @@ import { WorkflowRunner } from "../engine/runner.ts";
 import { DELIVERY_NODE_KEY, UPDATE_NODE_KEY, createRunState, deliveryStateBlocker, inDelivery, inUpdate, mergeStateBlocker, prUrlOf } from "../engine/state.ts";
 import type { AgentBackend, Executors, LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
-import type { Board } from "./board.ts";
+import { type Board, MAX_LOG } from "./board.ts";
 import { type LockInfo, acquireLock } from "./lock.ts";
 import { createLocalExecutors, pickBackend } from "../exec/local.ts";
 import { createBuiltinBackends } from "../exec/agents.ts";
@@ -21,7 +21,6 @@ import { type Workflow, bool, parseDuration, str } from "../workflow/model.ts";
 import { type ModelRef, describeModel, modelKey, workflowModels } from "../workflow/models.ts";
 
 export const BOARD_DIR = ".board";
-const MAX_LOG = 3000;
 const PERSIST_DELAY = 250;
 
 export interface WorkflowInfo {

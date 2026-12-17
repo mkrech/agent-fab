@@ -5,7 +5,7 @@ import { columnFor } from "../board/columns.ts";
 import { remainingOf } from "../engine/runner.ts";
 import { deliveryStateBlocker, prUrlOf } from "../engine/state.ts";
 import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
-import { box, c, fit, formatDuration, formatRunCost, formatTokens, sanitize, spread, wrapText } from "./draw.ts";
+import { box, c, fit, formatDuration, formatRunCost, formatTokens, sanitize, spread, visibleWidth, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { SCROLL_HINT } from "./scroll.ts";
 
@@ -67,7 +67,13 @@ function stageDetails(run: RunState, stage: StageRecord | undefined, width: numb
   if (stage.model) kv("Model", stage.model);
   if (stage.route) kv("Route", `${stage.route}${stage.next ? c.gray(` → ${stage.next}`) : ""}`);
   if (stage.error) kv("Error", c.red(stage.error));
+  const output = stageOutput(run, stage, width);
+  if (output) lines.push("", c.gray(output.heading), ...output.lines);
+  return lines;
+}
 
+/** What a stage put out: an agent's last response, the end of a command's output, a gate's answer or question */
+function stageOutput(run: RunState, stage: StageRecord, width: number): { heading: string; lines: string[] } | undefined {
   const isLast = run.history.at(-1) === stage;
   let body: string | undefined;
   let heading = "";
@@ -99,13 +105,71 @@ function stageDetails(run: RunState, stage: StageRecord | undefined, width: numb
       heading = "Open question (a = answer)";
     }
   }
-  if (body !== undefined) {
-    lines.push("", c.gray(heading));
-    let wrapped = markdown ? renderMarkdown(body, width) : wrapText(sanitize(body), width);
-    if (stage.type === "command") wrapped = wrapped.slice(-200);
-    lines.push(...wrapped);
+  if (body === undefined) return undefined;
+  const wrapped = markdown ? renderMarkdown(body, width) : wrapText(sanitize(body), width);
+  return { heading, lines: stage.type === "command" ? wrapped.slice(-200) : wrapped };
+}
+
+const loopsOf = (run: RunState) => Object.values(run.visits).filter((v) => v > 1).length;
+
+/** What the space below the path shows of a run that is not working: its question, its error, or what its last stage put out */
+function resultOf(run: RunState, width: number): { title: string; lines: string[] } {
+  const q = run.status === "waiting" ? run.pending : undefined;
+  if (q) {
+    const text = (s: string) => wrapText(sanitize(s.trim()), width);
+    const details = q.details ? ["", ...(q.detailsFormat === "markdown" ? renderMarkdown(q.details, width) : text(q.details))] : [];
+    return { title: "Question · a answer", lines: [...text(q.title).map((l) => c.orange(l)), ...(q.message ? text(q.message) : []), ...details] };
   }
-  return lines;
+  const stage = run.history.findLast((s) => s.type !== "start" && s.type !== "exit");
+  const error = stage?.error ?? (run.status === "failed" ? run.error : undefined);
+  const output = stage && stageOutput(run, stage, width);
+  const lines = [...(error ? [...wrapText(sanitize(error), width).map((l) => c.red(l)), ""] : []), ...(output?.lines ?? [])];
+  return { title: `${error ? "Error" : (output?.heading ?? "Result")}${stage ? ` · ${stage.nodeId}` : ""}`, lines: lines.length > 0 ? lines : [c.gray("No output saved.")] };
+}
+
+export interface BesideModel {
+  run: RunState;
+  unvisited: string[];
+  /** The run left the board, see DetailModel */
+  past?: string;
+  now: number;
+}
+
+/**
+ * A run beside the list: the path it took, and below it what it is doing or ended with. For a
+ * working run the lines end where its live log begins.
+ */
+export function renderBesideRun(model: BesideModel, width: number, height: number): { lines: string[]; log: boolean } {
+  const { run, now } = model;
+  const inner = width - 1;
+  const rule = (title: string) => c.darkGray("─ ") + c.gray(title) + c.darkGray(` ${"─".repeat(Math.max(0, inner - visibleWidth(title) - 3))}`);
+  const active = run.status === "running" || run.status === "waiting" || run.status === "interrupted";
+  const loops = loopsOf(run);
+  const lines = [
+    c.bold(c.white(sanitize(run.title))),
+    spread(model.past ? c.green(`✓ ${model.past}`) : statusLine(run, now), `${c.gray(elapsed(run, now))} ${diffText(run)}`, inner),
+    rule(`Path · ${run.history.length} stages${loops > 0 ? ` · ${loops} ${loops === 1 ? "loop" : "loops"}` : ""}`),
+  ];
+  // up to half of the height, the last stages of a long path
+  const room = Math.max(3, Math.floor((height - lines.length - 1) / 2));
+  const hidden = run.history.length > room ? run.history.length - room + 1 : 0;
+  if (hidden > 0) lines.push(c.gray(`… ${hidden} earlier, o shows all`));
+  for (const stage of run.history.slice(hidden)) {
+    // what the status does not say: why it failed, what was answered, where it went on
+    const why = stage.summary && (stage.status !== "succeeded" || stage.type === "human") ? c.gray(sanitize(stage.summary).replaceAll("\n", " ")) : "";
+    lines.push(`${stageIcon(stage, now)} ${fit(stage.nodeId, 14)} ${c.gray(`${fit(TYPE_SHORT[stage.type] ?? stage.type, 6)} ${stageDuration(stage, now).padStart(7)}`)}  ${why}`);
+  }
+  if (active && model.unvisited.length > 0) lines.push(c.darkGray(`○ not visited: ${model.unvisited.join(", ")}`));
+  if (run.status === "running") {
+    lines.push(rule(`Live · ${run.currentNode ?? ""}`));
+    return { lines: lines.map((l) => ` ${fit(l, inner)}`), log: true };
+  }
+  const result = resultOf(run, inner);
+  lines.push(rule(result.title));
+  const left = Math.max(1, height - lines.length);
+  if (result.lines.length > left) lines.push(...result.lines.slice(0, left - 1), c.gray(`… ${result.lines.length - left + 1} more lines, o shows all`));
+  else lines.push(...result.lines);
+  return { lines: lines.map((l) => ` ${fit(l, inner)}`), log: false };
 }
 
 export function renderDetail(model: DetailModel, width: number, height: number): string[] {
@@ -143,7 +207,7 @@ export function renderDetail(model: DetailModel, width: number, height: number):
     pathLines.push("", c.darkGray(" not visited:"));
     for (const id of model.unvisited) pathLines.push(c.darkGray(` ○ ${id}`));
   }
-  pathLines.push("", c.gray(` ${run.history.length} stages · ${Object.values(run.visits).filter((v) => v > 1).length} loops`));
+  pathLines.push("", c.gray(` ${run.history.length} stages · ${loopsOf(run)} loops`));
   // Keep the selection visible
   const leftInner = bodyHeight - 2;
   const leftOffset = Math.max(0, model.stageIndex - leftInner + 3);

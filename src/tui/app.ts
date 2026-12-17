@@ -1,7 +1,7 @@
-// The TUI application: one component that draws the list, detail, watch or diff depending on the
-// view and overlays dialogs. Rendered with pi-tui on the alternate screen.
+// The board: its state, its keys and what is on the screen. It draws lines of text with colours; the
+// screen (src/ui/, OpenTUI) shows them, and draws the live log and the diffs itself in the place the
+// board leaves for them. Nothing here needs a terminal, so the tests run it as it is.
 
-import { Input, type Component, type Focusable, type Terminal, type TUI, matchesKey } from "@earendil-works/pi-tui";
 import { homedir } from "node:os";
 import { readBoardConfig } from "../board/config.ts";
 import { Backlog, type Ticket, deliveredTicket, runForTicket, ticketStartBlocker } from "../board/backlog.ts";
@@ -9,36 +9,76 @@ import type { Board, MaybePromise } from "../board/board.ts";
 import { closedAs, SavedRuns } from "../board/saved-runs.ts";
 import { nextBudget } from "../board/manager.ts";
 import { prUrlOf } from "../engine/state.ts";
-import type { RunState } from "../engine/types.ts";
+import type { LogEntry, RunState } from "../engine/types.ts";
 import { mergedRunDiff } from "../exec/git.ts";
 import { isTicketWorkflow, workflowOf } from "../board/ticket-workflow.ts";
 import { DEFAULT_FEATURE, createTicket, parseBlockers, splitList, ticketFeatures } from "../board/new-ticket.ts";
 import { loadWorkflowFile } from "../workflow/load.ts";
-import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextWanting, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
-import { renderDetail } from "./detail-view.ts";
+import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextWanting, listRowAt, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
+import { renderBesideRun, renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { heldByPass, passKeys, renderAutopilot } from "./autopilot-view.ts";
 import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, emptyPass, heldTickets, plannedTickets } from "../board/auto.ts";
-import { BoardStatusReporter } from "./board-status.ts";
+import { BoardStatusReporter, type StatusTerminal } from "./board-status.ts";
 import { AutopilotDialog, ConfirmDialog, type Dialog, InputDialog, StartTicketDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
-import { c, fit, overlay, sanitize, spread, wrapText } from "./draw.ts";
+import { c, fit, overlay, spread } from "./draw.ts";
+import { Input } from "./input.ts";
+import { matchesKey } from "./keys.ts";
+import { graphemes } from "./terminal-text.ts";
+import { planLine, planLines, planOf } from "./plan-view.ts";
 import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
-import { renderWatch } from "./watch-view.ts";
+import { diffText } from "./run-status.ts";
+import { WATCH_BOTTOM, WATCH_TOP, renderWatch } from "./watch-view.ts";
 
 type View =
   | { kind: "board" }
   /** `past`: the saved run of a ticket, which left the board; it is only looked at */
   | { kind: "detail"; runId: string; stageIndex: number; scroll: number; follow: boolean; past?: { run: RunState; ticketId: string } }
-  | { kind: "watch"; runId: string; scrollBack: number; mode: "steer" | "followUp" }
+  | { kind: "watch"; runId: string; mode: "steer" | "followUp" }
   /** `back`: the view esc returns to instead of the board */
-  | { kind: "diff"; runId: string; lines: string[]; scroll: number; back?: Extract<View, { kind: "detail" }> }
+  | { kind: "diff"; runId: string; text: string; back?: Extract<View, { kind: "detail" }> }
   | { kind: "ticket"; ticketId: string; scroll: number; back?: Extract<View, { kind: "detail" }> }
   | { kind: "autopilot"; selected: number; scroll: number };
 
+/** The size of the screen, and where the board's status and title go (headless: nowhere) */
+export interface Terminal extends Partial<StatusTerminal> {
+  rows: number;
+  columns: number;
+}
+
+/** The live log or the diff, which the screen draws and scrolls in its place */
+export interface Pane {
+  scrollBy(lines: number): void;
+  /** The start, or the end, which a log then follows again */
+  scrollTo(edge: "start" | "end"): void;
+  /** Lines of it that are in sight */
+  readonly page: number;
+  /** Lines below the last one in sight */
+  readonly below: number;
+  /** A diff's next or previous file */
+  toFile(direction: 1 | -1): void;
+  /** A diff side by side or unified */
+  toggleSplit(): void;
+}
+
+const NO_PANE: Pane = { scrollBy() {}, scrollTo() {}, page: 10, below: 0, toFile() {}, toggleSplit() {} };
+
+/** What the screen draws in the place the lines leave empty */
+export type Body = { kind: "log"; run: RunState; log: readonly LogEntry[] } | { kind: "diff"; text: string };
+
+export interface Screen {
+  /** As many as the screen has rows, each as wide as it */
+  lines: string[];
+  body?: { left: number; top: number; width: number; height: number; content: Body };
+  /** Drawn over the rest, in the middle */
+  dialog?: string[];
+}
+
 export interface AppOptions {
   manager: Board;
-  tui: TUI;
+  tui: { requestRender(): void };
   terminal: Terminal;
+  pane?: Pane;
   demo: boolean;
   /** q: quit; with onStop (the runs live in the daemon) q only disconnects */
   onQuit: () => void;
@@ -47,6 +87,9 @@ export interface AppOptions {
   /** The repo's tickets; default: the ticket files under .scratch in the manager's repo */
   backlog?: Backlog;
 }
+
+/** From this width on v puts the details beside the list */
+const SPLIT_MIN_WIDTH = 110;
 
 /** Whether the list shows zebra lines: on unless .board/config.json says "zebra": false (an invalid file shows them) */
 function zebraOn(repo: string): boolean {
@@ -57,11 +100,11 @@ function zebraOn(repo: string): boolean {
   }
 }
 
-export class BoardApp implements Component, Focusable {
-  focused = false;
+export class BoardApp {
   private readonly manager: Board;
-  private readonly tui: TUI;
+  private readonly tui: AppOptions["tui"];
   private readonly terminal: Terminal;
+  private readonly pane: Pane;
   private readonly demo: boolean;
   /** The list's background on every other line and the selected one: .board/config.json zebra, read on opening */
   private readonly zebra: boolean;
@@ -83,7 +126,9 @@ export class BoardApp implements Component, Focusable {
   private selectedId: string | undefined;
   private filter = "";
   private filterActive = false;
-  private readonly steerInput = new Input({ prompt: "" });
+  /** v: the details of the selected line beside the list */
+  private split = false;
+  private readonly steerInput = new Input();
   /** The board's status for the terminal, e.g. Herdr's agent list (see board-status.ts) */
   private readonly status: BoardStatusReporter;
   private message: { text: string; level: "info" | "error"; until: number } | undefined;
@@ -93,20 +138,18 @@ export class BoardApp implements Component, Focusable {
     this.zebra = zebraOn(this.manager.repo);
     this.tui = options.tui;
     this.terminal = options.terminal;
+    this.pane = options.pane ?? NO_PANE;
     this.demo = options.demo;
     this.onQuit = options.onQuit;
     this.onStop = options.onStop;
     this.backlog = options.backlog ?? new Backlog(this.manager.repo, { noGit: this.demo });
     this.saved = this.demo ? undefined : new SavedRuns(this.manager.repo);
-    this.steerInput.focused = true;
     // ?.: headless terminals (snapshot script, tests) have neither
     this.status = new BoardStatusReporter({
       setProgramStatus: (s) => this.terminal.setProgramStatus?.(s),
       setTitle: (t) => this.terminal.setTitle?.(t),
     });
   }
-
-  invalidate(): void {}
 
   /** A warning from outside the board (e.g. at start), shown like an error message */
   warn(text: string): void {
@@ -349,7 +392,7 @@ export class BoardApp implements Component, Focusable {
 
   private openWatch(runId: string | undefined): void {
     if (!runId || !this.manager.get(runId)) return;
-    this.view = { kind: "watch", runId, scrollBack: 0, mode: "steer" };
+    this.view = { kind: "watch", runId, mode: "steer" };
     this.steerInput.setValue("");
   }
 
@@ -378,7 +421,7 @@ export class BoardApp implements Component, Focusable {
         throw new Error(`The merge commit of run ${run.id} is not in this repo${pr ? `: it was delivered as ${pr}` : " (any more)"}`);
       }
       // left meanwhile: do not pull the person back
-      if (this.view === view) this.view = { kind: "diff", runId: run.id, lines: sanitize(text || "(no changes)").split("\n"), scroll: 0, back: view };
+      if (this.view === view) this.view = { kind: "diff", runId: run.id, text, back: view };
     });
   }
 
@@ -391,8 +434,7 @@ export class BoardApp implements Component, Focusable {
     if (!runId) return;
     await this.attempt(async () => {
       const text = await this.manager.diff(runId);
-      const lines = sanitize(text || "(no changes)").split("\n");
-      this.view = { kind: "diff", runId, lines, scroll: 0 };
+      this.view = { kind: "diff", runId, text };
     });
   }
 
@@ -788,6 +830,7 @@ export class BoardApp implements Component, Focusable {
     else if (data === "t") this.allDone = !this.allDone;
     else if (data === "c") void this.recheckModels();
     else if (data === "A") this.openAutopilot();
+    else if (data === "v") this.toggleSplit();
     else if (data === "/") this.filterActive = true;
     else if (matchesKey(data, "escape")) this.filter = "";
     else if (data === "q") this.confirmQuit();
@@ -814,9 +857,84 @@ export class BoardApp implements Component, Focusable {
     else if (row?.kind === "ticket" && !row.run && matchesKey(data, "enter")) this.openTicket(row.ticket);
     else if (row?.kind === "ticket" && data === "i") this.openTicket(row.ticket);
     else if (row?.kind === "ticket" && !row.run && data === "s") this.startTicket(row.ticket);
-    else if (matchesKey(data, "enter")) this.openDetail(rowRun(row)?.id);
+    else if (matchesKey(data, "enter")) this.openRun(rowRun(row));
+    else if (data === "o") this.openDetail(rowRun(row)?.id);
+    else if (data === "*" && rowFeature(row)) this.checkAll(rowFeature(row)!);
+    else if (matchesKey(data, "pageDown") || matchesKey(data, "pageUp")) this.selectPage(rows, index, matchesKey(data, "pageUp") ? -1 : 1);
     else if (this.handleGlobalKey(data)) return;
     else this.handleCommonRunKeys(data, rowRun(row)?.id);
+  }
+
+  /** ⏎ on a run: the live log of one that runs, else the stages it went through (also o) */
+  private openRun(run: RunState | undefined): void {
+    if (run?.status === "running") this.openWatch(run.id);
+    else this.openDetail(run?.id);
+  }
+
+  private selectPage(rows: readonly ListRow[], index: number, direction: 1 | -1): void {
+    // the header and the lines below the list
+    let at = index;
+    for (let n = Math.max(1, this.terminal.rows - 10); n > 0; n--) at = stepRow(rows, at, direction);
+    this.selectListRow(rows, at);
+  }
+
+  private toggleSplit(): void {
+    if (!this.split && this.terminal.columns < SPLIT_MIN_WIDTH) {
+      this.notify(`List and details side by side need ${SPLIT_MIN_WIDTH} columns, this window has ${this.terminal.columns}: ⏎ opens the details`, "error");
+      return;
+    }
+    this.split = !this.split;
+  }
+
+  /** *: check every ticket of the feature a pass could run, or none of them */
+  private checkAll(feature: string): void {
+    if (!this.manager.autopilot) {
+      this.notify("Checked tickets are for the autopilot, which runs in the repo's daemon; this board has none", "error");
+      return;
+    }
+    // also those over the limit of a pass: it has none over checked tickets
+    const { order, beyond } = this.plan(feature, []);
+    const ids = [...order, ...beyond].map((t) => t.id);
+    const all = ids.length > 0 && ids.length === this.checks.size && ids.every((id) => this.checks.has(id));
+    this.checks.clear();
+    if (ids.length === 0) this.notify(`No ticket of ${feature} is ready`, "error");
+    else if (!all) for (const id of ids) this.checks.add(id);
+  }
+
+  /** Whether a click in this column is one on the list */
+  onList(column: number): boolean {
+    return !this.dialog && this.view.kind === "board" && column < this.listWidth();
+  }
+
+  /** A click: it selects a line of the list, and opens the one that is selected already */
+  click(column: number, row: number): void {
+    if (!this.onList(column)) return;
+    const rows = this.rows();
+    const index = this.syncListSelection(rows);
+    const at = listRowAt(rows, index, row, this.listWidth(), this.terminal.rows);
+    if (at === undefined || !selectable(rows[at]!)) return;
+    if (at === index && this.selectedId !== undefined) this.handleInput("\r");
+    else this.selectListRow(rows, at);
+    this.tui.requestRender();
+  }
+
+  /** The mouse wheel: as the arrow keys; the log and the diff scroll by three lines */
+  wheel(direction: 1 | -1, column = 0): void {
+    // in a dialog it scrolls the plan and leaves the selected option alone
+    if (this.dialog) this.dialog.handleInput(direction < 0 ? "\u001b[1;2A" : "\u001b[1;2B");
+    else if (this.view.kind === "watch" || this.view.kind === "diff" || (this.view.kind === "board" && this.besideList() && column >= this.listWidth())) this.pane.scrollBy(direction * 3);
+    else if (!this.filterActive) this.handleInput(direction < 0 ? "\u001b[A" : "\u001b[B");
+    this.tui.requestRender();
+  }
+
+  /** Pasted text: for a text field only, never as keys */
+  paste(text: string): void {
+    const line = text.replace(/[\r\n\t]+/g, " ").replace(/\p{Control}/gu, "").trimEnd();
+    if (!line) return;
+    if (this.dialog) this.dialog.paste?.(line);
+    else if (this.view.kind === "watch") this.steerInput.handleInput(line);
+    else if (this.view.kind === "board" && this.filterActive) this.filter += line;
+    this.tui.requestRender();
   }
 
   /** space: fold or unfold a feature; folding moves the selection to its head line */
@@ -854,8 +972,8 @@ export class BoardApp implements Component, Focusable {
     } else if (matchesKey(data, "enter")) {
       this.filterActive = false;
     } else if (matchesKey(data, "backspace")) {
-      this.filter = this.filter.slice(0, -1);
-    } else if (data.length === 1 && data >= " ") {
+      this.filter = graphemes(this.filter).slice(0, -1).join("");
+    } else if (graphemes(data).length === 1 && data >= " ") {
       this.filter += data;
     }
   }
@@ -1099,10 +1217,12 @@ export class BoardApp implements Component, Focusable {
     }
     // the steer field has the focus: ctrl+u/ctrl+d edit it
     const step = scrollKey(data, { ctrl: false });
-    if (matchesKey(data, "up")) view.scrollBack += 1;
-    else if (matchesKey(data, "down")) view.scrollBack = Math.max(0, view.scrollBack - 1);
-    else if (step) view.scrollBack = Math.max(0, view.scrollBack - scrollLines(step, 15));
-    else if (matchesKey(data, "end")) view.scrollBack = 0;
+    if (matchesKey(data, "up")) this.pane.scrollBy(-1);
+    else if (matchesKey(data, "down")) this.pane.scrollBy(1);
+    else if (step) this.pane.scrollBy(scrollLines(step, this.pane.page));
+    // in a text being typed they move the cursor
+    else if (matchesKey(data, "end") && !this.steerInput.getValue()) this.pane.scrollTo("end");
+    else if (matchesKey(data, "home") && !this.steerInput.getValue()) this.pane.scrollTo("start");
     else if (matchesKey(data, "enter")) {
       const text = this.steerInput.getValue().trim();
       if (!text) return;
@@ -1124,15 +1244,17 @@ export class BoardApp implements Component, Focusable {
       if (!view.back) this.selectedId = view.runId;
       return;
     }
-    const page = Math.max(1, this.terminal.rows - 4);
+    const { pane } = this;
     const step = scrollKey(data);
-    if (matchesKey(data, "up") || data === "k") view.scroll = Math.max(0, view.scroll - 1);
-    else if (matchesKey(data, "down") || data === "j") view.scroll += 1;
-    else if (step) view.scroll = Math.max(0, view.scroll + scrollLines(step, page));
-    else if (data === " ") view.scroll += page;
-    else if (data === "b") view.scroll = Math.max(0, view.scroll - page);
-    else if (matchesKey(data, "home") || data === "g") view.scroll = 0;
-    else if (matchesKey(data, "end") || data === "G") view.scroll = view.lines.length;
+    if (matchesKey(data, "up") || data === "k") pane.scrollBy(-1);
+    else if (matchesKey(data, "down") || data === "j") pane.scrollBy(1);
+    else if (step) pane.scrollBy(scrollLines(step, pane.page));
+    else if (data === " ") pane.scrollBy(pane.page);
+    else if (data === "b") pane.scrollBy(-pane.page);
+    else if (matchesKey(data, "home") || data === "g") pane.scrollTo("start");
+    else if (matchesKey(data, "end") || data === "G") pane.scrollTo("end");
+    else if (data === "n" || data === "p") pane.toFile(data === "n" ? 1 : -1);
+    else if (data === "v") pane.toggleSplit();
   }
 
   // ---------------------------------------------------------------- Rendering
@@ -1141,23 +1263,33 @@ export class BoardApp implements Component, Focusable {
   private watching: { runId: string; stop: () => void } | undefined;
 
   private syncWatch(): void {
-    const runId = this.view.kind === "watch" ? this.view.runId : undefined;
+    // beside the list only a working run shows its log
+    const beside = this.view.kind === "board" && this.besideList() ? rowRun(this.currentLine()) : undefined;
+    const runId = this.view.kind === "watch" ? this.view.runId : beside?.status === "running" ? beside.id : undefined;
     if (this.watching?.runId === runId) return;
     this.watching?.stop();
     this.watching = runId ? { runId, stop: this.manager.watch(runId) } : undefined;
   }
 
+  /** The screen as text alone, with a dialog over it and the log's or diff's place empty */
   render(width: number): string[] {
+    const { lines, dialog } = this.screen(width);
+    return dialog ? overlay(lines, dialog, width) : lines;
+  }
+
+  screen(width: number): Screen {
     const height = Math.max(10, this.terminal.rows);
     const now = Date.now();
     this.syncWatch();
     this.status.update(this.manager.list());
     let lines: string[];
+    let body: Screen["body"];
     switch (this.view.kind) {
       case "board": {
         // tickets are files: read them again every few seconds, redraw when they changed
         this.backlog.refreshIfStale(() => this.tui.requestRender());
-        lines = this.renderListView(width, height, now);
+        if (this.besideList()) ({ lines, body } = this.renderBeside(width, height, now));
+        else lines = this.renderListView(width, height, now);
         break;
       }
       case "detail": {
@@ -1165,7 +1297,7 @@ export class BoardApp implements Component, Focusable {
         const run = past ?? this.manager.get(this.view.runId)?.state;
         if (!run) {
           this.view = { kind: "board" };
-          return this.render(width);
+          return this.screen(width);
         }
         if (this.view.follow) this.view.stageIndex = Math.max(0, run.history.length - 1);
         lines = renderDetail(
@@ -1176,7 +1308,7 @@ export class BoardApp implements Component, Focusable {
             unvisited: this.unvisited(run.workflowPath, run.visits),
             now,
             ...(this.ticketOf(run) ? { ticket: true } : {}),
-            ...(past ? { past: closedAs(past) === "delivered" ? `delivered as ${prUrlOf(past) ?? "a pull/merge request"}` : `merged into ${past.baseBranch}` } : {}),
+            ...(past ? { past: this.becameOf(past) } : {}),
           },
           width,
           height,
@@ -1187,14 +1319,13 @@ export class BoardApp implements Component, Focusable {
         const managed = this.manager.get(this.view.runId);
         if (!managed) {
           this.view = { kind: "board" };
-          return this.render(width);
+          return this.screen(width);
         }
         lines = renderWatch(
           {
             run: managed.state,
-            log: managed.log,
-            scrollBack: this.view.scrollBack,
-            inputLine: this.steerInput.render(Math.max(1, width - 14))[0] ?? "",
+            below: this.pane.below,
+            inputLine: this.steerInput.render(Math.max(1, width - 14)),
             mode: this.view.mode,
             canSteer: this.manager.canSteer(this.view.runId),
             now,
@@ -1202,17 +1333,19 @@ export class BoardApp implements Component, Focusable {
           width,
           height,
         );
+        body = { left: 1, top: WATCH_TOP, width: width - 1, height: height - WATCH_TOP - WATCH_BOTTOM, content: { kind: "log", run: managed.state, log: managed.log } };
         break;
       }
       case "diff":
         lines = this.renderDiff(this.view, width, height);
+        body = { left: 1, top: 2, width: width - 1, height: height - 3, content: { kind: "diff", text: this.view.text } };
         break;
       case "ticket": {
         this.backlog.refreshIfStale(() => this.tui.requestRender());
         const ticket = this.backlog.get(this.view.ticketId);
         if (!ticket) {
           this.view = { kind: "board" };
-          return this.render(width);
+          return this.screen(width);
         }
         lines = renderTicket(ticket, this.backlog.all(), this.view, width, height, runForTicket(ticket, this.manager.list()), this.heldLabel(ticket.id));
         break;
@@ -1226,8 +1359,82 @@ export class BoardApp implements Component, Focusable {
     const toast = this.toast(now);
     if (toast && this.view.kind !== "board") lines[lines.length - 1] = fit(` ${toast}`, width);
 
-    if (this.dialog) lines = overlay(lines, this.dialog.render(width, height), width);
-    return lines.slice(0, height);
+    return { lines: lines.slice(0, height), ...(body && body.height > 0 ? { body } : {}), ...(this.dialog ? { dialog: this.dialog.render(width, height) } : {}) };
+  }
+
+  // ---------------------------------------------------------------- List and details side by side
+
+  private besideList(): boolean {
+    return this.split && this.terminal.columns >= SPLIT_MIN_WIDTH;
+  }
+
+  private listWidth(): number {
+    return this.besideList() ? Math.floor(this.terminal.columns * 0.55) : this.terminal.columns;
+  }
+
+  private renderBeside(width: number, height: number, now: number): Pick<Screen, "lines" | "body"> {
+    const left = this.listWidth();
+    const room = width - left - 2;
+    const list = this.renderListView(left, height, now);
+    const row = this.currentLine();
+    const past = rowRun(row) ? undefined : this.pastBeside(row);
+    const run = rowRun(row) ?? past;
+    let right: string[] = [];
+    let body: Screen["body"];
+    if (run) {
+      const model = { run, unvisited: this.unvisited(run.workflowPath, run.visits), now, ...(past ? { past: this.becameOf(past) } : {}) };
+      const beside = renderBesideRun(model, room, height - 1);
+      right = beside.lines;
+      if (beside.log) body = { left: left + 3, top: right.length, width: room - 1, height: Math.max(1, height - right.length - 1), content: { kind: "log", run, log: this.manager.get(run.id)?.log ?? [] } };
+    } else if (row?.kind === "ticket") {
+      right = renderTicket(row.ticket, this.backlog.all(), { scroll: 0 }, room, height, undefined, this.heldLabel(row.ticket.id));
+    } else if (row?.kind === "feature" && row.pass) {
+      const at = this.passes().findIndex((p) => p.id === row.pass!.id);
+      right = renderAutopilot(this.passes(), { selected: Math.max(0, at), scroll: 0 }, room, height, (id) => this.manager.get(id) !== undefined);
+    } else if (rowFeature(row)) {
+      const feature = rowFeature(row)!;
+      right = planLines(this.plan(feature, this.checksOf(feature)), room);
+    }
+    const lines = list.map((l, i) => `${l}${c.darkGray("│")} ${fit(right[i] ?? "", room)}`);
+    // the keys have the whole width: the list's, as its line is the one they work on
+    lines[height - 1] = fit(c.gray(this.keys(row)), width);
+    return { lines, ...(body ? { body } : {}) };
+  }
+
+  /** The saved run last shown beside the list: the board draws many times a second, and it no longer changes */
+  private besidePast: { id: string; run: RunState | undefined } | undefined;
+
+  /** The run that did a merged or done ticket, from its saved file */
+  private pastBeside(row: ListRow | undefined): RunState | undefined {
+    if (row?.kind !== "ticket" || !row.past) return undefined;
+    if (this.besidePast?.id !== row.past.id) this.besidePast = { id: row.past.id, run: this.saved?.read(row.past.id) };
+    return this.besidePast.run;
+  }
+
+  /** What became of a run that left the board */
+  private becameOf(run: RunState): string {
+    return closedAs(run) === "delivered" ? `delivered as ${prUrlOf(run) ?? "a pull/merge request"}` : `merged into ${run.baseBranch}`;
+  }
+
+  /** What a pass over the feature would run: over these tickets, or all that are ready */
+  private plan(feature: string, checked: readonly string[]) {
+    return planOf(this.backlog.all(), this.manager.list(), this.passes(), feature, checked);
+  }
+
+  private checksOf(feature: string): string[] {
+    return [...this.checks].filter((id) => id.startsWith(`${feature}/`));
+  }
+
+  private keys(row: ListRow | undefined): string {
+    return listKeys(row, { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard: (id) => this.manager.get(id) !== undefined, checked: this.checks.size, canSplit: this.terminal.columns >= SPLIT_MIN_WIDTH });
+  }
+
+  /** The line above the keys: what a pass over the checked tickets would run, else the last event */
+  private ticker(now: number): string {
+    const [first] = this.checks;
+    const feature = first?.slice(0, first.lastIndexOf("/"));
+    if (!feature || this.checksOf(feature).length < this.checks.size) return lastEvent(this.manager.list(), this.passes(), now);
+    return planLine(this.plan(feature, [...this.checks]));
   }
 
   /** The message while it lasts, as a line; it goes once its time is up */
@@ -1243,7 +1450,6 @@ export class BoardApp implements Component, Focusable {
   private renderListView(width: number, height: number, now: number): string[] {
     const rows = this.rows();
     const selected = this.syncListSelection(rows);
-    const onBoard = (id: string) => this.manager.get(id) !== undefined;
     return renderList(
       {
         runs: this.manager.list(),
@@ -1255,8 +1461,8 @@ export class BoardApp implements Component, Focusable {
         rows,
         selected,
         now,
-        keys: listKeys(rows[selected], { hasAutopilot: this.manager.autopilot !== undefined, daemon: this.onStop !== undefined, onBoard, checked: this.checks.size }),
-        ticker: this.toast(now) ?? lastEvent(this.manager.list(), this.passes(), now),
+        keys: this.keys(rows[selected]),
+        ticker: this.toast(now) ?? this.ticker(now),
         zebra: this.zebra,
       },
       width,
@@ -1283,26 +1489,12 @@ export class BoardApp implements Component, Focusable {
 
   private renderDiff(view: Extract<View, { kind: "diff" }>, width: number, height: number): string[] {
     const run = view.back?.past?.run ?? this.manager.get(view.runId)?.state;
-    const out: string[] = [];
-    out.push(spread(` ${c.gray("←")} Diff ${c.cyan(run?.branch ?? "")} ${c.gray(`against ${run?.baseBranch ?? ""}`)}`, c.gray(`${view.lines.length} lines `), width));
-    out.push(c.darkGray("─".repeat(width)));
-    const body = height - 3;
-    const wrapped = view.lines.flatMap((l) => (l === "" ? [""] : wrapText(l, width - 1)));
-    view.scroll = Math.min(view.scroll, Math.max(0, wrapped.length - body));
-    for (const line of wrapped.slice(view.scroll, view.scroll + body)) {
-      const colored = line.startsWith("+") && !line.startsWith("+++")
-        ? c.green(line)
-        : line.startsWith("-") && !line.startsWith("---")
-          ? c.red(line)
-          : line.startsWith("@@")
-            ? c.cyan(line)
-            : line.startsWith("diff ") || line.startsWith("index ")
-              ? c.bold(c.white(line))
-              : line;
-      out.push(fit(` ${colored}`, width));
-    }
+    const out = [
+      spread(` ${c.gray("←")} Diff ${c.cyan(run?.branch ?? "")} ${c.gray(`against ${run?.baseBranch ?? ""}`)}`, run ? `${diffText(run)} ` : "", width),
+      c.darkGray("─".repeat(width)),
+    ];
     while (out.length < height - 1) out.push("");
-    out.push(fit(c.gray(` ↑↓ space/b ${SCROLL_HINT} scroll  g/G top/bottom  esc back`), width));
+    out.push(c.gray(` ↑↓ space/b ${SCROLL_HINT} scroll  g/G top/bottom  n/p file  v side by side/unified  esc back`));
     return out.map((l) => fit(l, width));
   }
 }

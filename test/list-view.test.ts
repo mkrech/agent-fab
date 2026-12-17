@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { stripTerminalSequences, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import type { AutoPass } from "../src/board/auto.ts";
 import type { Backlog, Ticket } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
@@ -444,7 +444,7 @@ describe("the list in the app", () => {
       },
     } as unknown as Board;
     const backlog = { all: () => tickets, get: (id: string) => tickets.find((t) => t.id === id), refreshIfStale() {}, refresh: async () => {} } as unknown as Backlog;
-    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 30, columns: 120 } as unknown as Terminal, demo: false, onQuit: () => {} });
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 30, columns: 120 }, demo: false, onQuit: () => {} });
     const screen = () => plain(app.render(120));
     return { app, screen, calls, tickets };
   }
@@ -476,7 +476,7 @@ describe("the list in the app", () => {
     assert.match(screen(), /▶ \S .*13 {2}Knights/, "the last line");
     app.handleInput("j");
     assert.match(screen(), /▶ \S .*13 {2}Knights/, "nothing below");
-    for (const key of ["v", "h", "l", "\x1b[C", "\x1b[D"]) app.handleInput(key);
+    for (const key of ["h", "l", "\x1b[C", "\x1b[D"]) app.handleInput(key);
     assert.match(screen(), /▶ \S .*13 {2}Knights/, "the kanban board's keys do nothing");
   });
 

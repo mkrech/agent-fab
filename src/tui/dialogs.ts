@@ -1,6 +1,7 @@
 // Dialogs: human gate or pi question, starting a ticket, confirmation.
 
-import { Input, matchesKey } from "@earendil-works/pi-tui";
+import { Input } from "./input.ts";
+import { matchesKey } from "./keys.ts";
 import { type AutoPreview, type SkipKind, someNumbers } from "../board/auto.ts";
 import type { WorkflowInfo } from "../board/manager.ts";
 import type { PendingQuestion, QuestionAnswer, RunState } from "../engine/types.ts";
@@ -12,21 +13,15 @@ import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
 export interface Dialog {
   render(width: number, height: number): string[];
   handleInput(data: string): void;
+  /** Pasted text; a dialog without a text field has none */
+  paste?(text: string): void;
 }
 
 function dialogWidth(width: number, max: number): number {
   return Math.max(30, Math.min(max, width - 4));
 }
 
-function inputLine(input: Input, width: number): string {
-  return input.render(Math.max(1, width))[0] ?? "";
-}
-
-/** Set an Input's value with the cursor at its end (Input.setValue keeps the old position) */
-function setValueAtEnd(input: Input, value: string): void {
-  input.setValue(value);
-  input.handleInput("\x05"); // ctrl+e: end of line
-}
+const inputLine = (input: Input, width: number): string => input.render(Math.max(1, width));
 
 function printable(data: string): boolean {
   return data.length === 1 && data >= " " && data !== "\u007f";
@@ -39,7 +34,7 @@ export class QuestionDialog implements Dialog {
   private readonly question: PendingQuestion;
   private readonly onSubmit: (answer: QuestionAnswer) => void;
   private readonly onClose: () => void;
-  private readonly note = new Input({ prompt: "" });
+  private readonly note = new Input();
   private selected = 0;
   private focus: "options" | "note";
   private detailScroll = 0;
@@ -124,6 +119,12 @@ export class QuestionDialog implements Dialog {
     }
   }
 
+  /** Into the note, wherever the focus is */
+  paste(text: string): void {
+    this.focus = "note";
+    this.note.handleInput(text);
+  }
+
   render(width: number, height: number): string[] {
     const w = dialogWidth(width, 96);
     const inner = w - 4;
@@ -206,7 +207,7 @@ export class StartTicketDialog implements Dialog {
   private readonly onClose: () => void;
   private wfIndex = 0;
   private field = 0;
-  private readonly task = new Input({ prompt: "" });
+  private readonly task = new Input();
   private extraInputs = new Map<string, Input>();
   private error: string | undefined;
   /** Submitted, the run is being started (model check, worktree): further keys except esc are ignored */
@@ -244,7 +245,7 @@ export class StartTicketDialog implements Dialog {
     for (const name of names) {
       let input = this.extraInputs.get(name);
       if (!input) {
-        input = new Input({ prompt: "" });
+        input = new Input();
         const value = this.preset[name];
         if (value) input.setValue(value);
       }
@@ -339,6 +340,10 @@ export class StartTicketDialog implements Dialog {
     this.activeInput()?.handleInput(data);
   }
 
+  paste(text: string): void {
+    if (!this.starting) this.activeInput()?.handleInput(text);
+  }
+
   render(width: number): string[] {
     const w = dialogWidth(width, 90);
     const inner = w - 4;
@@ -413,11 +418,11 @@ export class NewTicketDialog implements Dialog {
   private readonly onSubmit: (req: NewTicketRequest) => void;
   private readonly onClose: () => void;
   private readonly fields = {
-    title: new Input({ prompt: "" }),
-    what: new Input({ prompt: "" }),
-    criteria: new Input({ prompt: "" }),
-    blockedBy: new Input({ prompt: "" }),
-    feature: new Input({ prompt: "" }),
+    title: new Input(),
+    what: new Input(),
+    criteria: new Input(),
+    blockedBy: new Input(),
+    feature: new Input(),
   };
   private readonly order = ["title", "what", "criteria", "blockedBy", "feature"] as const;
   private field = 0;
@@ -429,7 +434,7 @@ export class NewTicketDialog implements Dialog {
   constructor(features: string[], feature: string, onSubmit: (req: NewTicketRequest) => void, onClose: () => void) {
     this.features = features.length > 0 ? features : [feature];
     this.featureIndex = Math.max(0, this.features.indexOf(feature));
-    setValueAtEnd(this.fields.feature, feature);
+    this.fields.feature.setValue(feature);
     this.onSubmit = onSubmit;
     this.onClose = onClose;
   }
@@ -500,11 +505,15 @@ export class NewTicketDialog implements Dialog {
     if (this.current === "feature" && (matchesKey(data, "left") || matchesKey(data, "right")) && this.features.length > 1) {
       const dir = matchesKey(data, "left") ? -1 : 1;
       this.featureIndex = (this.featureIndex + dir + this.features.length) % this.features.length;
-      setValueAtEnd(this.fields.feature, this.features[this.featureIndex]!);
+      this.fields.feature.setValue(this.features[this.featureIndex]!);
       return;
     }
     this.error = undefined;
     this.fields[this.current].handleInput(data);
+  }
+
+  paste(text: string): void {
+    if (!this.busy) this.fields[this.current].handleInput(text);
   }
 
   render(width: number): string[] {
@@ -561,7 +570,7 @@ export class InputDialog implements Dialog {
   private readonly message: string;
   private readonly onSubmit: (value: string) => string | undefined;
   private readonly onClose: () => void;
-  private readonly input = new Input({ prompt: "" });
+  private readonly input = new Input();
   private error: string | undefined;
 
   /** onSubmit returns an error message if the input is invalid */
@@ -571,7 +580,6 @@ export class InputDialog implements Dialog {
     this.onSubmit = onSubmit;
     this.onClose = onClose;
     this.input.setValue(initial);
-    this.input.focused = true;
   }
 
   handleInput(data: string): void {
@@ -585,6 +593,10 @@ export class InputDialog implements Dialog {
     }
     this.error = undefined;
     this.input.handleInput(data);
+  }
+
+  paste(text: string): void {
+    this.input.handleInput(text);
   }
 
   render(width: number): string[] {

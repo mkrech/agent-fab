@@ -56,16 +56,19 @@ Up to 0.14 `v` showed a kanban board instead. The list replaced it: parallel run
 
 | Key | Effect |
 |---|---|
-| `↑↓` (or `jk`) | select a line |
+| `↑↓` (or `jk`), `PgUp`/`PgDn` | select a line |
 | `tab` | the next line that waits for you |
 | `space` | check a ticket for the autopilot; on a feature's head line: fold or unfold it |
 | `i` | the ticket: on its line (`⏎` shows its run, if it has or had one), and in the details of its run |
 | `n` | new ticket in the [backlog](backlog.md): title, what to build, criteria (separated by `;`), blocked by, feature; `⏎` creates and commits it, `ctrl+s` also starts it |
 | `s` on a ticket | start a run for it (see [Backlog](backlog.md)); on a feature's head line: the autopilot over that feature; with tickets checked: the autopilot over those |
-| `⏎` | details: execution path, stage outputs, gate answers (✎ = with note); on a merged or done ticket: those of the run that did it; on another ticket without a run: the ticket; on a feature's head line: its pass's overview, or fold it |
-| `w` / `s` | watch: live stream from pi. Input is sent with `⏎` as steer, toggled with `tab` as follow-up |
+| `⏎` | on a running run: its live log (as `w`); on one that waits or ended its details: execution path, stage outputs, gate answers (✎ = with note); on a merged or done ticket: those of the run that did it; on another ticket without a run: the ticket; on a feature's head line: its pass's overview, or fold it |
+| `o` | the details of any run, also of a running one |
+| `v` | list and details side by side, from 110 columns on. For a run, also of a merged or done ticket: the path it took so far with its loops, and below it the live log, the open question, or the error or output it ended with. For another ticket its text, for a feature the autopilot's pass or plan; `v` again for the list alone |
+| `*` | check every ticket of the feature that a pass could run (also more than its limit of 10), or none of them |
+| `w` / `s` | watch: live stream from the agent; it follows the end until you scroll up, `End` follows again. Input is sent with `⏎` as steer, toggled with `tab` as follow-up |
 | `a` | answer an open question (human gate or dialog of a pi extension), optionally with a note via `tab` |
-| `D` | diff of the run against the base |
+| `D` | diff of the run against the base, in colours, side by side from 120 columns on: `v` switches to unified and back, `n`/`p` go to the next and previous file. |
 | `m` | merge a successfully finished run into its base branch (`--no-ff`), remove worktree and branch; if the base branch moved since the run started, it offers `u` first; on conflicts, or if the run creates a file that is unversioned in the repo (e.g. an old `.board/check.sh`), nothing is changed. A base that is not checked out in the repo (you switched branches meanwhile) gets the same merge commit without a checkout; one checked out in another worktree is merged there by hand |
 | `u` | update a finished run with its base branch: merge the base in, an agent resolves conflicts, checks and review run again, see [Updating a run](#updating-a-run) |
 | `p` | deliver a successfully finished run as a pull/merge request instead of `m`: push, open the request, wait for CI ⇄ fix CI; also tries a failed delivery again. See [Pull requests](pull-requests.md) |
@@ -80,6 +83,10 @@ Up to 0.14 `v` showed a kanban board instead. The list replaced it: parallel run
 | `c` | check the workflows' models again (after renewing a login; the board checks them once when it starts) |
 | `q` | close the board; the runs keep going in the repo's daemon (see [Runs in the background](#runs-in-the-background)) |
 | `Q` | stop the daemon; active runs are cancelled after confirmation and shown as "interrupted" on the next start |
+
+With tickets checked, the line above the keys shows what the autopilot would run, in which order, and what not and why.
+
+**Mouse:** a click selects a line of the list and a second one opens it; the wheel moves the selection and scrolls the log and the diff. Text marked with the mouse is copied to the clipboard, if the terminal allows that (OSC 52); most terminals also select text themselves with shift (iTerm2: ⌥) held. `AGENT_FAB_MOUSE=0` leaves the mouse to the terminal.
 
 In the answer dialog, details, diff and ticket view: `⇧↑↓` and `ctrl+u/d` scroll half a page (`ctrl+u/d` not while typing a note), `PgUp`/`PgDn` a page; diff and ticket view also `space`/`b` and `g`/`G` (top/bottom). Agent responses (plans, reviews) show as Markdown; command output stays plain text.
 

@@ -176,7 +176,7 @@ Sketch: `mod.json` with `"place": "right"`; `main.js` reads the newest run file,
 ### Alternatives considered
 
 - **Browser page** (`agent-fab graph --live`, `node:http` plus SSE, Graphviz layout once, only colors change): clickable nodes and one tab per run, but a server of its own and a separate window
-- **Image in the TUI** via the Kitty graphics protocol (Ghostty, Kitty, WezTerm) or iTerm2: pi-tui already has an `Image` component with protocol detection. Kitty accepts only PNG and raw pixels, not SVG, so Graphviz (`dot -Tpng`) is required; image lines cannot sit inside the framed boxes of the views and need a full-screen view of their own; only one run at a time
+- **Image in the TUI** via the Kitty graphics protocol (Ghostty, Kitty, WezTerm) or iTerm2: OpenTUI knows the Kitty protocol and whether the terminal does. Kitty accepts only PNG and raw pixels, not SVG, so Graphviz (`dot -Tpng`) is required; image lines cannot sit inside the framed boxes of the views and need a full-screen view of their own; only one run at a time
 - **Not chosen for now:** the detail view already shows the same information as a list. A graph mainly helps when writing and understanding workflows, less while watching a run
 
 ## Environments and sandboxes (modeled on Fabro)

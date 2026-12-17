@@ -15,6 +15,9 @@ export interface BoardRun {
   log: LogEntry[];
 }
 
+/** Log entries of a run that the daemon keeps, and a board shows */
+export const MAX_LOG = 3000;
+
 /** The ticket autopilot of a daemon's board (see auto.ts) */
 export interface Autopilot {
   /** The passes worth showing (open ones, else the last), as the daemon last sent them */

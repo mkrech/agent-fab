@@ -59,7 +59,7 @@ read -r git_major git_minor <<<"$git_version"
 if [ "$git_major" -lt 2 ] || { [ "$git_major" -eq 2 ] && [ "$git_minor" -lt 38 ]; }; then
   die "git $git_major.$git_minor is too old, agent-fab needs >= 2.38"
 fi
-if [ ! -d "$HERE/node_modules/@earendil-works/pi-tui" ]; then
+if [ ! -d "$HERE/node_modules/@opentui/core" ]; then
   echo "Installing agent-fab's dependencies (npm install in $HERE) …"
   (cd "$HERE" && npm install --no-fund --no-audit >/dev/null) || die "npm install in $HERE failed"
 fi

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { stripTerminalSequences, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import { Backlog, loadTickets, parseTicket } from "../src/board/backlog.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { DEFAULT_FEATURE, createTicket, featureSlug, nextNumber, parseBlockers, splitList, ticketFeatures, ticketMarkdown, titleSlug } from "../src/board/new-ticket.ts";
@@ -186,7 +186,7 @@ describe("n on the board", () => {
     const manager = new RunManager({ repo: root, executors: () => ({ openSession: () => new Promise(() => {}), runCommand: async () => ({ exitCode: 0, output: "", timedOut: false }) }) });
     const backlog = new Backlog(root);
     await backlog.refresh();
-    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 40, columns: 160 } as unknown as Terminal, demo: false, onQuit: () => {} });
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 40, columns: 160 }, demo: false, onQuit: () => {} });
     app.render(160);
     for (let i = 0; i < 3; i++) app.handleInput("\x1b[B"); // over calc-cli and its ticket and web's head line to web/01
     app.render(160);

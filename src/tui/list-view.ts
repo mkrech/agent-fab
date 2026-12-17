@@ -3,219 +3,17 @@
 // in a block of their own at the end. Keys act on what the selected line shows, and the footer says
 // on what (listKeys).
 
-import { type AutoPass, type AutoTicket, choiceBlocker, emptyPass, meanTicketTime, passPlan, passStats, ticketTime } from "../board/auto.ts";
-import { deliveredTicket, isDone, runForTicket, type Ticket } from "../board/backlog.ts";
-import { sortRuns } from "../board/columns.ts";
-import type { PastRun } from "../board/saved-runs.ts";
+import { type AutoPass, emptyPass, meanTicketTime, passStats } from "../board/auto.ts";
+import { isDone } from "../board/backlog.ts";
 import { deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
-import type { RunState, RunStats } from "../engine/types.ts";
-import { clock, heldByPass, passKeys } from "./autopilot-view.ts";
+import type { RunState } from "../engine/types.ts";
+import { clock, passKeys } from "./autopilot-view.ts";
 import { c, fit, formatCost, formatDuration, formatRunCost, formatTokens, SELECTED_BG, STRIPE_BG, spread, visibleWidth, withBg } from "./draw.ts";
+import { type ListRow, hasCosts, ranAt, rowStats } from "../board/list-rows.ts";
 import { type HeaderModel, headerParts, renderHeader } from "./header.ts";
 import { deliveryBadge, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
 
-export type ListRow =
-  /** A feature's head line: its counts and its open autopilot pass */
-  | { kind: "feature"; id: string; feature: string; open: number; done: number; folded: boolean; pass?: AutoPass; waiting: number; checked: number }
-  /** A ticket, its newest run, and where an open pass has it: merged (held), next or planned */
-  | {
-      kind: "ticket";
-      id: string;
-      feature: string;
-      ticket: Ticket;
-      run?: RunState;
-      held?: string;
-      plan?: "next" | "planned";
-      delivered?: boolean;
-      /** A pass could run it, so it can be checked (space); see choiceBlocker */
-      checkable?: boolean;
-      checked?: boolean;
-      /** Some ticket of its feature is checked: the checkable ones show a box */
-      boxes?: boolean;
-      /** Merged by a pass the board knows (open, or the last one): when its run started, how long it took and what it used */
-      inPass?: AutoTicket;
-      /** Merged or done, and its run left the board: that run, whose path can still be looked at */
-      past?: PastRun;
-    }
-  /** A feature's done tickets as one line, with their mean time and what they used; with `shown` they follow it */
-  | { kind: "done"; id: string; feature: string; count: number; shown: boolean; meanMs?: number; stats: RunStats }
-  /** The head of the runs without a ticket line (not selectable) */
-  | { kind: "runs"; id: string; count: number }
-  | { kind: "run"; id: string; run: RunState };
-
-export interface ListInput {
-  /** Every ticket, done ones included */
-  tickets: readonly Ticket[];
-  runs: readonly RunState[];
-  passes: readonly AutoPass[];
-  /** t: the done tickets of each feature follow its "✓ n done" line */
-  allDone: boolean;
-  filter: string;
-  /** Features folded or unfolded by hand (space); otherwise a feature with nothing open is folded */
-  folds: ReadonlyMap<string, boolean>;
-  /** Tickets checked for an autopilot pass (space) */
-  checked?: ReadonlySet<string>;
-  /** The saved run that did a ticket (see SavedRuns.past) */
-  pastRun?: (path: string, run?: string) => PastRun | undefined;
-}
-
-type TicketRow = Extract<ListRow, { kind: "ticket" }>;
-
-const RUNS_ID = "runs:";
-export const featureId = (feature: string) => `feature:${feature}`;
-
-const byNumber = (a: Ticket, b: Ticket) => a.number.localeCompare(b.number, undefined, { numeric: true });
-
-function matches(hay: string, filter: string): boolean {
-  if (!filter) return true;
-  const text = hay.toLowerCase();
-  return filter.toLowerCase().split(/\s+/).every((t) => text.includes(t));
-}
-
-function matchesFilter(run: RunState, filter: string): boolean {
-  return matches(`${run.title} ${run.repoName} ${run.workflowName} ${run.currentNode ?? ""} ${run.id}`, filter);
-}
-
-function ticketMatchesFilter(ticket: Ticket, filter: string): boolean {
-  return matches(`${ticket.title} ${ticket.feature} ${ticket.number} ${ticket.status} ${ticket.id}`, filter);
-}
-
-/** The run of a line, if it has one */
-export function rowRun(row: ListRow | undefined): RunState | undefined {
-  return row?.kind === "run" ? row.run : row?.kind === "ticket" ? row.run : undefined;
-}
-
-/** The feature a line belongs to (none for runs without a ticket) */
-export function rowFeature(row: ListRow | undefined): string | undefined {
-  return row && "feature" in row ? row.feature : undefined;
-}
-
-/** Lines the selection can rest on: all but the head of the runs without a ticket */
-export function selectable(row: ListRow): boolean {
-  return row.kind !== "runs";
-}
-
-/**
- * The lines of the list: features with something open or running first, then the others, each by
- * name; in a feature the tickets its open pass merged (in that order), then the rest by number,
- * then the done ones as one line. Runs whose ticket shows no other run come last.
- */
-export function buildRows(input: ListInput): ListRow[] {
-  const runs = input.runs.filter((r) => !r.merged);
-  const open = input.passes.filter((p) => !p.closed);
-  const held = heldByPass(input.passes);
-  // the tickets the passes merged, newest pass first: their times, after the runs left the list;
-  // what a discarded pass merged is gone with its branch
-  const mergedIn = new Map<string, AutoTicket>();
-  for (const p of input.passes) {
-    if (p.closed === "discarded") continue;
-    for (const t of p.tickets) if (t.result === "merged" && !mergedIn.has(t.id)) mergedIn.set(t.id, t);
-  }
-  const features = new Map<string, Ticket[]>();
-  for (const t of input.tickets) features.set(t.feature, [...(features.get(t.feature) ?? []), t]);
-  // an open pass shows also while its tickets are not in the checkout, e.g. on another branch
-  for (const p of open) if (!features.has(p.feature)) features.set(p.feature, []);
-  const onTicket = new Set<string>();
-  const blocks = [...features.entries()].map(([feature, tickets]) => {
-    const pass = open.find((p) => p.feature === feature && p.status === "running") ?? open.find((p) => p.feature === feature);
-    const entries = tickets.map((ticket) => ({ ticket, run: runForTicket(ticket, runs) }));
-    for (const e of entries) if (e.run) onTicket.add(e.run.id);
-    const active = pass !== undefined || entries.some((e) => !isDone(e.ticket) || e.run);
-    return { feature, tickets, pass, entries, active };
-  });
-  blocks.sort((a, b) => Number(b.active) - Number(a.active) || a.feature.localeCompare(b.feature));
-
-  const mergedBy = (t: Ticket) => {
-    const merged = mergedIn.get(t.id);
-    // a done ticket goes by the last run that did it, which may be a later one than the pass's
-    const past = (isDone(t) ? input.pastRun?.(t.path) : undefined) ?? (merged ? input.pastRun?.(t.path, merged.run) : undefined);
-    const inPass = past && merged?.run !== undefined && past.id !== merged.run ? undefined : merged;
-    return { ...(inPass ? { inPass } : {}), ...(past ? { past } : {}) };
-  };
-
-  const rows: ListRow[] = [];
-  for (const { feature, tickets, pass, entries, active } of blocks) {
-    const visible = entries.filter((e) => ticketMatchesFilter(e.ticket, input.filter) || (e.run !== undefined && matchesFilter(e.run, input.filter)));
-    if (input.filter && visible.length === 0) continue;
-    const folded = input.folds.get(feature) ?? !active;
-    const done = tickets.filter(isDone).length;
-    // also while folded, it says how many of its runs wait for an answer
-    const waiting = entries.filter((e) => e.run?.status === "waiting").length;
-    const checked = tickets.filter((t) => input.checked?.has(t.id)).length;
-    rows.push({ kind: "feature", id: featureId(feature), feature, open: tickets.length - done, done, folded, waiting, checked, ...(pass ? { pass } : {}) });
-    if (folded) continue;
-
-    // a running pass: the tickets it would take next, as far as its limit goes
-    const plan = new Map<string, "next" | "planned">();
-    if (pass) for (const [i, t] of passPlan(pass, input.tickets, runs, held).entries()) plan.set(t.id, i === 0 ? "next" : "planned");
-    const mergedOrder = (pass?.tickets ?? []).filter((t) => t.result === "merged").map((t) => t.id);
-    const rank = (t: Ticket) => (held.has(t.id) ? mergedOrder.indexOf(t.id) : mergedOrder.length);
-    // a done ticket with a run stays among the open ones: the run still wants a decision
-    const current = visible.filter((e) => !isDone(e.ticket) || e.run).sort((a, b) => rank(a.ticket) - rank(b.ticket) || byNumber(a.ticket, b.ticket));
-    for (const { ticket, run } of current) {
-      const delivered = run !== undefined && deliveredTicket(run, input.tickets) !== undefined;
-      const at = plan.get(ticket.id);
-      // one a running pass takes in turn is neither started by hand nor checked for another pass
-      const checkable = !run && !held.has(ticket.id) && !at && choiceBlocker(ticket) === undefined;
-      rows.push({
-        kind: "ticket",
-        id: ticket.id,
-        feature,
-        ticket,
-        ...(run ? { run } : {}),
-        ...(held.has(ticket.id) && !isDone(ticket) ? { held: held.get(ticket.id)! } : {}),
-        ...(at ? { plan: at } : {}),
-        ...(delivered ? { delivered } : {}),
-        ...(checkable ? { checkable } : {}),
-        ...(checkable && input.checked?.has(ticket.id) ? { checked: true } : {}),
-        ...(checkable && checked > 0 ? { boxes: true } : {}),
-        ...(!run ? mergedBy(ticket) : {}),
-      });
-    }
-    const finished = visible.filter((e) => isDone(e.ticket) && !e.run).map((e) => e.ticket).sort(byNumber);
-    if (finished.length > 0) {
-      const lines = finished.map((ticket): TicketRow => ({ kind: "ticket", id: ticket.id, feature, ticket, ...mergedBy(ticket) }));
-      rows.push({ kind: "done", id: `done:${feature}`, feature, count: finished.length, shown: input.allDone, ...sumUp(lines) });
-      if (input.allDone) rows.push(...lines);
-    }
-  }
-
-  const others = sortRuns(runs.filter((r) => !onTicket.has(r.id) && matchesFilter(r, input.filter)));
-  if (others.length > 0) {
-    rows.push({ kind: "runs", id: RUNS_ID, count: others.length });
-    for (const run of others) rows.push({ kind: "run", id: run.id, run });
-  }
-  return rows;
-}
-
-/** The line a selection (a line's id, or the id of a run on a line) rests on; -1 if none */
-export function findRow(rows: readonly ListRow[], id: string | undefined): number {
-  if (id === undefined) return -1;
-  const own = rows.findIndex((r) => r.id === id);
-  return own !== -1 ? own : rows.findIndex((r) => rowRun(r)?.id === id);
-}
-
-/** The next selectable line from `from` in a direction, stopping at the ends */
-export function stepRow(rows: readonly ListRow[], from: number, dir: -1 | 1): number {
-  for (let i = from + dir; i >= 0 && i < rows.length; i += dir) if (selectable(rows[i]!)) return i;
-  return from;
-}
-
-/** A line that waits for you: a run asking or finished, or a pass that ended and is not taken over */
-export function wantsYou(row: ListRow): boolean {
-  if (row.kind === "feature") return (row.pass !== undefined && row.pass.status !== "running") || (row.folded && row.waiting > 0);
-  const run = rowRun(row);
-  return run !== undefined && run.status !== "running";
-}
-
-/** tab: the next line that waits for you after `from`, round the end; `from` if there is none */
-export function nextWanting(rows: readonly ListRow[], from: number): number {
-  for (let n = 1; n <= rows.length; n++) {
-    const i = (from + n) % rows.length;
-    if (wantsYou(rows[i]!)) return i;
-  }
-  return from;
-}
+export * from "../board/list-rows.ts";
 
 // ---------------------------------------------------------------- Lines
 
@@ -323,32 +121,6 @@ function columns(width: number, costs: boolean): { start: number; title: number;
   return { start, title: Math.max(8, width - fixed - state), state, tokens, cost, tail };
 }
 
-/** What a line's run used: the run's own count, or what the pass or the run's file kept of it */
-function rowStats(row: ListRow): RunStats | undefined {
-  return rowRun(row)?.stats ?? (row.kind === "ticket" ? (row.inPass?.stats ?? row.past?.stats) : undefined);
-}
-
-/** When the run of a ticket started and how long it worked, after the run left the list */
-function ranAt({ inPass, past }: TicketRow): { startedAt: number | undefined; tookMs: number | undefined } {
-  return { startedAt: inPass?.startedAt ?? past?.startedAt, tookMs: inPass?.workedMs ?? past?.workedMs ?? (inPass ? ticketTime(inPass) : undefined) };
-}
-
-/** The mean time of done tickets and what they used together, for those whose run is known */
-function sumUp(rows: readonly TicketRow[]): { meanMs?: number; stats: RunStats } {
-  const times = rows.map((r) => ranAt(r).tookMs).filter((ms) => ms !== undefined);
-  const stats = { tokens: 0, cost: 0 };
-  for (const r of rows) {
-    stats.tokens += rowStats(r)?.tokens ?? 0;
-    stats.cost += rowStats(r)?.cost ?? 0;
-  }
-  return { ...(times.length > 0 ? { meanMs: times.reduce((a, b) => a + b, 0) / times.length } : {}), stats };
-}
-
-/** Some line has a cost, so the COST column is worth its room (an own model has no prices) */
-export function hasCosts(rows: readonly ListRow[]): boolean {
-  return rows.some((r) => (rowStats(r)?.cost ?? 0) > 0);
-}
-
 /** When a run started: the time today, else the day */
 function startedAt(ms: number, now: number): string {
   return now - ms < 18 * 3_600_000 ? clock(ms) : new Date(ms).toLocaleDateString("en", { month: "short", day: "numeric" });
@@ -426,7 +198,7 @@ export function runKeys(run: RunState, delivered = false): string[] {
   const p = deliveryStateBlocker(run) === undefined && run.diff?.files !== 0 ? ["p PR"] : [];
   switch (run.status) {
     case "running":
-      return ["⏎ run", "w watch", "s steer", "f finish", "b budget", `x cancel ${id}`];
+      return ["⏎ log", "o run", "s steer", "f finish", "b budget", `x cancel ${id}`];
     case "waiting":
       return ["a answer", "⏎ run", `x cancel ${id}`];
     case "interrupted":
@@ -460,6 +232,8 @@ export interface ListKeysContext {
   /** Tickets checked for a pass, in every feature */
   checked?: number;
   daemon: boolean;
+  /** The window is wide enough for the log beside the list */
+  canSplit?: boolean;
   /** The run of a pass is still on the list */
   onBoard: (runId: string) => boolean;
 }
@@ -475,7 +249,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
   if (row?.kind === "feature") {
     if (row.pass) own.push(...passLineKeys(row.pass, row.pass.current !== undefined && ctx.onBoard(row.pass.current)).filter((k) => !overChecked.length || !k.startsWith("s ")));
     else if (ctx.hasAutopilot && row.open > 0 && checked === 0) own.push(`s autopilot over ${row.feature}`);
-    own.push(`space ${row.folded ? "unfold" : "fold"}`, ...overChecked);
+    own.push(`space ${row.folded ? "unfold" : "fold"}`, ...(ctx.hasAutopilot && row.open > 0 && !row.pass && checked === 0 ? ["* check all"] : []), ...overChecked);
   } else if (row?.kind === "ticket") {
     if (row.run) own.push(...forRun(row.run, row.delivered), "i ticket", ...overChecked);
     else {
@@ -487,7 +261,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
     }
   } else if (row?.kind === "done") own.push(row.shown ? "t hide done" : "t show done", ...overChecked);
   else if (row?.kind === "run") own.push(...forRun(row.run), ...overChecked);
-  const all = ["tab next for you", "n new ticket", "/ search", ctx.daemon ? "q detach  Q stop" : "q quit"];
+  const all = ["tab next for you", "n new ticket", "/ search", ...(ctx.canSplit ? ["v split"] : []), ctx.daemon ? "q detach  Q stop" : "q quit"];
   return ` ${[...own, ...all].join("  ")}`;
 }
 
@@ -632,6 +406,15 @@ export function listHeader(model: HeaderModel, width: number, height: number): s
   const room = width - 3 - visibleWidth(filterLine);
   const where = visibleWidth(repo) > room ? fit(repo, Math.max(0, room)) : repo;
   return [spread(` ${c.cyan(BANNER[0]!)}`, stats, width), fit(` ${c.cyan(BANNER[1]!)}`, width), fit(` ${c.cyan(BANNER[2]!)}`, width), fit(` ${where}  ${filterLine}`, width)];
+}
+
+/** The row under a line of the screen, for the mouse (see renderList) */
+export function listRowAt(rows: readonly ListRow[], selected: number, line: number, width: number, height: number): number | undefined {
+  const banner = width >= BANNER_MIN_WIDTH && height >= BANNER_MIN_HEIGHT;
+  const head = (banner ? BANNER.length + 1 : 2) + 1;
+  const [start, end] = rowWindow(rows.length, Math.max(0, selected), Math.max(1, height - head - 4));
+  const at = start + line - head - (start > 0 ? 1 : 0);
+  return at >= start && at < end ? at : undefined;
 }
 
 export function renderList(model: ListModel, width: number, height: number): string[] {

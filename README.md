@@ -27,7 +27,7 @@ Workflows are Graphviz DOT graphs whose node shapes and attributes follow the co
 
 ## Quick start
 
-You need Node ≥ 22.18, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or [opencode](https://opencode.ai) instead (see [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md)).
+You need macOS or Linux, Node ≥ 22.18, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or [opencode](https://opencode.ai) instead (see [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md)).
 
 ```bash
 npm install -g agent-fab           # the agent-fab command
@@ -55,7 +55,7 @@ The runs live in a daemon per repo, which `agent-fab` starts on demand. The boar
 
 1. **Write tickets.** `n` on the board, `/to-tickets` from [Matt Pocock's skills](https://github.com/mattpocock/skills), or ask pi. They are Markdown files in `.scratch/<feature>/issues/` and show up in the backlog.
 2. **Start a run.** `s` on a ready ticket runs `implement-ticket` in its own worktree: implement, checks with fix loop, review against the acceptance criteria. A line `Workflow: quick-ticket` in the ticket picks another [workflow](#workflows). Close the board whenever you like; the run goes on.
-3. **Step in where needed.** A run waiting for an answer is marked `?` (`tab` goes to the next line that waits for you, `a` answers), `w` watches a run live and steers it, `D` shows its diff.
+3. **Step in where needed.** A run waiting for an answer is marked `?` (`tab` goes to the next line that waits for you, `a` answers), `⏎` watches a run live and steers it, `D` shows its diff.
 4. **Merge or deliver.** `m` merges a finished run into your branch, `p` opens it as a GitHub PR or GitLab MR and waits for CI. The workflow resolves the ticket on the run's branch, so it joins the feature's done tickets once the run is merged.
 
 | Key | Effect |

@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { stripTerminalSequences, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import type { AutoPass } from "../src/board/auto.ts";
 import { Backlog } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
@@ -150,7 +150,7 @@ describe("a merged or done ticket in the list", () => {
     const manager = { repo, list: () => [], get: () => undefined, autopilot: { passes: () => [pass] }, diff: () => assert.fail("not on the board"), discard: () => assert.fail("only looked at") } as unknown as Board;
     const backlog = new Backlog(repo);
     await backlog.refresh();
-    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} } as unknown as TUI, terminal: { rows: 30, columns: 140 } as unknown as Terminal, demo: false, onQuit: () => {} });
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 30, columns: 140 }, demo: false, onQuit: () => {} });
     const screen = () => app.render(140).map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
     const until = async (what: RegExp) => {
       for (let i = 0; i < 200 && !what.test(screen()); i++) await new Promise((r) => setTimeout(r, 10));
@@ -178,8 +178,9 @@ describe("a merged or done ticket in the list", () => {
     app.handleInput("\x1b");
     assert.match(screen(), /What abc123 answered/, "back at the same stage");
     app.handleInput("D");
-    await until(/\+by abc123/);
-    assert.match(screen(), /Diff run\/abc123 against auto\/aoc/);
+    await until(/Diff run\/abc123 against auto\/aoc/);
+    const content = app.screen(140).body?.content;
+    assert.match(content?.kind === "diff" ? content.text : "", /\+by abc123/, "the screen draws the diff itself");
     app.handleInput("\x1b");
     assert.match(screen(), /What abc123 answered/);
     app.handleInput("\x1b");
@@ -188,6 +189,21 @@ describe("a merged or done ticket in the list", () => {
     assert.match(screen(), /What to build on day 01/, "i shows the ticket from the list, too");
     app.handleInput("\x1b");
     assert.match(screen(), /▶ ◆ .*01 {2}Day 01/);
+  });
+
+  it("shows the path its run took beside the list with v, the ticket with i", async () => {
+    const { app, screen } = await setup("app-beside");
+    app.handleInput("j");
+    app.handleInput("v");
+    assert.match(screen(), /│ +✓ merged into auto\/aoc[\s\S]*│ +─ Path · \d+ stages ─[\s\S]*✓ implement +agent +1m 00s[\s\S]*─ Last response · implement ─[\s\S]*What abc123 answered/);
+    assert.equal(app.screen(140).body, undefined, "there is no live log any more");
+    app.handleInput("i");
+    assert.match(screen(), /What to build on day 01/);
+    app.handleInput("\x1b");
+    app.handleInput("t");
+    for (let i = 0; i < 4; i++) app.handleInput("j");
+    assert.match(screen(), /▶ ✓ .*03 {2}Day 03[\s\S]*/);
+    assert.match(screen(), /│ .*What to build on day 03/, "without a saved run: the ticket");
   });
 
   it("does so for done tickets; one without a saved run shows the ticket", async () => {
