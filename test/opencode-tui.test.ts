@@ -3,7 +3,6 @@
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { type TuiUi, boardCommand, statusText } from "../opencode-plugin/tui-logic.ts";
@@ -13,6 +12,7 @@ import { type BoardSummary, type BoardWatch, questionNotice, watchBoards } from 
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import type { Executors } from "../src/engine/types.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
 const GATE_WORKFLOW = `digraph Gate {
   graph [goal="{{ inputs.task }}"]
@@ -47,7 +47,7 @@ async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
   }
 }
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-octui-")));
+const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-octui-")));
 const sockets = join(root, "sockets");
 const repo = join(root, "app");
 const savedSocketDir = process.env.AGENT_FAB_SOCKET_DIR;

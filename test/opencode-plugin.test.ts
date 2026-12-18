@@ -2,7 +2,6 @@
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { existsSync, readdirSync } from "node:fs";
@@ -10,8 +9,9 @@ import plugin, { type OpencodeContext, type OpencodeTool, type PermissionEvaluat
 import { RunManager } from "../src/board/manager.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-oc-")));
+const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-oc-")));
 const sockets = join(root, "sockets");
 const servers: ControlServer[] = [];
 const savedSocketDir = process.env.AGENT_FAB_SOCKET_DIR;

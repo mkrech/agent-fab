@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { RunManager } from "../src/board/manager.ts";
@@ -9,6 +8,7 @@ import { BoardClient, findBoards } from "../src/control/client.ts";
 import { type BoardInfo, PROTOCOL_VERSION, type RunSummary, boardLabels, matchesBoard, socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import type { Executors } from "../src/engine/types.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
 const roots: string[] = [];
 const servers: ControlServer[] = [];
@@ -18,7 +18,7 @@ after(async () => {
 });
 
 function tempDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const d = realpathSync(mkdtempSync(join(SHORT_TMP, prefix)));
   roots.push(d);
   return d;
 }

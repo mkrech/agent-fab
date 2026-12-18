@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
@@ -14,6 +13,7 @@ import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, findTicket, startControlServer } from "../src/control/server.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
 interface Ctx {
   hasUI: boolean;
@@ -24,7 +24,7 @@ interface Tool {
   execute(id: string, params: Record<string, unknown>, signal: undefined, onUpdate: undefined, ctx: Ctx): Promise<{ content: { type: string; text: string }[] }>;
 }
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-ctl-backlog-")));
+const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-ctl-backlog-")));
 const sockets = join(root, "sockets");
 const servers: ControlServer[] = [];
 const managers: RunManager[] = [];

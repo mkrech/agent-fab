@@ -7,7 +7,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
@@ -19,6 +18,7 @@ import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
 interface Ctx {
   hasUI: boolean;
@@ -58,7 +58,7 @@ const UPDATE_WORKFLOW = `digraph Update {
   merge_base -> exit [condition="outcome=succeeded"]
 }`;
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-board-actions-")));
+const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-board-actions-")));
 const sockets = join(root, "sockets");
 const repo = join(root, "app");
 const workflow = join(repo, ".board", "workflows", "mini.dot");

@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, afterEach, describe, it } from "node:test";
 import { promisify } from "node:util";
@@ -16,6 +15,7 @@ import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors } from "../src/engine/types.ts";
 import { commitAll, headCommit } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
 const roots: string[] = [];
 const daemons: Daemon[] = [];
@@ -39,7 +39,7 @@ const FLOW = (middle: string) => `digraph T {
 
 /** A daemon over a repo with tickets: calc/01, 02 succeed, odd/01 fails, gate/01 asks, done/ has none open */
 async function board(work: () => Promise<void> = async () => {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-cli-")));
+  const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
   roots.push(root);
   const repo = join(root, "app");
   const files = {
@@ -212,7 +212,7 @@ describe("agent-fab tickets, start and auto", () => {
   });
 
   it("starts no daemon when the daemon is switched off", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-cli-")));
+    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
     roots.push(root);
     git(root, "init", "-q");
     const bin = resolve(import.meta.dirname, "../bin/agent-fab.ts");

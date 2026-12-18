@@ -3,12 +3,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { agentMismatch, chooseAgent, readBoardConfig, writeBoardConfig } from "../src/board/config.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-config-")));
+const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-config-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 const BIN = resolve(import.meta.dirname, "../bin/agent-fab.ts");
 

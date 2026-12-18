@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
@@ -12,12 +11,13 @@ import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { boardRunning } from "../src/control/start.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
 interface Tool {
   execute(id: string, params: Record<string, unknown>, signal?: unknown, onUpdate?: unknown, ctx?: unknown): Promise<{ content: { type: string; text: string }[] }>;
 }
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-ext-")));
+const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-ext-")));
 const sockets = join(root, "sockets");
 const servers: ControlServer[] = [];
 const tools: Record<string, Tool> = {};

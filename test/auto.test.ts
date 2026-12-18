@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan, formatPass, meanTicketTime, passStats, plannedTickets, ticketTime } from "../src/board/auto.ts";
@@ -16,8 +15,9 @@ import { startControlServer, startTicket } from "../src/control/server.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-auto-")));
+const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-auto-")));
 const managers: RunManager[] = [];
 after(async () => {
   for (const m of managers) await m.shutdown().catch(() => {});

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { RunManager } from "../src/board/manager.ts";
@@ -14,6 +13,7 @@ import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
 import { VERSION } from "../src/version.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
 const roots: string[] = [];
 const daemons: Daemon[] = [];
@@ -23,7 +23,7 @@ after(async () => {
 });
 
 function tempDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const d = realpathSync(mkdtempSync(join(SHORT_TMP, prefix)));
   roots.push(d);
   return d;
 }

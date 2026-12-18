@@ -8,7 +8,6 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:net";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
@@ -25,6 +24,7 @@ import { type Daemon, keepAwake, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
+import { SHORT_TMP } from "./short-tmp.ts";
 
 interface Ctx {
   hasUI: boolean;
@@ -44,7 +44,7 @@ const WORKFLOW = `digraph ImplementTicket {
 const ticket = (number: string, title: string, status = "ready-for-agent", blockedBy = "None") =>
   `# ${number}: ${title}\n\n**Blocked by:** ${blockedBy}\n**Status:** ${status}\n`;
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-auto-tools-")));
+const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-auto-tools-")));
 const sockets = join(root, "sockets");
 const repo = join(root, "app");
 const tools: Record<string, Tool> = {};
