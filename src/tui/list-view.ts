@@ -277,6 +277,8 @@ export interface ListModel extends HeaderModel {
   ticker?: string;
   /** false: no background on every other line and on the selected one (for light terminal themes) */
   zebra?: boolean;
+  /** The first line shown before (see rowWindow): the list stays there while the selected one is in view */
+  top?: number;
 }
 
 /**
@@ -372,17 +374,32 @@ export function lastEvent(runs: readonly RunState[], passes: readonly AutoPass[]
   return at > 0 ? `${c.gray(startedAt(at, now))}  ${c.white(text)}` : "";
 }
 
-/** Which lines fit into `space`, as [start, end): from the top, scrolled just far enough to show the selected one */
-export function rowWindow(total: number, selected: number, space: number): [number, number] {
+/**
+ * Which lines fit into `space`, as [start, end). `top` is the first line shown before: the list
+ * stays there while the selected line is in view, and scrolls only as far as needed to show it
+ * when it moves past the top or the bottom.
+ */
+export function rowWindow(total: number, selected: number, space: number, top = 0): [number, number] {
   if (total <= space) return [0, total];
   const window = (start: number): number => {
     const room = space - (start > 0 ? 1 : 0);
     const end = Math.min(total, start + room);
     return end < total ? end - 1 : end;
   };
-  let start = 0;
+  // above the top: it becomes the first line shown
+  let start = Math.max(0, Math.min(top, selected));
+  // lines that went away below leave no empty room while there are more above
+  while (start > 0 && window(start - 1) >= total) start--;
+  // below the bottom: down just far enough
   while (start < selected && window(start) <= selected) start++;
   return [start, window(start)];
+}
+
+/** rowWindow for the list on a screen of this size: what is left below its header and above its last four lines */
+export function listWindow(total: number, selected: number, width: number, height: number, top = 0): [number, number] {
+  const banner = width >= BANNER_MIN_WIDTH && height >= BANNER_MIN_HEIGHT;
+  const head = (banner ? BANNER.length + 1 : 2) + 1;
+  return rowWindow(total, Math.max(0, selected), Math.max(1, height - head - 4), top);
 }
 
 /** "AGENT-FAB" five pixels high, in half blocks: the list's title where there is room for it */
@@ -409,10 +426,10 @@ export function listHeader(model: HeaderModel, width: number, height: number): s
 }
 
 /** The row under a line of the screen, for the mouse (see renderList) */
-export function listRowAt(rows: readonly ListRow[], selected: number, line: number, width: number, height: number): number | undefined {
+export function listRowAt(rows: readonly ListRow[], selected: number, line: number, width: number, height: number, top = 0): number | undefined {
   const banner = width >= BANNER_MIN_WIDTH && height >= BANNER_MIN_HEIGHT;
   const head = (banner ? BANNER.length + 1 : 2) + 1;
-  const [start, end] = rowWindow(rows.length, Math.max(0, selected), Math.max(1, height - head - 4));
+  const [start, end] = listWindow(rows.length, selected, width, height, top);
   const at = start + line - head - (start > 0 ? 1 : 0);
   return at >= start && at < end ? at : undefined;
 }
@@ -423,7 +440,7 @@ export function renderList(model: ListModel, width: number, height: number): str
   out.push(columnHead(width, costs));
   // below the lines: a rule, the selected line's detail, the ticker, the keys
   const body = Math.max(1, height - out.length - 4);
-  const [start, end] = rowWindow(model.rows.length, Math.max(0, model.selected), body);
+  const [start, end] = rowWindow(model.rows.length, Math.max(0, model.selected), body, model.top);
   if (start > 0) out.push(fit(c.darkGray(`   ↑ ${start} more`), width));
   const zebra = model.zebra !== false;
   const stripes = zebra ? zebraStripes(model.rows) : [];
