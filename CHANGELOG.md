@@ -4,7 +4,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 
 ## [Unreleased]
 
-- Changed: agent-fab needs Node ≥ 26.4 (Node 26 is the LTS line since October). The board runs on the same Node, through Node's FFI, instead of on a Bun of its own: about 160 MB less to install, and no Bun packages or warnings about them. `AGENT_FAB_BUN` is gone. On Node below 26.4 `agent-fab` says so and stops
+- Changed: agent-fab needs Node ≥ 26.4 (Node 26 is the LTS line since October). The board runs on the same Node, through Node's FFI, instead of on a Bun of its own: about 100 MB less to install, and no Bun packages or warnings about them. `AGENT_FAB_BUN` is gone. On Node below 26.4 `agent-fab` says so and stops
 
 ## [0.18.2] - 2026-12-17
 

@@ -51,9 +51,10 @@ done
 # ---------------------------------------------------------------- Prerequisites
 
 command -v git >/dev/null || die "git not found"
-command -v node >/dev/null || die "node not found (agent-fab needs Node >= 26.4)"
-node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>26||(a===26&&b>=4)?0:1)' ||
-  die "Node $(node --version) is too old, agent-fab needs >= 26.4"
+command -v node >/dev/null || die "node not found"
+# the version package.json's engines asks for; it says what is missing
+node --input-type=module -e 'const { pathToFileURL } = await import("node:url"); (await import(pathToFileURL(process.argv[1]).href)).checkNode();' "$HERE/bin/node-version.js" ||
+  exit 1
 git_version="$(git --version | sed -E 's/[^0-9]*([0-9]+)\.([0-9]+).*/\1 \2/')"
 read -r git_major git_minor <<<"$git_version"
 if [ "$git_major" -lt 2 ] || { [ "$git_major" -eq 2 ] && [ "$git_minor" -lt 38 ]; }; then

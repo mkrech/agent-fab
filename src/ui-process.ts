@@ -26,7 +26,7 @@ function isMusl(): boolean {
 }
 
 /** How the board's process is started: this Node with FFI, and OpenTUI's library for musl where there is no glibc */
-export function boardCommand(
+export function uiCommand(
   main: string,
   setup: UiSetup,
   env: NodeJS.ProcessEnv = process.env,
@@ -50,7 +50,7 @@ function restoreTerminal(): void {
 export function runUi(setup: UiSetup): Promise<number> {
   // .ts in a checkout, .js in the build
   const main = fileURLToPath(new URL(`./ui/main${extname(import.meta.url)}`, import.meta.url));
-  const { command, args, env } = boardCommand(main, setup);
+  const { command, args, env } = uiCommand(main, setup);
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, stdio: "inherit" });
     // the board restores the screen and ends; ^C is a key there, not a signal
