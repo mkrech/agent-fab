@@ -51,9 +51,9 @@ done
 # ---------------------------------------------------------------- Prerequisites
 
 command -v git >/dev/null || die "git not found"
-command -v node >/dev/null || die "node not found (agent-fab needs Node >= 22.18)"
-node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=18)?0:1)' ||
-  die "Node $(node --version) is too old, agent-fab needs >= 22.18"
+command -v node >/dev/null || die "node not found (agent-fab needs Node >= 26.4)"
+node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>26||(a===26&&b>=4)?0:1)' ||
+  die "Node $(node --version) is too old, agent-fab needs >= 26.4"
 git_version="$(git --version | sed -E 's/[^0-9]*([0-9]+)\.([0-9]+).*/\1 \2/')"
 read -r git_major git_minor <<<"$git_version"
 if [ "$git_major" -lt 2 ] || { [ "$git_major" -eq 2 ] && [ "$git_minor" -lt 38 ]; }; then

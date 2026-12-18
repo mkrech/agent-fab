@@ -4,7 +4,7 @@ Setting up a repo for agent-fab, what it needs, and where its files go.
 
 ## Install
 
-You need Node ≥ 22.18, git ≥ 2.38 (for `git merge-tree --write-tree`), and a configured pi (`pi` in PATH; another command with `--pi <command>` or `AGENT_FAB_PI`), or opencode instead (`agent-fab --agent opencode`, see [Agent per run or node](workflows.md#agent-per-run-or-node)).
+You need Node ≥ 26.4, git ≥ 2.38 (for `git merge-tree --write-tree`), and a configured pi (`pi` in PATH; another command with `--pi <command>` or `AGENT_FAB_PI`), or opencode instead (`agent-fab --agent opencode`, see [Agent per run or node](workflows.md#agent-per-run-or-node)).
 
 ```bash
 npm install -g agent-fab           # the agent-fab command
@@ -13,7 +13,7 @@ pi install npm:agent-fab           # optional: control running boards from pi, s
 agent-fab --demo                   # look around first: simulated runs, no pi, no tokens
 ```
 
-The board is drawn by a process of its own on [Bun](https://bun.sh), which is installed with agent-fab (about 160 MB); you need not install it yourself. `AGENT_FAB_BUN=<command or path>` uses another one, 1.3.14 or newer. npm may warn `EBADENGINE` for `@opentui/core`, which asks for Node ≥ 26.4 or Bun: it runs on Bun here, so the warning means nothing. With `engine-strict` set, npm refuses instead: install with `--engine-strict=false`.
+The board is drawn with [OpenTUI](https://opentui.com) in a process of its own on the same Node, through Node's foreign function interface (`node:ffi`, from 26.4 on). Node calls that interface experimental; agent-fab turns it on for the board and keeps the warning about it off the screen.
 
 ## Your first project
 

@@ -19,7 +19,7 @@ import { type ControlServer, startControlServer } from "../src/control/server.ts
 import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
 import { GitError, checkGitVersion, repoRoot } from "../src/exec/git.ts";
-import { findBun, runUi } from "../src/ui-process.ts";
+import { runUi } from "../src/ui-process.ts";
 import { VERSION } from "../src/version.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { validateAgents } from "../src/workflow/validate.ts";
@@ -75,7 +75,6 @@ Options:
                              the control socket off
   -h, --help                 this help
 
-The board runs on the Bun that comes with agent-fab (another one: AGENT_FAB_BUN).
 AGENT_FAB_MOUSE=0 leaves the mouse to the terminal.
 `;
 
@@ -351,7 +350,6 @@ async function main(): Promise<number> {
   const noDaemon = args.includes("--no-daemon") || fabEnv("DAEMON") === "0" || fabEnv("CONTROL") === "0";
   const rest = args.filter((a) => a !== "--no-daemon");
   if (rest.includes("--demo")) {
-    findBun();
     return runLocalBoard(createDemoManager(), true);
   }
 
@@ -399,8 +397,6 @@ async function main(): Promise<number> {
   if (command === "stop") return stopCommand(repo);
   if (command === "status") return statusCommand(repo);
 
-  // without it there is no board: say so before a daemon or a run starts
-  findBun();
   if (!noDaemon) {
     const board = await connectDaemon(repo, options);
     const warning = agentMismatch(board.info.agent, agent ?? "pi", agentFrom);

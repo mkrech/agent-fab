@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome; for an
 
 ## Set up
 
-You need Node ≥ 22.18 (it runs the TypeScript sources directly) and git ≥ 2.38.
+You need Node ≥ 26.4 (it runs the TypeScript sources directly, and the board's OpenTUI through `node:ffi`) and git ≥ 2.38.
 
 ```bash
 git clone https://github.com/mkrech/agent-fab.git
