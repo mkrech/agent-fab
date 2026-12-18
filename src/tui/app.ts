@@ -14,7 +14,7 @@ import { mergedRunDiff } from "../exec/git.ts";
 import { isTicketWorkflow, workflowOf } from "../board/ticket-workflow.ts";
 import { DEFAULT_FEATURE, createTicket, parseBlockers, splitList, ticketFeatures } from "../board/new-ticket.ts";
 import { loadWorkflowFile } from "../workflow/load.ts";
-import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextWanting, listRowAt, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
+import { type ListRow, buildRows, featureId, findRow, lastEvent, listKeys, nextWanting, listRowAt, listWindow, renderList, rowFeature, rowRun, selectable, stepRow } from "./list-view.ts";
 import { renderBesideRun, renderDetail } from "./detail-view.ts";
 import { renderTicket } from "./ticket-view.ts";
 import { heldByPass, passKeys, renderAutopilot } from "./autopilot-view.ts";
@@ -121,6 +121,8 @@ export class BoardApp {
   private readonly checks = new Set<string>();
   /** Position of the selected line in the list, so the neighbour takes over when that line leaves */
   private listIndex = 0;
+  /** First line of the list shown last time: it stays while the selected line is in view */
+  private listTop = 0;
   private view: View = { kind: "board" };
   private dialog: Dialog | undefined;
   private selectedId: string | undefined;
@@ -911,7 +913,7 @@ export class BoardApp {
     if (!this.onList(column)) return;
     const rows = this.rows();
     const index = this.syncListSelection(rows);
-    const at = listRowAt(rows, index, row, this.listWidth(), this.terminal.rows);
+    const at = listRowAt(rows, index, row, this.listWidth(), this.terminal.rows, this.listTop);
     if (at === undefined || !selectable(rows[at]!)) return;
     if (at === index && this.selectedId !== undefined) this.handleInput("\r");
     else this.selectListRow(rows, at);
@@ -1450,6 +1452,7 @@ export class BoardApp {
   private renderListView(width: number, height: number, now: number): string[] {
     const rows = this.rows();
     const selected = this.syncListSelection(rows);
+    [this.listTop] = listWindow(rows.length, selected, width, height, this.listTop);
     return renderList(
       {
         runs: this.manager.list(),
@@ -1464,6 +1467,7 @@ export class BoardApp {
         keys: this.keys(rows[selected]),
         ticker: this.toast(now) ?? this.ticker(now),
         zebra: this.zebra,
+        top: this.listTop,
       },
       width,
       height,

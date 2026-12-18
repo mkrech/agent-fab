@@ -193,6 +193,16 @@ describe("renderList", () => {
     assert.deepEqual(rowWindow(30, 29, 10), [21, 30]);
   });
 
+  it("stays where it is while the selected line is in view, and scrolls only past its edges", () => {
+    // down to line 15: scrolled just far enough, the selected line is the last one shown
+    const [top] = rowWindow(30, 15, 10);
+    assert.deepEqual(rowWindow(30, 14, 10, top), [8, 16], "up again: the list stays");
+    assert.deepEqual(rowWindow(30, 8, 10, top), [8, 16], "up to the first line shown: it still stays");
+    assert.deepEqual(rowWindow(30, 7, 10, top), [7, 15], "past the top: one line up");
+    assert.deepEqual(rowWindow(30, 16, 10, top), [9, 17], "past the bottom: one line down");
+    assert.deepEqual(rowWindow(12, 11, 10, 8), [3, 12], "fewer lines than before: no empty room at the end");
+  });
+
   it("tab goes to the next line that waits for you, round the end, also to a folded feature that has one", () => {
     const tickets = [ticket("a", "01", "One"), ticket("a", "02", "Two")];
     const runs = [run("w", "waiting", { inputs: { ticket: tickets[1]!.path } })];
@@ -411,8 +421,9 @@ describe("the detail line and the ticker", () => {
 });
 
 describe("the list in the app", () => {
-  function setup(status: AutoPass["status"] = "stopped") {
+  function setup(status: AutoPass["status"] = "stopped", more = 0) {
     const tickets = [ticket("aoc", "13", "Knights"), ticket("aoc", "14", "Reindeer"), ticket("calc", "01", "Add")];
+    for (let i = 2; i < 2 + more; i++) tickets.push(ticket("calc", String(i).padStart(2, "0"), `Step ${i}`));
     const runs = [run("r13", status === "running" ? "running" : "cancelled", { inputs: { ticket: tickets[0]!.path } })];
     const stopped = pass({ status, reason: status === "running" ? undefined : "stopped by you", current: "r13", tickets: [{ id: "aoc/13", number: "13", title: "Knights", path: tickets[0]!.path, result: "running", run: "r13" }] });
     const calls: string[] = [];
@@ -461,6 +472,18 @@ describe("the list in the app", () => {
     assert.equal((app as unknown as { view: { kind: string } }).view.kind, "ticket");
     app.handleInput("\x1b");
     assert.match(screen(), /▶ ○ +14 {2}Reindeer/, "back on the same line");
+  });
+
+  it("scrolls only when the selected line would leave the screen, not back with it", () => {
+    const { app, screen } = setup("stopped", 40);
+    const above = () => screen().match(/↑ (\d+) more/)?.[1];
+    for (let i = 0; i < 30; i++) app.handleInput("j");
+    const scrolled = above();
+    assert.ok(scrolled !== undefined, "down past the bottom: the list scrolled");
+    for (let i = 0; i < 5; i++) app.handleInput("k");
+    assert.equal(above(), scrolled, "up a few lines: the list stays");
+    for (let i = 0; i < 30; i++) app.handleInput("k");
+    assert.equal(above(), undefined, "up past the top: it scrolls back");
   });
 
   it("always leaves a line selected when the selected one goes: the one now in its place, else the last", () => {
