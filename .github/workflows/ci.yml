@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         # the lowest supported version (engines) and the current one
-        node: ["22.18", "24"]
+        node: ["26.4", "26"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -33,7 +33,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
-      # what npm installs starts: the build in dist/, Bun and OpenTUI from the dependencies
+      # what npm installs starts: the build in dist/, and OpenTUI from the dependencies
       - name: Installed package
         run: |
           npm pack

@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome; for an
 
 ## Set up
 
-You need Node ≥ 22.18 (it runs the TypeScript sources directly) and git ≥ 2.38.
+You need Node ≥ 26.4 (it runs the TypeScript sources directly, and the board's OpenTUI through `node:ffi`) and git ≥ 2.38.
 
 ```bash
 git clone https://github.com/mkrech/agent-fab.git
@@ -25,7 +25,7 @@ npm run lint
 npm test
 ```
 
-`npm run lint` runs [Biome](https://biomejs.dev) with a few rules only (see `biome.json`): promises that are neither awaited nor marked with `void`, unused imports and variables, and `let` without a type; there is no formatter. The tests in `test/ui/` run on Bun, which `npm ci` installs. CI runs all three, plus `npm run build`, on Node 22.18 and 24 for every pull request. For changes to the board, `node scripts/snapshot.ts` renders the TUI headless with demo data, so you can check the layout as text. Changes to the pi connection can be checked against a real pi with `node scripts/pi-smoke.ts` (few tokens) and `node scripts/e2e.ts` (a quick workflow in a throwaway repo).
+`npm run lint` runs [Biome](https://biomejs.dev) with a few rules only (see `biome.json`): promises that are neither awaited nor marked with `void`, unused imports and variables, and `let` without a type; there is no formatter. The tests in `test/ui/` use OpenTUI through Node's FFI, which `npm test` turns on. CI runs all three, plus `npm run build`, on Node 26.4 and 26 for every pull request. For changes to the board, `node scripts/snapshot.ts` renders the TUI headless with demo data, so you can check the layout as text. Changes to the pi connection can be checked against a real pi with `node scripts/pi-smoke.ts` (few tokens) and `node scripts/e2e.ts` (a quick workflow in a throwaway repo).
 
 How the code is laid out: [docs/development.md](docs/development.md). Where agent-fab deliberately differs from Fabro: [docs/decisions.md](docs/decisions.md).
 

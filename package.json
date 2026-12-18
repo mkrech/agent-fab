@@ -1,6 +1,6 @@
 {
   "name": "agent-fab",
-  "version": "0.18.2",
+  "version": "0.19.0",
   "description": "Terminal board that runs your tickets through coding-agent workflows (pi, opencode): worktrees, human gates, PRs",
   "keywords": [
     "pi-package",
@@ -45,14 +45,14 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "scripts": {
     "start": "node bin/agent-fab.ts",
     "demo": "node bin/agent-fab.ts --demo",
     "check": "node bin/agent-fab.ts check",
-    "test": "node --test test/*.test.ts && node scripts/bun.ts test ./test/ui",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/*.ts\" --test-coverage-include=\"extension/**\" --test-coverage-include=\"opencode-plugin/**\" test/*.test.ts && node scripts/bun.ts test --coverage ./test/ui",
+    "test": "node --experimental-ffi --disable-warning=ExperimentalWarning --test test/*.test.ts test/ui/*.test.ts",
+    "coverage": "node --experimental-ffi --disable-warning=ExperimentalWarning --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/*.ts\" --test-coverage-include=\"bin/node-version.js\" --test-coverage-include=\"extension/**\" --test-coverage-include=\"opencode-plugin/**\" test/*.test.ts test/ui/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome lint",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
@@ -70,14 +70,6 @@
     "@opentui/core": "0.9.18",
     "get-east-asian-width": "1.7.0",
     "marked": "18.0.11"
-  },
-  "optionalDependencies": {
-    "@oven/bun-darwin-aarch64": "1.4.5",
-    "@oven/bun-darwin-x64": "1.4.5",
-    "@oven/bun-linux-aarch64": "1.4.5",
-    "@oven/bun-linux-aarch64-musl": "1.4.5",
-    "@oven/bun-linux-x64": "1.4.5",
-    "@oven/bun-linux-x64-musl": "1.4.5"
   },
   "peerDependencies": {
     "typebox": "*"

@@ -1,5 +1,5 @@
 // The board on OpenTUI's test renderer, over runs and tickets in memory: what is on the screen and
-// what keys, mouse and pasted text do. Runs on Bun (npm test); the board's own logic is tested in
+// what keys, mouse and pasted text do. Needs Node's FFI, as the board does (npm test); the board's own logic is tested in
 // test/*.test.ts without a screen.
 
 import assert from "node:assert/strict";

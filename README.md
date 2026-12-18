@@ -27,7 +27,7 @@ Workflows are Graphviz DOT graphs whose node shapes and attributes follow the co
 
 ## Quick start
 
-You need macOS or Linux, Node ≥ 22.18, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or [opencode](https://opencode.ai) instead (see [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md)).
+You need macOS or Linux, Node ≥ 26.4, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or [opencode](https://opencode.ai) instead (see [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md)).
 
 ```bash
 npm install -g agent-fab           # the agent-fab command

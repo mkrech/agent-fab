@@ -1,4 +1,4 @@
-// The board's process: it runs on Bun, which OpenTUI needs, and gets everything from the process
+// The board's process: OpenTUI on Node's FFI (src/ui-process.ts starts it so), and it gets everything from the process
 // that has the runs (the repo's daemon, or agent-fab itself for --demo and --no-daemon) through its
 // control socket. bin/agent-fab.ts starts it (src/ui-process.ts).
 
