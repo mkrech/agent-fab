@@ -125,10 +125,15 @@ describe("agent-fab tickets, start and auto", () => {
   });
 
   it("says so when the daemon stops while it waits", async () => {
-    const { run, daemon } = await board(() => new Promise<void>(() => {}));
-    const waiting = run("start", "calc/01", "--wait");
-    setTimeout(() => void daemon.stop("test"), 150);
-    await assert.rejects(waiting, /daemon of this repo stopped/);
+    // stopped once the run is at its agent, so the start was answered and the command waits: a
+    // fixed delay from the start can end the daemon while it still creates the worktree (macOS)
+    let atAgent = () => {};
+    const { run, daemon } = await board(() => {
+      atAgent();
+      return new Promise<void>(() => {});
+    });
+    atAgent = () => void setTimeout(() => void daemon.stop("test"), 50);
+    await assert.rejects(run("start", "calc/01", "--wait"), /daemon of this repo stopped/);
   });
 
   it("waits on when the daemon is busy for a while", async () => {
