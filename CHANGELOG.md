@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.19.1] - 2026-12-18
 
 - Fixed: the list scrolls only when the selected line goes past the top or the bottom of the screen; going back up no longer drags the list along
 
