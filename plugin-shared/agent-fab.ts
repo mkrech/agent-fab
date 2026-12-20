@@ -223,6 +223,20 @@ export function watchBoards(handlers: WatchHandlers): BoardWatch {
 const UNASKED = new Set(["start", "auto", "stop", "tool"]);
 const WITH_VALUE = new Set(["--pi", "--agent", "--worktrees"]);
 
+/** Text in quotes (\"…\" is one within "…"), or an escaped character */
+const QUOTED = String.raw`\\"[^]*?\\"|"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^]`;
+const WORD = new RegExp(`(?:${QUOTED}|[^\\s"'\\\\])+`, "g");
+/** 2>/dev/null, >> log, 2>&1, &> log: may stand anywhere in a command, also before its first word */
+const REDIRECT = new RegExp(`(?:(?<!\\S)\\d+|&)?[<>]+[&|]?\\s*${WORD.source}`, "g");
+/**
+ * agent-fab with its arguments: up to what ends a command outside of quotes. They are only looked at, not
+ * taken, so a call that a wrongly read quote seems to contain is found as well.
+ */
+const CALL = new RegExp(
+  String.raw`(?<![\w.-])(?:agent|pi)-fab(?:@[\w.^~-]+|\.[jt]s)?["']?(?=[ \t<>])(?=((?:${QUOTED}|&>|[<>]&|[^"'\\\n;&|${"`"})])*))`,
+  "g",
+);
+
 /**
  * Whether a shell command of the model calls agent-fab to change something without anybody being
  * asked: the board tools ask, and the shell is no way around that. What needs --yes and comes without it
@@ -231,12 +245,18 @@ const WITH_VALUE = new Set(["--pi", "--agent", "--worktrees"]);
  * one in.
  */
 export function actsUnasked(command: string): boolean {
-  const calls = command.replace(/\\\r?\n/g, " ").matchAll(/(?<![\w.-])(?:agent|pi)-fab(?:@[\w.^~-]+|\.[jt]s)?["']?[ \t]+([^\n;&|`)]*)/g);
-  for (const [, rest] of calls) {
-    const words = rest!.split(/\s+/).map((w) => w.replace(/["'\\]/g, "")).filter(Boolean);
-    if (words.some((w) => w === "--yes" || w === "-y")) return true;
-    const name = words.find((w, i) => !w.startsWith("-") && !WITH_VALUE.has(words[i - 1] ?? ""));
-    if (name && UNASKED.has(name) && !(name === "auto" && words.includes("--dry-run"))) return true;
+  for (const [, args] of command.replace(/\\\r?\n/g, " ").matchAll(CALL)) {
+    // also inside quotes: where a quote ends is a guess when the whole call is in one (sh -c '…')
+    if (looseWords(args!).some((w) => w === "--yes" || w === "-y")) return true;
+    const plain = args!.replace(REDIRECT, " ");
+    if (startsOrStops(looseWords(plain)) || startsOrStops((plain.match(WORD) ?? []).map((w) => w.replace(/["'\\]/g, "")))) return true;
   }
   return false;
+}
+
+const looseWords = (text: string): string[] => text.split(/[\s"'\\;&|<>()`]+/).filter(Boolean);
+
+function startsOrStops(words: string[]): boolean {
+  const name = words.find((w, i) => !w.startsWith("-") && !WITH_VALUE.has(words[i - 1] ?? ""));
+  return name !== undefined && UNASKED.has(name) && !(name === "auto" && words.includes("--dry-run"));
 }

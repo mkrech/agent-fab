@@ -183,6 +183,30 @@ describe("actsUnasked", () => {
     ]) assert.equal(actsUnasked(command), true, command);
   });
 
+  it("reads past a text in quotes, whatever is in it", () => {
+    for (const text of ["a; then b", "fine (but hurry)", "R&D", "a | b", "line 1\nline 2", "see `x`", "a > b", "it's"]) {
+      for (const command of [`agent-fab answer a3d7d8 A --text "${text}" --yes`, `agent-fab new "${text}" -y`, `sh -c 'agent-fab steer a3d7d8 "${text}" --yes'`, `sh -c "agent-fab steer a3d7d8 \\"${text}\\" --yes"`]) {
+        assert.equal(actsUnasked(command), true, command);
+      }
+      assert.equal(actsUnasked(`agent-fab answer a3d7d8 A --text "${text}"`), false, text);
+    }
+    for (const command of [
+      "agent-fab steer a3d7d8 'a; b' --yes", "agent-fab steer a3d7d8 a\\;b --yes", 'agent-fab steer a3d7d8 "say \\"a; b\\"" --yes', 'agent-fab --pi "my pi" start 03',
+      "sh -c 'agent-fab stop'; echo 'done'", "sh -c 'agent-fab merge a3d7d8 --yes'; echo 'done'", "sh -c 'agent-fab status'; agent-fab new 'x' --yes",
+      "# don't wait\nagent-fab steer a3d7d8 'a; b' --yes",
+    ]) assert.equal(actsUnasked(command), true, command);
+  });
+
+  it("reads past a redirect, also before the command", () => {
+    for (const command of [
+      "agent-fab 2>/dev/null start 03", "agent-fab >out.txt stop", "agent-fab > 'out 1.txt' stop", "agent-fab 2>&1 start 03", "agent-fab &>log start 03", "agent-fab>>log start 03",
+      "agent-fab merge a3d7d8 2>&1 --yes", "agent-fab merge a3d7d8 --yes>log", "agent-fab < in tool board_merge",
+    ]) assert.equal(actsUnasked(command), true, command);
+    for (const command of ["agent-fab 2>/dev/null status", "agent-fab status >start", "agent-fab status 2>&1 && rm -f x --yes", "agent-fab auto calc 2>/dev/null --dry-run", "agent-fab diff a3d7d8 > stop"]) {
+      assert.equal(actsUnasked(command), false, command);
+    }
+  });
+
   it("lets pass what only looks, what does nothing without --yes, and what is not agent-fab", () => {
     for (const command of [
       "agent-fab status --json", "agent-fab log a3d7d8", "agent-fab diff a3d7d8 | head", "agent-fab tickets calc", "agent-fab merge a3d7d8", "agent-fab merge a3d7d8 --dry-run",
