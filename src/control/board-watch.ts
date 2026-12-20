@@ -1,6 +1,6 @@
 // Watches every running agent-fab board on this machine (through the control sockets in the socket
 // directory) for a coding agent's UI: what its status line shows, and the questions that are new
-// since the last update. Shared by the pi extension, the opencode plugin and agent-fab watch.
+// since the last update. For agent-fab watch, which the plugins read.
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -51,8 +51,6 @@ export interface BoardWatch {
   ready: Promise<void>;
   boards(): WatchedBoard[];
   summary(): BoardSummary | undefined;
-  /** The runs waiting for an answer on all watched boards */
-  waiting(): WaitingRun[];
   stop(): void;
 }
 
@@ -152,7 +150,6 @@ export function watchBoards(handlers: BoardWatchHandlers, options: WatchOptions 
     ready,
     boards: () => [...watched.values()].filter((w) => w.known).map((w) => ({ name: labelOf(w), info: w.info, runs: w.runs })),
     summary,
-    waiting: () => [...watched.values()].flatMap((w) => w.runs.filter(asked).map((run) => ({ board: labelOf(w), run }))),
     stop() {
       stopped = true;
       clearInterval(timer);

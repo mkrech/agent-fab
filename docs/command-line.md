@@ -85,6 +85,7 @@ A program that asks the person itself runs the command twice: with `--dry-run --
 - **`boards`** is empty when none runs. `name` tells repos with the same name apart
 - **`runs`** are the board's runs, with `status`, `node` and, while one waits, its `question`
 - **`autopilot`** only comes with `status`
+- **`watch --until-eof`** also ends with its stdin, so it does not outlive the program that started it
 - **Every line of `watch` has all of it**, not what changed: keep the last one. A change can be as small as a run's tokens, at most four lines a second per board
 
 ## At a fixed time
@@ -100,3 +101,17 @@ PATH=/opt/homebrew/bin:/Users/me/.opencode/bin:/usr/bin:/bin
 - **systemd:** use `--wait`. When the command of a service ends, systemd stops what it started, the daemon and its runs included
 - **Take over in the morning:** a pass whose branch is not merged or discarded yet keeps the next one from starting; the log says so
 - **Sleep:** a Mac that sleeps runs nothing. cron leaves out what it missed, launchd (`StartCalendarInterval`) does it once after waking up
+
+## For plugins
+
+`agent-fab tool <name>` runs one of the [board tools](control-from-pi.md) (`board_status`, `board_merge`, …), which is how the plugins for pi and opencode reach agent-fab. It takes JSON on stdin and gives one JSON object on stdout:
+
+```bash
+echo '{"params":{"run":"a3d7d8"},"canAsk":true}' | agent-fab tool board_merge
+```
+
+- **stdin:** `params` of the tool; `cwd`, where the agent runs (the daemon of that repo is started when needed); `canAsk`, whether somebody can be asked; `agreed`, see below
+- **stdout:** `format` (1), and one of `result` (the text for the model), `error` (exit code 1) or `question`; `notes` are for the person, such as that the daemon was started
+- **What changes something takes two calls.** The first gives a `question` (`title`, `message`) and does nothing. The plugin asks the person, and after a yes calls again with the whole `question` as `agreed`. If it is another question by then, that one comes back instead. `declined` is what to tell the model after a no
+
+For scripts the commands above are the better choice: their output is made to be read on.

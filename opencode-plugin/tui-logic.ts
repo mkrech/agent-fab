@@ -1,8 +1,7 @@
 // opencode plugin of agent-fab, TUI part without rendering (tui.tsx draws): the status line text and
 // /board, which answers a waiting question through opencode's dialogs or shows the boards.
 
-import { type Here, answerRun, answeredByPerson, optionList, overview } from "../src/control/board-tools.ts";
-import type { BoardSummary, WaitingRun } from "../src/control/board-watch.ts";
+import { type BoardSummary, type ToolContext, type WaitingRun, answerQuestion, overview } from "../plugin-shared/agent-fab.ts";
 
 /** The parts of opencode's TUI ui this plugin uses (see @opencode/plugin/tui, Context["ui"]) */
 export interface TuiUi {
@@ -29,7 +28,7 @@ type Answer = { choice: string } | { text: true };
 
 /** Ask the person for the answer to one waiting question and send it; the board's reply as toast */
 export async function answerWaiting(ui: TuiUi, waiting: WaitingRun): Promise<void> {
-  const { run, board } = waiting;
+  const { run } = waiting;
   const q = run.question;
   const options: { title: string; value: Answer; description?: string }[] = q.options.map((o) => ({
     title: o.key ? `[${o.key}] ${o.text}` : o.text,
@@ -38,26 +37,34 @@ export async function answerWaiting(ui: TuiUi, waiting: WaitingRun): Promise<voi
   if (q.freeform) options.push({ title: q.options.length > 0 ? "Something else (free text) …" : "Answer in free text …", value: { text: true } });
   const answer = await ui.dialog.select<Answer>({ title: q.title, placeholder: `#${run.id} ${run.title}${q.message ? ` — ${q.message}` : ""}`, options });
   if (!answer) return;
-  let params: { run: string; board: string; choice?: string; text?: string };
+  let given: { choice: string } | { text: string };
   if ("choice" in answer) {
-    params = { run: run.id, board, choice: answer.choice };
+    given = answer;
   } else {
     const text = await ui.dialog.prompt({ title: q.title, ...(q.message ? { description: q.message } : {}), placeholder: "Your answer" });
     if (!text?.trim()) return;
-    params = { run: run.id, board, text };
+    given = { text };
   }
   try {
-    ui.toast.show({ title: "agent-fab", message: await answerRun(params, answeredByPerson), variant: "success" });
+    ui.toast.show({ title: "agent-fab", message: await answerQuestion(waiting, given), variant: "success" });
   } catch (err) {
     ui.toast.show({ title: "agent-fab", message: (err as Error).message, variant: "error" });
   }
 }
 
+/** "[A] Accept, [R] Revise, or free text" */
+function optionList(q: WaitingRun["run"]["question"]): string {
+  const options = q.options.map((o) => (o.key ? `[${o.key}] ${o.text}` : o.text));
+  if (q.freeform) options.push(options.length > 0 ? "or free text" : "free text");
+  return options.join(", ");
+}
+
 const OVERVIEW = "overview" as const;
 
 /** /board: pick a waiting question to answer, or see the boards (only that when nothing waits) */
-export async function boardCommand(ui: TuiUi, waiting: WaitingRun[], here: Here): Promise<void> {
-  const show = async () => ui.dialog.alert({ title: "agent-fab", message: await overview(undefined, undefined, true, here) });
+export async function boardCommand(ui: TuiUi, waiting: WaitingRun[], here: ToolContext): Promise<void> {
+  // what went wrong belongs in the dialog, too: it is all the person gets to see
+  const show = async () => ui.dialog.alert({ title: "agent-fab", message: await overview(here).catch((err: Error) => err.message) });
   if (waiting.length === 0) return show();
   const picked = await ui.dialog.select<WaitingRun | typeof OVERVIEW>({
     title: "agent-fab: waiting for you",

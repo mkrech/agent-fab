@@ -4,9 +4,8 @@
 // OpenTUI elements), so agent-fab's own typecheck and tests leave it out.
 
 import type { Plugin } from "@opencode/plugin/tui";
-import { questionNotice, watchBoards } from "../src/control/board-watch.ts";
+import { startedByFab, watchBoards } from "../plugin-shared/agent-fab.ts";
 import { boardCommand, statusText } from "./tui-logic.ts";
-import { startedByFab } from "../src/env.ts";
 
 type Context = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0];
 
@@ -26,8 +25,8 @@ export default {
           draft.waiting = summary?.waiting ?? 0;
         });
       },
-      onQuestions(board, runs) {
-        context.ui.toast.show({ title: "agent-fab", message: `${questionNotice(board, runs)} — /board to answer`, variant: "warning", duration: 8000 });
+      onQuestions(notice) {
+        context.ui.toast.show({ title: "agent-fab", message: `${notice} — /board to answer`, variant: "warning", duration: 8000 });
       },
     });
 

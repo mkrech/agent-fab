@@ -1,14 +1,14 @@
-// The board watcher and the logic of the opencode plugin's TUI part against a real control server
+// The logic of the opencode plugin's TUI part, with the plugins' board watch, against a real control server
 // with a run waiting at a gate; opencode's dialogs and toasts are stand-ins.
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { type TuiUi, boardCommand, statusText } from "../opencode-plugin/tui-logic.ts";
+import { type TuiUi, answerWaiting, boardCommand, statusText } from "../opencode-plugin/tui-logic.ts";
+import { type BoardSummary, type BoardWatch, watchBoards } from "../plugin-shared/agent-fab.ts";
 import { RunManager } from "../src/board/manager.ts";
-import { BOARD_TOOLS } from "../src/control/board-tools.ts";
-import { type BoardSummary, type BoardWatch, questionNotice, watchBoards } from "../src/control/board-watch.ts";
+import { type Confirm, runBoardTool } from "../src/control/board-tools.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import type { Executors } from "../src/engine/types.ts";
@@ -92,7 +92,7 @@ before(async () => {
   writeFileSync(join(repo, "gate.dot"), GATE_WORKFLOW);
   manager = new RunManager({ repo, noGit: true, executors });
   server = await startControlServer(manager, { path: socketPath(repo, sockets) });
-  watch = watchBoards({ onChange: (s) => changes.push(s), onQuestions: (board, runs) => notices.push(questionNotice(board, runs)) }, { intervalMs: 50 });
+  watch = watchBoards({ onChange: (s) => changes.push(s), onQuestions: (notice) => notices.push(notice) });
   const state = await manager.createRun(join(repo, "gate.dot"), "Add rate limiting", { task: "Add rate limiting" });
   runId = state.id;
   await waitFor(() => manager.get(runId)?.state.status === "waiting");
@@ -110,8 +110,8 @@ after(async () => {
 
 describe("board watch", () => {
   it("finds the board, counts its runs and announces a new question once", async () => {
-    await waitFor(() => notices.length > 0 && watch.summary()?.waiting === 1);
-    assert.deepEqual(watch.summary(), { where: "app", running: 0, waiting: 1 });
+    await waitFor(() => notices.length > 0 && changes.at(-1)?.waiting === 1);
+    assert.deepEqual(changes.at(-1), { where: "app", running: 0, waiting: 1 });
     assert.deepEqual(notices, [`agent-fab app #${runId} waits: Accept plan? (Add rate limiting)`]);
     assert.deepEqual(watch.waiting().map((w) => `${w.board} #${w.run.id} ${w.run.question.title}`), [`app #${runId} Accept plan?`]);
     await new Promise((r) => setTimeout(r, 150));
@@ -120,16 +120,16 @@ describe("board watch", () => {
 });
 
 describe("board_answer (an agent's tool call)", () => {
-  const answer = BOARD_TOOLS.find((t) => t.name === "board_answer")!;
+  const answer = { run: (params: object, _here: undefined, confirm: Confirm | undefined) => runBoardTool("board_answer", params, undefined, confirm) };
 
   it("refuses without a way to ask the person; the gate stays open", async () => {
-    await assert.rejects(answer.run({ run: runId, choice: "A" } as never, undefined, undefined), /needs the user's confirmation/);
+    await assert.rejects(answer.run({ run: runId, choice: "A" }, undefined, undefined), /needs the user's confirmation/);
     assert.equal(manager.get(runId)?.state.status, "waiting");
   });
 
   it("asks the person first and leaves the gate open when they decline", async () => {
     const asked: string[] = [];
-    const out = await answer.run({ run: runId, choice: "A" } as never, undefined, async (title, message) => {
+    const out = await answer.run({ run: runId, choice: "A" }, undefined, async (title, message) => {
       asked.push(`${title} ${message}`);
       return false;
     });
@@ -162,7 +162,19 @@ describe("opencode TUI logic", () => {
     assert.deepEqual(ui.toasts.map((t) => t.variant), ["success"]);
     assert.match(ui.toasts[0]!.message, new RegExp(`Answered "Accept plan\\?" of #${runId} \\(Add rate limiting\\) on app: A`));
     await waitFor(() => manager.get(runId)?.state.status === "succeeded");
-    await waitFor(() => watch.summary()?.waiting === 0);
+    await waitFor(() => changes.at(-1)?.waiting === 0);
+    assert.deepEqual(watch.waiting(), []);
+  });
+
+  it("does not give the answer to a newer question of the run", async () => {
+    const { id } = await manager.createRun(join(repo, "gate.dot"), "Asked again", { task: "Asked again" });
+    await waitFor(() => watch.waiting().some((w) => w.run.id === id));
+    const waiting = watch.waiting().find((w) => w.run.id === id)!;
+    const ui = fakeUi([byTitle("[A]")]);
+    await answerWaiting(ui, { ...waiting, run: { ...waiting.run, question: { ...waiting.run.question, id: "older" } } });
+    assert.deepEqual(ui.toasts.map((t) => t.variant), ["error"]);
+    assert.match(ui.toasts[0]!.message, /has a newer question: Accept plan\?/);
+    assert.equal(manager.get(id)?.state.status, "waiting");
   });
 
   it("/board does nothing when the person closes the dialog", async () => {

@@ -1,5 +1,5 @@
-// board_merge, board_discard and board_cancel of the pi extension (and with them the opencode plugin,
-// which offers the same BOARD_TOOLS): they act through the repo's daemon after the user confirms,
+// board_merge, board_discard and board_cancel of the pi extension, through the agent-fab command (the
+// opencode plugin calls the same functions): they act through the repo's daemon after the user confirms,
 // and refuse what the board's keys refuse; so do board_update, board_resume, board_steer and
 // board_deliver. board_diff, board_log and board_status only read.
 // A real daemon on a git repo, fake pi.
@@ -14,6 +14,7 @@ import { RunManager } from "../src/board/manager.ts";
 import { baseNote, duration, formatRun } from "../src/control/board-tools.ts";
 import { type RunSummary, socketPath } from "../src/control/protocol.ts";
 import { startControlServer } from "../src/control/server.ts";
+import { toolCall } from "../src/control/tool-call.ts";
 import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
@@ -268,6 +269,17 @@ describe("board_cancel", () => {
     assert.ok(existsSync(run.worktree), "the worktree is kept");
 
     await assert.rejects(call("board_cancel", { run: run.id }), /is not active \(cancelled\)/);
+    await call("board_discard", { run: run.id });
+  });
+
+  it("does not ask twice when the run only moved to another stage while the person read", { timeout: 30_000 }, async () => {
+    const run = await startRun("held moving");
+    const tool = async (agreed?: object) => JSON.parse((await toolCall(["board_cancel"], JSON.stringify({ params: { run: run.id }, canAsk: true, agreed }))).output);
+    const { question } = await tool();
+    const before = { ...question, message: question.message.replace("at implement", "at plan") };
+    assert.notEqual(before.message, question.message);
+    assert.match((await tool(before)).result, /^Cancelled/);
+    await waitFor(() => status(run.id) === "cancelled");
     await call("board_discard", { run: run.id });
   });
 });

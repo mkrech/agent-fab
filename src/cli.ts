@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "./board/auto.ts";
 import {
-  BOARD_TOOLS, type Confirm, type LabelledBoard, type NewTicket, answerRun, cancelRun, deliverRun, diffSize, discardRun, formatRunLog, formatTicket,
+  BOARD_TOOL_NAMES, type Confirm, type LabelledBoard, type NewTicket, answerRun, cancelRun, deliverRun, diffSize, discardRun, formatRunLog, formatTicket,
   mergeRun, passAction, resumeRun, steerRun, updateRun, withClient, writeTicket,
 } from "./control/board-tools.ts";
 import { questionNotice, watchBoards } from "./control/board-watch.ts";
@@ -42,7 +42,7 @@ interface Common {
 }
 
 /** Shows the boards that run, of one repo or all of them; starts no daemon */
-export type ViewCommand = Common & { name: "status" | "watch"; all: boolean };
+export type ViewCommand = Common & { name: "status" | "watch"; all: boolean; untilEof?: boolean };
 
 /** Talks to the repo's daemon */
 export type DaemonCommand = Common & (
@@ -97,12 +97,13 @@ export function parseCli(args: readonly string[]): CliCommand {
     return { name, ...base(values), ticket: one(positionals, "ticket (e.g. calc/03)"), wait: values.wait };
   }
   if (name === "status" || name === "watch") {
-    const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, all: { type: "boolean", default: false } } });
+    const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, all: { type: "boolean", default: false }, "until-eof": { type: "boolean", default: false } } });
     // the repo as an argument, as agent-fab, serve and stop take it
     const repos = [...positionals, ...(values.repo !== undefined ? [values.repo] : [])];
     if (repos.length > 1) throw new Error(`${name} takes one repo, got ${repos.join(" ")}`);
     if (values.all && repos.length > 0) throw new Error(`${name} takes a repo or --all, not both`);
-    return { name, json: values.json, all: values.all, ...(repos[0] !== undefined ? { repo: repos[0] } : {}) };
+    if (values["until-eof"] && name !== "watch") throw new Error("--until-eof is for watch");
+    return { name, json: values.json, all: values.all, ...(values["until-eof"] ? { untilEof: true } : {}), ...(repos[0] !== undefined ? { repo: repos[0] } : {}) };
   }
   // as the board and the tools write it: #a3d7d8
   const runId = (positionals: string[]) => one(positionals, "run (its id, see agent-fab status)").replace(/^#/, "");
@@ -201,7 +202,7 @@ function parseAct(name: (typeof ACTIONS)[number], args: string[]): CliCommand {
 function forShell(text: string): string {
   return text
     .replace(/\bboard_[a-z_]+/g, (tool) => {
-      if (!BOARD_TOOLS.some((t) => t.name === tool)) return tool;
+      if (!BOARD_TOOL_NAMES.includes(tool)) return tool;
       const command = tool.slice("board_".length).replaceAll("_", "-");
       return `agent-fab ${{ "start-ticket": "start", "create-ticket": "new", "auto-start": "auto" }[command] ?? command}`;
     })

@@ -55,6 +55,8 @@ interface Loaded {
   asked: PermissionRequest[];
   /** The evaluate hook the plugin registered, if any */
   evaluate?: (e: PermissionEvaluation) => void;
+  /** The hook before every tool call, if any */
+  before?: (call: typeof toolCall & { tool: string; input: unknown }) => Promise<void>;
 }
 
 /** Loads the plugin like opencode does; allow: what the user answers to permission prompts */
@@ -66,6 +68,9 @@ async function load(env: Record<string, string> = {}, options?: Record<string, u
     tool: {
       async transform(fn) {
         fn({ add: (tool) => (loaded.tools[tool.name] = tool) });
+      },
+      async hook(_name, callback) {
+        loaded.before = callback;
       },
     },
     permission: {
@@ -89,7 +94,7 @@ async function load(env: Record<string, string> = {}, options?: Record<string, u
   return loaded;
 }
 
-const call = { sessionID: "ses_1", agent: "build", messageID: "msg_1", id: "call_1" };
+const toolCall = { sessionID: "ses_1", agent: "build", messageID: "msg_1", id: "call_1" };
 
 before(async () => {
   process.env.AGENT_FAB_SOCKET_DIR = sockets;
@@ -116,25 +121,25 @@ describe("opencode plugin", () => {
   });
 
   it("board_status shows the running boards and their runs", async () => {
-    const { content } = await (await load()).tools.board_status!.execute({}, call);
+    const { content } = await (await load()).tools.board_status!.execute({}, toolCall);
     assert.match(content, /agent-fab app · .* 1 run\(s\)/);
     assert.match(content, /#abc123 \[Merge\] Work run/);
   });
 
   it("board_status narrows to one run, and names the boards when none matches", async () => {
     const { tools } = await load();
-    assert.match((await tools.board_status!.execute({ run: "#abc123" }, call)).content, /Work run/);
-    assert.match((await tools.board_status!.execute({ board: "nope" }, call)).content, /No running agent-fab matches "nope"\. Running: app/);
+    assert.match((await tools.board_status!.execute({ run: "#abc123" }, toolCall)).content, /Work run/);
+    assert.match((await tools.board_status!.execute({ board: "nope" }, toolCall)).content, /No running agent-fab matches "nope"\. Running: app/);
   });
 
   it("board_answer answers on the board (here refused by it: the run has no question)", async () => {
     const { tools } = await load();
-    await assert.rejects(tools.board_answer!.execute({ run: "abc123", choice: "A" }, call), /Run abc123 has no open question/);
+    await assert.rejects(tools.board_answer!.execute({ run: "abc123", choice: "A" }, toolCall), /Run abc123 has no open question/);
   });
 
   it("asks opencode for permission before writing a ticket, as action agent-fab (then the test board refuses: no git, no backlog)", async () => {
     const { tools, asked } = await load();
-    await assert.rejects(tools.board_create_ticket!.execute({ title: "Power operation", criteria: ["2^10 is 1024"] }, call), /This board has no backlog/);
+    await assert.rejects(tools.board_create_ticket!.execute({ title: "Power operation", criteria: ["2^10 is 1024"] }, toolCall), /This board has no backlog/);
     assert.equal(asked.length, 1);
     assert.deepEqual({ ...asked[0], metadata: undefined }, {
       sessionID: "ses_1",
@@ -151,14 +156,28 @@ describe("opencode plugin", () => {
     const issues = () => (existsSync(join(root, "app", ".scratch")) ? readdirSync(join(root, "app", ".scratch"), { recursive: true }).length : 0);
     const before = issues();
     const { tools } = await load({}, undefined, false);
-    await assert.rejects(tools.board_create_ticket!.execute({ title: "Rejected" }, call), /rejected permission/);
+    await assert.rejects(tools.board_create_ticket!.execute({ title: "Rejected" }, toolCall), /rejected permission/);
     assert.equal(issues(), before);
   });
 
   it("asks nothing for a ticket that cannot start", async () => {
     const { tools, asked } = await load();
-    await assert.rejects(tools.board_start_ticket!.execute({ ticket: "nope/99" }, call), /No ticket nope\/99/);
+    await assert.rejects(tools.board_start_ticket!.execute({ ticket: "nope/99" }, toolCall), /No ticket nope\/99/);
     assert.deepEqual(asked, []);
+  });
+
+  it("asks before a shell command that acts through agent-fab, and stops it on a no", async () => {
+    const { before, asked } = await load();
+    const shell = (hook: typeof before, command: string) => hook!({ ...toolCall, tool: "shell", input: { command } });
+    await shell(before, "cd /tmp &&\n  agent-fab merge abc123 --yes");
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0]!.action, "agent-fab");
+    assert.deepEqual(asked[0]!.resources, ["Run command: cd /tmp && agent-fab merge abc123 --yes"]);
+    assert.deepEqual(asked[0]!.source, { type: "tool", messageID: "msg_1", id: "call_1" });
+    for (const command of ["agent-fab status", "npm test"]) await shell(before, command);
+    for (const input of [undefined, null, { path: "x" }]) await before!({ ...toolCall, tool: "read", input });
+    assert.equal(asked.length, 1);
+    await assert.rejects(shell((await load({}, undefined, false)).before, "agent-fab start 03"), /rejected permission/);
   });
 
   it("turns opencode's default allow for agent-fab into ask, unless the option confirm is false", async () => {
@@ -176,7 +195,8 @@ describe("opencode plugin", () => {
   });
 
   it("registers nothing in opencode sessions that agent-fab started itself", async () => {
-    const { tools, evaluate } = await load({ PI_FAB: "1" }); // the old marker still counts
+    const { tools, evaluate, before } = await load({ PI_FAB: "1" }); // the old marker still counts
+    assert.equal(before, undefined);
     assert.deepEqual(tools, {});
     assert.equal(evaluate, undefined);
   });

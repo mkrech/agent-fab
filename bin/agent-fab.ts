@@ -3,6 +3,7 @@
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
+import { text } from "node:stream/consumers";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Backlog } from "../src/board/backlog.ts";
@@ -14,6 +15,7 @@ import { BoardClient, notListening } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
 import { type StartOptions, boardRunning, startDaemonProcess } from "../src/control/start.ts";
+import { toolCall } from "../src/control/tool-call.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
@@ -327,6 +329,11 @@ async function main(): Promise<number> {
     console.log(HELP);
     return 0;
   }
+  if (args[0] === "tool") {
+    const { output, code } = await toolCall(args.slice(1), await text(process.stdin));
+    console.log(output);
+    return code;
+  }
   let piCommand: string | undefined;
   const envAgent = fabEnv("AGENT") || undefined;
   let flagAgent: string | undefined;
@@ -375,6 +382,10 @@ async function main(): Promise<number> {
     // watch ends when nobody reads it any more; console.log itself ignores that
     const readerGone = new AbortController();
     process.stdout.on("error", () => readerGone.abort());
+    if (cli.untilEof) {
+      for (const end of ["end", "close", "error"]) process.stdin.once(end, () => readerGone.abort());
+      process.stdin.resume();
+    }
     return runView(cli, { io, signal: readerGone.signal, ...(repo ? { repo } : {}) });
   }
 

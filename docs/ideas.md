@@ -336,7 +336,7 @@ Write a test that shows the bug, let a script check that it fails, then fix unti
 
 `agent-fab mcp`: the board tools for every agent that speaks MCP (Claude Code, Codex, Cursor, …), with one line of configuration instead of a plugin per agent.
 
-- **What is there:** the tools are written once in `src/control/board-tools.ts`, with their schemas (`BOARD_TOOLS`), and know nothing of pi or opencode. The server passes them on over stdio; the daemon does the work as before
+- **What is there:** the tools are written once in `src/control/board-tools.ts`, their descriptions and schemas in `plugin-shared/board-tools.ts` (`BOARD_TOOLS`), and know nothing of pi or opencode. The server passes them on over stdio; the daemon does the work as before
 - **Confirming:** every tool that changes something asks the person through a `confirm` function the integration provides. MCP has elicitation for that, but not every client supports it. Without it, such a tool refuses, as it does today in a session that cannot ask; relying on the client's own permission prompt has to be switched on explicitly, since many people allow tools for good
 - **Does not replace the plugins:** the footer, the message about a new question and `/board` in pi and opencode are not tools. MCP would be for the agents that have no plugin
 - **Not for runs:** an agent in a run must not steer the board it runs on; the plugins keep out of runs, and the server has to as well
