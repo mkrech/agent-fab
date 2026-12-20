@@ -109,7 +109,7 @@ export function formatBoardCompact(info: BoardInfo, label: string, runs: RunSumm
   return [head, ...lines, ...backlog].join("\n");
 }
 
-export async function withClient<T>(board: FoundBoard, fn: (c: BoardClient) => Promise<T>): Promise<T> {
+export async function withClient<T>(board: Pick<FoundBoard, "path">, fn: (c: BoardClient) => Promise<T>): Promise<T> {
   const client = await BoardClient.connect(board.path);
   try {
     return await fn(client);

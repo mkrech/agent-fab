@@ -92,7 +92,7 @@ before(async () => {
   writeFileSync(join(repo, "gate.dot"), GATE_WORKFLOW);
   manager = new RunManager({ repo, noGit: true, executors });
   server = await startControlServer(manager, { path: socketPath(repo, sockets) });
-  watch = watchBoards({ onChange: (s) => changes.push(s), onQuestions: (board, runs) => notices.push(questionNotice(board, runs)) }, 50);
+  watch = watchBoards({ onChange: (s) => changes.push(s), onQuestions: (board, runs) => notices.push(questionNotice(board, runs)) }, { intervalMs: 50 });
   const state = await manager.createRun(join(repo, "gate.dot"), "Add rate limiting", { task: "Add rate limiting" });
   runId = state.id;
   await waitFor(() => manager.get(runId)?.state.status === "waiting");

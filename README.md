@@ -113,7 +113,7 @@ The default, the one for work where a mistake is expensive, the one for larger w
 | [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, imports, checks, versions and time budget, models, pi resources |
 | [Pull and merge requests](https://github.com/mkrech/agent-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix |
 | [Autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md) | working through a feature's tickets unattended on a collection branch |
-| [Command line](https://github.com/mkrech/agent-fab/blob/main/docs/command-line.md) | `agent-fab tickets`, `start` and `auto` for scripts and cron, with exit codes and JSON |
+| [Command line](https://github.com/mkrech/agent-fab/blob/main/docs/command-line.md) | `agent-fab tickets`, `start`, `auto`, `status`, `log`, `diff` and `watch` for scripts and cron, with exit codes and JSON |
 | [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets, merging, discarding and cancelling runs from a pi chat |
 | [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) | running stages with opencode, and the opencode plugin: board tools, status line and `/board` in opencode |
 | [Development](https://github.com/mkrech/agent-fab/blob/main/docs/development.md) | architecture, tests, source layout |

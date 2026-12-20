@@ -334,11 +334,11 @@ Write a test that shows the bug, let a script check that it fails, then fix unti
 
 ## Command line: the rest
 
-`agent-fab tickets`, `start` and `auto` are there ([Command line](command-line.md)). What the board can do beyond that, from the shell:
+`agent-fab tickets`, `start` and `auto` are there, and to look at runs `status`, `log`, `diff` and `watch` ([Command line](command-line.md)). What the board can do beyond that, from the shell:
 
 ```
 agent-fab auto-stop | auto-resume | auto-merge | auto-discard [pass]
-agent-fab log | diff | cancel | merge | discard <run>
+agent-fab cancel | merge | discard <run>
 agent-fab answer <run> <option>
 agent-fab new "<title>" --feature calc
 ```

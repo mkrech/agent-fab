@@ -1,6 +1,6 @@
 // Watches every running agent-fab board on this machine (through the control sockets in the socket
 // directory) for a coding agent's UI: what its status line shows, and the questions that are new
-// since the last update. Shared by the pi extension and the opencode plugin.
+// since the last update. Shared by the pi extension, the opencode plugin and agent-fab watch.
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -30,7 +30,26 @@ export interface BoardWatchHandlers {
   onQuestions(board: string, runs: WaitingRun["run"][]): void;
 }
 
+/** A watched board with its runs */
+export interface WatchedBoard {
+  /** Unique among the watched boards (see boardLabels) */
+  name: string;
+  info: BoardInfo;
+  runs: RunSummary[];
+}
+
+export interface WatchOptions {
+  intervalMs?: number;
+  /** Directory of the sockets */
+  dir?: string;
+  /** Watch only the board on this socket */
+  path?: string;
+}
+
 export interface BoardWatch {
+  /** Resolves after the first scan: the boards that ran then are known, with their runs */
+  ready: Promise<void>;
+  boards(): WatchedBoard[];
   summary(): BoardSummary | undefined;
   /** The runs waiting for an answer on all watched boards */
   waiting(): WaitingRun[];
@@ -50,12 +69,15 @@ interface Watched {
   client: BoardClient;
   info: BoardInfo;
   runs: RunSummary[];
+  /** The board sent its runs; until then they are unknown, not none */
+  known: boolean;
 }
 
 const asked = (r: RunSummary): r is WaitingRun["run"] => r.question !== undefined;
 
 /** Scan for boards now and every intervalMs, subscribe to each, report changes and new questions */
-export function watchBoards(handlers: BoardWatchHandlers, intervalMs = SCAN_INTERVAL_MS): BoardWatch {
+export function watchBoards(handlers: BoardWatchHandlers, options: WatchOptions = {}): BoardWatch {
+  const { intervalMs = SCAN_INTERVAL_MS, dir = socketDir() } = options;
   const watched = new Map<string, Watched>();
   const connecting = new Set<string>();
   /** Questions already announced (by question id) */
@@ -77,6 +99,7 @@ export function watchBoards(handlers: BoardWatchHandlers, intervalMs = SCAN_INTE
 
   const onRuns = (w: Watched, runs: RunSummary[]) => {
     w.runs = runs;
+    w.known = true;
     const fresh = runs.filter(asked).filter((r) => !announced.has(r.question.id));
     for (const r of fresh) announced.add(r.question.id);
     if (fresh.length > 0) handlers.onQuestions(labelOf(w), fresh);
@@ -90,13 +113,19 @@ export function watchBoards(handlers: BoardWatchHandlers, intervalMs = SCAN_INTE
       const client = await BoardClient.connect(path);
       if (stopped) return client.close();
       const info = await client.hello();
-      const w: Watched = { client, info, runs: [] };
+      const w: Watched = { client, info, runs: [], known: false };
+      const first = Promise.withResolvers<void>();
       watched.set(path, w);
       client.onClose(() => {
         watched.delete(path);
+        first.resolve();
         if (!stopped) handlers.onChange(summary());
       });
-      await client.subscribe((e) => onRuns(w, e.runs));
+      await client.subscribe((e) => {
+        onRuns(w, e.runs);
+        first.resolve();
+      });
+      await first.promise;
     } catch {
       // not a live board (findBoards cleans up stale sockets)
     } finally {
@@ -104,21 +133,24 @@ export function watchBoards(handlers: BoardWatchHandlers, intervalMs = SCAN_INTE
     }
   };
 
-  const scan = () => {
+  const scan = async (): Promise<void> => {
+    if (options.path !== undefined) return connect(options.path);
     let files: string[];
     try {
-      files = readdirSync(socketDir()).filter((f) => f.endsWith(".sock"));
+      files = readdirSync(dir).filter((f) => f.endsWith(".sock"));
     } catch {
       return;
     }
-    for (const f of files) void connect(join(socketDir(), f));
+    await Promise.all(files.map((f) => connect(join(dir, f))));
   };
 
-  scan();
-  const timer = setInterval(scan, intervalMs);
+  const ready = scan();
+  const timer = setInterval(() => void scan(), intervalMs);
   timer.unref();
 
   return {
+    ready,
+    boards: () => [...watched.values()].filter((w) => w.known).map((w) => ({ name: labelOf(w), info: w.info, runs: w.runs })),
     summary,
     waiting: () => [...watched.values()].flatMap((w) => w.runs.filter(asked).map((run) => ({ board: labelOf(w), run }))),
     stop() {

@@ -10,8 +10,7 @@ import { type BoardConfig, agentMismatch, chooseAgent, readBoardConfig } from ".
 import { LockError } from "../src/board/lock.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { PROJECT_STACKS, type ProjectStack, type Prompter, setupRepo } from "../src/board/setup.ts";
-import { formatPass, shownPasses } from "../src/board/auto.ts";
-import { BoardClient } from "../src/control/client.ts";
+import { BoardClient, notListening } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
 import { type StartOptions, boardRunning, startDaemonProcess } from "../src/control/start.ts";
@@ -25,7 +24,7 @@ import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { validateAgents } from "../src/workflow/validate.ts";
 import { BUILTIN_AGENTS } from "../src/exec/agents.ts";
 import { fabEnv } from "../src/env.ts";
-import { CLI_COMMANDS, type CliCommand, parseCli, runCli } from "../src/cli.ts";
+import { CLI_COMMANDS, type CliCommand, type CliIo, isView, parseCli, runCli, runView } from "../src/cli.ts";
 
 const HELP = `agent-fab – a board that runs your tickets through workflows with a coding agent (pi, opencode)
 
@@ -55,7 +54,14 @@ From the shell, for scripts and cron (the daemon starts on demand):
     --dry-run                      auto: show what it would run, start nothing
     --wait                         start, auto: until it has ended; exit code 0 succeeded, 1 failed
                                    or stopped, 3 a run waits for an answer
-    --json                         the result as JSON on stdout
+  agent-fab log <run>              a run's stages, last agent response and command output
+    --stages <n>                   log: only the last n stages (default 30)
+  agent-fab diff <run>             a run's changes against its base branch
+    --stat                         diff: only their size
+  agent-fab watch                  the runs now and after every change, until ^C (starts no daemon)
+    --all                          status, watch: every board on this machine
+    --json                         the result as JSON on stdout (also status); watch: one line per
+                                   change
     --repo <dir>                   the git repo (default: current directory)
 
 Daemon: it serves the runs on a socket in ~/.agent-fab/boards (AGENT_FAB_SOCKET_DIR), to the
@@ -206,8 +212,6 @@ async function runLocalBoard(manager: RunManager, demo: boolean): Promise<number
   }
 }
 
-const notListening = (err: unknown) => ["ENOENT", "ECONNREFUSED"].includes((err as NodeJS.ErrnoException).code ?? "");
-
 /** Connect to the repo's daemon; start it first if none is running */
 async function connectDaemon(repo: string, options: StartOptions): Promise<RemoteBoard> {
   const connect = () => RemoteBoard.connect(socketPath(repo), { version: VERSION });
@@ -269,26 +273,6 @@ async function stopCommand(repo: string): Promise<number> {
   await closed;
   console.error(`Stopped the agent-fab daemon for ${repo}.`);
   return 0;
-}
-
-async function statusCommand(repo: string): Promise<number> {
-  const client = await daemonClient(repo);
-  if (!client) return 1;
-  try {
-    const info = await client.hello();
-    const runs = await client.list();
-    const since = new Date(info.startedAt).toLocaleString();
-    console.log(`agent-fab ${info.version ?? "?"} daemon for ${info.repo}, PID ${info.pid}, since ${since}${info.agent ? `, agent ${info.agent}` : ""}`);
-    if (info.version !== VERSION) console.log(`  this agent-fab is ${VERSION}: agent-fab stop, then agent-fab, to run it`);
-    if (runs.length === 0) console.log("  no runs");
-    for (const r of runs) console.log(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.question ? `  (waits: ${r.question.title})` : ""}`);
-    const passes = shownPasses(await client.autoList());
-    if (passes.length > 0) console.log("  autopilot:");
-    for (const p of passes) for (const line of formatPass(p)) console.log(`  ${line}`);
-    return 0;
-  } finally {
-    client.close();
-  }
 }
 
 /** The repo for a path argument, or undefined after saying why not */
@@ -353,7 +337,17 @@ async function main(): Promise<number> {
     return runLocalBoard(createDemoManager(), true);
   }
 
-  const command = ["serve", "stop", "status"].includes(rest[0] ?? "") ? rest.shift() : undefined;
+  const io: CliIo = { out: (text) => console.log(text), err: (text) => console.error(text) };
+  if (cli && isView(cli)) {
+    const repo = cli.all ? undefined : await findRepo(cli.repo);
+    if (!cli.all && !repo) return 1;
+    // watch ends when nobody reads it any more; console.log itself ignores that
+    const readerGone = new AbortController();
+    process.stdout.on("error", () => readerGone.abort());
+    return runView(cli, { io, signal: readerGone.signal, ...(repo ? { repo } : {}) });
+  }
+
+  const command = ["serve", "stop"].includes(rest[0] ?? "") ? rest.shift() : undefined;
   if (!cli && rest.length > 1) {
     console.error(`Too many arguments: ${rest.join(" ")} (see agent-fab --help)`);
     return 2;
@@ -363,7 +357,7 @@ async function main(): Promise<number> {
   // --agent, then AGENT_FAB_AGENT, then the repo's .board/config.json, then pi
   let agent: string | undefined;
   let agentFrom = "default";
-  if (command !== "stop" && command !== "status") {
+  if (command !== "stop") {
     let config: BoardConfig;
     try {
       config = readBoardConfig(repo);
@@ -386,7 +380,7 @@ async function main(): Promise<number> {
         await startDaemonProcess(repo, options);
         return BoardClient.connect(socketPath(repo));
       },
-      io: { out: (text) => console.log(text), err: (text) => console.error(text) },
+      io,
       note: (info) =>
         info.version !== VERSION
           ? `the daemon runs agent-fab ${info.version ?? "(older)"}, this is ${VERSION}: agent-fab stop, once no run is active, makes the next command start the new one`
@@ -395,7 +389,6 @@ async function main(): Promise<number> {
   }
   if (command === "serve") return serve(repo, options);
   if (command === "stop") return stopCommand(repo);
-  if (command === "status") return statusCommand(repo);
 
   if (!noDaemon) {
     const board = await connectDaemon(repo, options);

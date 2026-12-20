@@ -205,6 +205,9 @@ export class BoardClient {
   }
 }
 
+/** Did connecting fail because nobody listens on the socket? */
+export const notListening = (err: unknown): boolean => ["ENOENT", "ECONNREFUSED"].includes((err as NodeJS.ErrnoException).code ?? "");
+
 export interface FoundBoard {
   path: string;
   info: BoardInfo;

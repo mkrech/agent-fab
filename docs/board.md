@@ -111,7 +111,7 @@ The runs of a repo live in its daemon, not in the board. `agent-fab` starts the 
 
 | Command | Effect |
 |---|---|
-| `agent-fab status [repo]` | is a daemon running, its version, PID and runs |
+| `agent-fab status [repo]` | is a daemon running, its version, PID and runs (`--all`: of every repo). `log`, `diff` and `watch` show more: [Command line](command-line.md) |
 | `agent-fab stop [repo]` or `Q` on the board | stop the daemon: active runs are saved as interrupted, resume them with `r` |
 | `agent-fab serve [repo]` | run the daemon in the foreground, e.g. in a herdr pane or under launchd (log on stderr) |
 | `agent-fab --no-daemon` | the runs live in the board's process and end when it quits, as before 0.6 (also `AGENT_FAB_DAEMON=0`) |
