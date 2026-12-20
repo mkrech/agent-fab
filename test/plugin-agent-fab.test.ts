@@ -8,7 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { type BoardSummary, actsUnasked, callTool, watchBoards } from "../plugin-shared/agent-fab.ts";
 import { BOARD_TOOLS } from "../plugin-shared/board-tools.ts";
 import { RunManager } from "../src/board/manager.ts";
-import { CLI_COMMANDS } from "../src/cli.ts";
+import { CLI_COMMANDS, commandOfTool } from "../src/cli.ts";
 import { BOARD_TOOL_NAMES } from "../src/control/board-tools.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, resolveAnswer, startControlServer } from "../src/control/server.ts";
@@ -78,6 +78,8 @@ after(async () => {
 describe("callTool", () => {
   it("has a description for every tool there is, and no other", () => {
     assert.deepEqual(BOARD_TOOLS.map((t) => t.name).sort(), [...BOARD_TOOL_NAMES].sort());
+    // each has its command in the shell, under the name the texts there give it
+    for (const name of BOARD_TOOL_NAMES) assert.ok((CLI_COMMANDS as readonly string[]).includes(commandOfTool(name)), name);
   });
 
   it("does nothing on a no, and what was asked on a yes", async () => {

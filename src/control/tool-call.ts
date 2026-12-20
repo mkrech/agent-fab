@@ -33,7 +33,9 @@ export interface ToolInput {
 /** On stdout: the result, a question to ask first (with what to tell the model after a no), or an error */
 export type ToolOutput = { format: number; notes?: string[] } & ({ result: string } | { question: ToolQuestion; declined: string } | { error: string });
 
-const same = (a: ToolQuestion, b: ToolQuestion | undefined) => b !== undefined && a.title === b.title && (a.about ?? a.message) === (b.about ?? b.message);
+/** Whether the person said yes to this question: told by about where it has one, else by its text */
+const isAgreed = (question: ToolQuestion, agreed: ToolQuestion | undefined) =>
+  agreed !== undefined && question.title === agreed.title && (question.about ?? question.message) === (agreed.about ?? agreed.message);
 
 export async function toolCall(args: readonly string[], input: string): Promise<{ output: string; code: number }> {
   const notes: string[] = [];
@@ -45,15 +47,15 @@ export async function toolCall(args: readonly string[], input: string): Promise<
     if (args.length !== 1) throw new Error("tool takes the name of one board tool, and its call as JSON on stdin");
     if (startedByFab()) throw new Error("The agent of a run cannot use the board it runs on");
     const { params = {}, cwd, canAsk, agreed } = (input.trim() ? JSON.parse(input) : {}) as ToolInput;
-    let open: ToolQuestion | undefined;
+    let unanswered: ToolQuestion | undefined;
     const confirm: Confirm = async (title, message, about) => {
       const question = { title, message, ...(about !== undefined ? { about } : {}) };
-      if (same(question, agreed)) return true;
-      open = question;
+      if (isAgreed(question, agreed)) return true;
+      unanswered = question;
       return false;
     };
     const text = await runBoardTool(args[0]!, params, cwd === undefined ? undefined : { cwd, notify: (note) => void notes.push(note) }, canAsk ? confirm : undefined);
-    return answer(open ? { question: open, declined: text } : { result: text });
+    return answer(unanswered ? { question: unanswered, declined: text } : { result: text });
   } catch (err) {
     return answer({ error: (err as Error).message });
   }

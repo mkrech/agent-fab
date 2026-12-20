@@ -122,6 +122,13 @@ export function parseShortstat(text: string): DiffStat {
   };
 }
 
+/** The output of git diff --stat --patch: its size, and the patch without the --stat before it */
+export function splitPatch(text: string): { size: DiffStat; patch: string } {
+  const at = text.search(/^diff --git /m);
+  const stat = at === -1 ? text : text.slice(0, at);
+  return { size: parseShortstat(stat.trimEnd().split("\n").at(-1)!), patch: at === -1 ? "" : text.slice(at) };
+}
+
 /** Diff of the worktree (including uncommitted changes) against the base branch */
 export async function diffStat(worktree: string, base: string): Promise<DiffStat> {
   const mergeBase = (await git(worktree, ["merge-base", base, "HEAD"])).trim();

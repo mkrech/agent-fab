@@ -12,14 +12,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "./board/auto.ts";
 import {
-  BOARD_TOOL_NAMES, type Confirm, type LabelledBoard, type NewTicket, answerRun, cancelRun, deliverRun, diffSize, discardRun, formatRunLog, formatTicket,
+  BOARD_TOOL_NAMES, type Confirm, type LabelledBoard, type NewTicket, answerRun, cancelRun, deliverRun, diffSize, discardRun, formatBoardCompact, formatRunLog, formatTicket,
   mergeRun, passAction, resumeRun, steerRun, updateRun, withClient, writeTicket,
 } from "./control/board-tools.ts";
-import { questionNotice, watchBoards } from "./control/board-watch.ts";
+import { watchBoards } from "./control/board-watch.ts";
 import { BoardClient, type FoundBoard, NoAnswerError, findBoards, notListening } from "./control/client.ts";
 import { type BoardInfo, type RunSummary, type TicketSummary, boardLabels, socketPath } from "./control/protocol.ts";
 import { startedByFab } from "./env.ts";
-import { parseShortstat } from "./exec/git.ts";
+import { splitPatch } from "./exec/git.ts";
 import { VERSION } from "./version.ts";
 
 const RUN_ACTIONS = ["merge", "deliver", "discard", "cancel", "update", "resume"] as const;
@@ -198,14 +198,16 @@ function parseAct(name: (typeof ACTIONS)[number], args: string[]): CliCommand {
   }
 }
 
+/** Commands that are not called like their board tool */
+const RENAMED: Record<string, string> = { board_start_ticket: "start", board_create_ticket: "new", board_auto_start: "auto" };
+
+/** The command that does what a board tool does: board_auto_stop is auto-stop */
+export const commandOfTool = (tool: string): string => RENAMED[tool] ?? tool.slice("board_".length).replaceAll("_", "-");
+
 /** The texts of the board tools are written for an agent: name the commands instead of the tools */
 function forShell(text: string): string {
   return text
-    .replace(/\bboard_[a-z_]+/g, (tool) => {
-      if (!BOARD_TOOL_NAMES.includes(tool)) return tool;
-      const command = tool.slice("board_".length).replaceAll("_", "-");
-      return `agent-fab ${{ "start-ticket": "start", "create-ticket": "new", "auto-start": "auto" }[command] ?? command}`;
-    })
+    .replace(/\bboard_[a-z_]+/g, (tool) => (BOARD_TOOL_NAMES.includes(tool) ? `agent-fab ${commandOfTool(tool)}` : tool))
     .replace(" Ask the user which one and pass it as pass.", " Name one.");
 }
 
@@ -373,17 +375,14 @@ async function watchRuns(command: ViewCommand, options: ViewOptions): Promise<nu
   if (startedByFab()) throw new Error(NOT_FOR_RUNS);
   let last: string | undefined;
   const show = () => {
-    const sum = boards.summary();
-    const line = command.json
-      ? JSON.stringify({ format: JSON_FORMAT, boards: boards.boards() })
-      : sum ? `${sum.where}: ${sum.running} running, ${sum.waiting} waiting` : `No agent-fab runs${command.all ? "" : ` for ${options.repo}`}; waiting for one`;
-    if (line !== last) io.out(line);
-    last = line;
+    const now = boards.boards();
+    const text = command.json
+      ? JSON.stringify({ format: JSON_FORMAT, boards: now })
+      : now.map((b) => formatBoardCompact(b.info, b.name, b.runs)).join("\n") || `No agent-fab runs${command.all ? "" : ` for ${options.repo}`}; waiting for one`;
+    if (text !== last) io.out(text);
+    last = text;
   };
-  const boards = watchBoards(
-    { onChange: show, onQuestions: (name, runs) => void (command.json || io.out(questionNotice(name, runs))) },
-    { ...(command.all ? {} : { path: socketOf(options) }), ...(options.dir !== undefined ? { dir: options.dir } : {}) },
-  );
+  const boards = watchBoards(show, { ...(command.all ? {} : { path: socketOf(options) }), ...(options.dir !== undefined ? { dir: options.dir } : {}) });
   // what watches the boards does not keep the process alive
   const alive = setInterval(() => {}, 60_000);
   try {
@@ -441,15 +440,14 @@ export async function runCli(
       if (!run) throw new Error(`Run ${command.run} not found`);
       if (run.worktreeGone) throw new Error(`The worktree of run ${run.id} is gone, and its changes with it`);
       if (!info.daemon) throw new Error("This board runs without a daemon (agent-fab --no-daemon): look at the diff on the board itself");
-      const diff = await client.call<string>("diff", run.id, !command.stat);
-      // counted from the patch, whose --stat comes first: run.diff is counted on the side and may be behind
-      const size = parseShortstat(diff.split(/^diff --git /m, 1)[0]!.trimEnd().split("\n").at(-1)!);
-      if (command.json) json({ run, size, ...(command.stat ? {} : { diff }) });
+      // counted from the diff itself: run.diff is counted on the side and may be behind
+      const { size, patch } = splitPatch(await client.call<string>("diff", run.id, !command.stat));
+      if (command.json) json({ run, size, ...(command.stat ? {} : { diff: patch }) });
       else if (command.stat) io.out(diffSize(size));
       else {
         // the patch alone on stdout, for git apply and pagers
         io.err(`${run.title} against ${run.baseBranch ?? "its base branch"}: ${diffSize(size)}`);
-        if (diff.trim() !== "") io.out(diff.replace(/\n$/, ""));
+        if (patch) io.out(patch.replace(/\n$/, ""));
       }
       return EXIT.ok;
     }

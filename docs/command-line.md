@@ -10,7 +10,7 @@ The board from the shell, for scripts, cron and agents without a plugin. The com
 | `agent-fab status [repo]` | the repo's daemon, its runs and the autopilot |
 | `agent-fab log <run>` | a run's stages, the last agent response and the last command output |
 | `agent-fab diff <run>` | a run's changes against its base branch, as a patch for `git apply` (binary files included); whose they are and their size go to stderr |
-| `agent-fab watch [repo]` | the runs now and after every change, until `^C`; also from before the daemon starts until after it stopped |
+| `agent-fab watch [repo]` | the runs now and after every change, a line for each with its question, until `^C`; also from before the daemon starts until after it stopped |
 
 What acts on a run, a pass or the backlog asks first:
 
@@ -85,7 +85,7 @@ A program that asks the person itself runs the command twice: with `--dry-run --
 - **`boards`** is empty when none runs. `name` tells repos with the same name apart
 - **`runs`** are the board's runs, with `status`, `node` and, while one waits, its `question`
 - **`autopilot`** only comes with `status`
-- **`watch --until-eof`** also ends with its stdin, so it does not outlive the program that started it
+- **`watch`** ends when nobody reads its output any more, at the next change. With `--until-eof` it also ends with its stdin, so it does not outlive the program that started it
 - **Every line of `watch` has all of it**, not what changed: keep the last one. A change can be as small as a run's tokens, at most four lines a second per board
 
 ## At a fixed time
@@ -112,6 +112,8 @@ echo '{"params":{"run":"a3d7d8"},"canAsk":true}' | agent-fab tool board_merge
 
 - **stdin:** `params` of the tool; `cwd`, where the agent runs (the daemon of that repo is started when needed); `canAsk`, whether somebody can be asked; `agreed`, see below
 - **stdout:** `format` (1), and one of `result` (the text for the model), `error` (exit code 1) or `question`; `notes` are for the person, such as that the daemon was started
-- **What changes something takes two calls.** The first gives a `question` (`title`, `message`) and does nothing. The plugin asks the person, and after a yes calls again with the whole `question` as `agreed`. If it is another question by then, that one comes back instead. `declined` is what to tell the model after a no
+- **What changes something takes two calls.** The first gives a `question` (`title`, `message`, sometimes `about`) and does nothing. The plugin asks the person, and after a yes calls again with the whole `question` as `agreed`, `about` included: it tells which question it was where the text can change meanwhile. If it is another question by then, that one comes back instead. `declined` is what to tell the model after a no
+
+Two parameters are for the plugins' own dialogs and not among those the model sees: `compact` of `board_status` (a line per run, for `/board`) and `question` of `board_answer` (the id of the question that was answered; a newer one is refused).
 
 For scripts the commands above are the better choice: their output is made to be read on.

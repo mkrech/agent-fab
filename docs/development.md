@@ -36,7 +36,7 @@ node scripts/e2e.ts         # a ticket with quick-ticket and real pi in a throwa
 | `src/tui/` | the board without a screen: state, keys, and every view as lines of text with colours (list, details, ticket, dialogs, Markdown); plain TypeScript, tested on Node |
 | `src/ui/` | the screen, drawn with [OpenTUI](https://opentui.com): shows what `src/tui/` draws, and the live log and diffs with OpenTUI's own elements; keys, mouse, pasted text. A process of its own on Node with `node:ffi`, which talks to the daemon through the control socket; tested in `test/ui/` |
 | `src/ui-process.ts` | starts the board's process (Node with FFI; OpenTUI's library for musl where there is no glibc), passes signals on and restores the terminal if that process dies |
-| `src/control/` | control socket: protocol, server (in the process with the runs), client |
+| `src/control/` | control socket: protocol, server (in the process with the runs), client; and what the board tools do (`board-tools.ts`), for the command line and for `agent-fab tool` (`tool-call.ts`) |
 | `bin/agent-fab.js` | the `agent-fab` command: runs `dist/` when installed from npm (Node strips no types under `node_modules`), the sources in a checkout |
 | `extension/` | pi extension: `board_status`, `board_answer`, `board_start_ticket`, `board_create_ticket`, `board_merge`, `board_discard`, `board_cancel`, `board_diff`, `board_log`, `board_update`, `board_resume`, `board_steer`, `board_deliver`, `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_deliver`, `board_auto_discard`, `/board`, footer and notifications |
 | `scripts/new-repo.sh` | older script version of `agent-fab init --yes` for a checkout (`scripts/new-repo.sh ~/calc --python`) |

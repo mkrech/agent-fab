@@ -62,6 +62,7 @@ From the shell, for scripts and cron (the daemon starts on demand):
     --stat                         diff: only their size
   agent-fab watch                  the runs now and after every change, until ^C (starts no daemon)
     --all                          status, watch: every board on this machine
+    --until-eof                    watch: end with its stdin, too (for a program that starts it)
     --json                         the result as JSON on stdout (also status); watch: one line per
                                    change
     --repo <dir>                   the git repo (default: current directory)

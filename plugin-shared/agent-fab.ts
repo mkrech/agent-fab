@@ -11,8 +11,9 @@ import { fileURLToPath } from "node:url";
 /** The command of the package this plugin belongs to */
 const BIN = fileURLToPath(new URL("../bin/agent-fab.js", import.meta.url));
 
-/** The JSON of agent-fab tool and agent-fab watch that is understood here */
-const FORMAT = 1;
+/** The JSON that is understood here: of agent-fab tool, and of agent-fab watch. Each counts on its own */
+const TOOL_FORMAT = 1;
+const WATCH_FORMAT = 1;
 
 /** An agent of a run was started by agent-fab: it must not control the board it runs on */
 export const startedByFab = (): boolean => process.env.AGENT_FAB === "1" || process.env.PI_FAB === "1";
@@ -33,6 +34,8 @@ function agentFab(args: string[], signal?: AbortSignal) {
 interface Question {
   title: string;
   message: string;
+  /** Tells agent-fab which question it was when the text alone does not; goes back to it as it came */
+  about?: string;
 }
 
 type Output = { format: number; notes?: string[]; result?: string; question?: Question; declined?: string; error?: string };
@@ -63,7 +66,7 @@ function toolOnce(name: string, input: object, signal: AbortSignal | undefined):
         // no JSON: it did not get as far, e.g. the Node is too old
       }
       if (!output) reject(new Error(err.trim() || out.trim() || `agent-fab ended with code ${code}`));
-      else if (output.format !== FORMAT) reject(new Error(`agent-fab speaks format ${output.format}, this plugin ${FORMAT}: update agent-fab and the plugin together`));
+      else if (output.format !== TOOL_FORMAT) reject(new Error(`agent-fab speaks format ${output.format}, this plugin ${TOOL_FORMAT}: update agent-fab and the plugin together`));
       else resolve(output);
     });
     child.stdin.end(JSON.stringify(input));
@@ -167,7 +170,7 @@ export function watchBoards(handlers: WatchHandlers): BoardWatch {
     } catch {
       return;
     }
-    if (stopped || now.format !== FORMAT) return;
+    if (stopped || now.format !== WATCH_FORMAT) return;
     waiting = now.boards.flatMap(({ name, runs }) => runs.filter(asking).map((run) => ({ board: name, run })));
     for (const { name, runs } of now.boards) {
       const fresh = runs.filter(asking).filter((r) => !announced.has(r.question.id));
@@ -249,14 +252,15 @@ export function actsUnasked(command: string): boolean {
     // also inside quotes: where a quote ends is a guess when the whole call is in one (sh -c '…')
     if (looseWords(args!).some((w) => w === "--yes" || w === "-y")) return true;
     const plain = args!.replace(REDIRECT, " ");
-    if (startsOrStops(looseWords(plain)) || startsOrStops((plain.match(WORD) ?? []).map((w) => w.replace(/["'\\]/g, "")))) return true;
+    if (namesUnasked(looseWords(plain)) || namesUnasked((plain.match(WORD) ?? []).map((w) => w.replace(/["'\\]/g, "")))) return true;
   }
   return false;
 }
 
 const looseWords = (text: string): string[] => text.split(/[\s"'\\;&|<>()`]+/).filter(Boolean);
 
-function startsOrStops(words: string[]): boolean {
+/** Whether the command in these arguments is one that acts without asking */
+function namesUnasked(words: string[]): boolean {
   const name = words.find((w, i) => !w.startsWith("-") && !WITH_VALUE.has(words[i - 1] ?? ""));
   return name !== undefined && UNASKED.has(name) && !(name === "auto" && words.includes("--dry-run"));
 }

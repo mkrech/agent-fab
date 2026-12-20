@@ -331,6 +331,7 @@ describe("agent-fab status, log, diff and watch", () => {
     assert.match(diff.err, /against main: 1 file\(s\)/);
     // resolve.sh set the ticket's status in the worktree
     assert.match(diff.out, /^\+.*resolved/m);
+    assert.match(diff.out, /^diff --git /);
     const patch = join(root, "run.patch");
     writeFileSync(patch, `${diff.out}\n`);
     git(repo, "apply", "--check", patch);
@@ -405,8 +406,7 @@ describe("agent-fab status, log, diff and watch", () => {
     const json = JSON.parse((await watchOnce("--json"))[0]!) as Shown;
     assert.equal(json.boards[0]!.runs[0]!.question?.title, "Go on?");
     const text = await watchOnce();
-    assert.match(text[0]!, /^agent-fab app #\w+ waits: Go on\? /);
-    assert.equal(text[1], "app: 0 running, 1 waiting");
+    assert.match(text[0]!, /^agent-fab app · .* · 1 run\(s\), 0 running, 1 waiting\n {2}\? #\w+ .*Ticket 01: Go on\? {2}Yes$/);
   });
 
   it("ends watch when its reader is gone", { timeout: 60_000 }, async () => {

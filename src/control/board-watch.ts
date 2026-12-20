@@ -1,6 +1,5 @@
 // Watches every running agent-fab board on this machine (through the control sockets in the socket
-// directory) for a coding agent's UI: what its status line shows, and the questions that are new
-// since the last update. For agent-fab watch, which the plugins read.
+// directory). For agent-fab watch, which the plugins read.
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -8,27 +7,6 @@ import { BoardClient } from "./client.ts";
 import { type BoardInfo, type RunSummary, boardLabels, socketDir } from "./protocol.ts";
 
 export const SCAN_INTERVAL_MS = 3000;
-
-/** What a status line shows; undefined while no board runs */
-export interface BoardSummary {
-  /** The board's name when one runs, else "<n> boards" */
-  where: string;
-  running: number;
-  waiting: number;
-}
-
-/** A run whose question waits for an answer, with the name of its board */
-export interface WaitingRun {
-  board: string;
-  run: RunSummary & { question: NonNullable<RunSummary["question"]> };
-}
-
-export interface BoardWatchHandlers {
-  /** The boards or their runs changed */
-  onChange(summary: BoardSummary | undefined): void;
-  /** Questions that are new since the last update of one board */
-  onQuestions(board: string, runs: WaitingRun["run"][]): void;
-}
 
 /** A watched board with its runs */
 export interface WatchedBoard {
@@ -39,7 +17,6 @@ export interface WatchedBoard {
 }
 
 export interface WatchOptions {
-  intervalMs?: number;
   /** Directory of the sockets */
   dir?: string;
   /** Watch only the board on this socket */
@@ -50,17 +27,7 @@ export interface BoardWatch {
   /** Resolves after the first scan: the boards that ran then are known, with their runs */
   ready: Promise<void>;
   boards(): WatchedBoard[];
-  summary(): BoardSummary | undefined;
   stop(): void;
-}
-
-/** "agent-fab app #a3d7d8 waits: Accept plan? (Add login)" or a list for several */
-export function questionNotice(board: string, runs: WaitingRun["run"][]): string {
-  if (runs.length === 1) {
-    const r = runs[0]!;
-    return `agent-fab ${board} #${r.id} waits: ${r.question.title} (${r.title})`;
-  }
-  return `agent-fab ${board}: ${runs.length} questions wait: ${runs.map((r) => `#${r.id} ${r.question.title} (${r.title})`).join("; ")}`;
 }
 
 interface Watched {
@@ -71,37 +38,20 @@ interface Watched {
   known: boolean;
 }
 
-const asked = (r: RunSummary): r is WaitingRun["run"] => r.question !== undefined;
-
-/** Scan for boards now and every intervalMs, subscribe to each, report changes and new questions */
-export function watchBoards(handlers: BoardWatchHandlers, options: WatchOptions = {}): BoardWatch {
-  const { intervalMs = SCAN_INTERVAL_MS, dir = socketDir() } = options;
+/** Scan for boards now and every SCAN_INTERVAL_MS, subscribe to each; onChange when they or their runs changed */
+export function watchBoards(onChange: () => void, options: WatchOptions = {}): BoardWatch {
+  const { dir = socketDir() } = options;
   const watched = new Map<string, Watched>();
   const connecting = new Set<string>();
-  /** Questions already announced (by question id) */
-  const announced = new Set<string>();
   let stopped = false;
 
   /** Names of the watched boards, unique among them (see boardLabels) */
   const labelOf = (w: Watched): string => boardLabels([...watched.values()].map((x) => x.info)).get(w.info.repo) ?? w.info.repoName;
 
-  const summary = (): BoardSummary | undefined => {
-    if (watched.size === 0) return undefined;
-    const all = [...watched.values()].flatMap((w) => w.runs);
-    return {
-      where: watched.size === 1 ? labelOf([...watched.values()][0]!) : `${watched.size} boards`,
-      running: all.filter((r) => r.status === "running").length,
-      waiting: all.filter((r) => r.status === "waiting").length,
-    };
-  };
-
   const onRuns = (w: Watched, runs: RunSummary[]) => {
     w.runs = runs;
     w.known = true;
-    const fresh = runs.filter(asked).filter((r) => !announced.has(r.question.id));
-    for (const r of fresh) announced.add(r.question.id);
-    if (fresh.length > 0) handlers.onQuestions(labelOf(w), fresh);
-    handlers.onChange(summary());
+    onChange();
   };
 
   const connect = async (path: string) => {
@@ -117,7 +67,7 @@ export function watchBoards(handlers: BoardWatchHandlers, options: WatchOptions 
       client.onClose(() => {
         watched.delete(path);
         first.resolve();
-        if (!stopped) handlers.onChange(summary());
+        if (!stopped) onChange();
       });
       await client.subscribe((e) => {
         onRuns(w, e.runs);
@@ -143,13 +93,12 @@ export function watchBoards(handlers: BoardWatchHandlers, options: WatchOptions 
   };
 
   const ready = scan();
-  const timer = setInterval(() => void scan(), intervalMs);
+  const timer = setInterval(() => void scan(), SCAN_INTERVAL_MS);
   timer.unref();
 
   return {
     ready,
     boards: () => [...watched.values()].filter((w) => w.known).map((w) => ({ name: labelOf(w), info: w.info, runs: w.runs })),
-    summary,
     stop() {
       stopped = true;
       clearInterval(timer);
