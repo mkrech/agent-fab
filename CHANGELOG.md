@@ -12,6 +12,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 - Changed: when what pi or opencode asked about changed before the yes (the run waits with a newer question), they ask again instead of failing
 - Fixed: an answer given in opencode's `/board` no longer goes to a newer question of the run that came up while the dialog was open
 - Changed: `agent-fab status` also shows a board that runs without a daemon (`--no-daemon`), instead of only saying that it is open
+- Fixed: `D` on the board and `board_diff` show git's own diff when git is set up with an external diff program (`diff.external`)
 
 ## [0.19.1] - 2026-12-18
 

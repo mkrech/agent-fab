@@ -441,7 +441,7 @@ export async function runCli(
       if (!run) throw new Error(`Run ${command.run} not found`);
       if (run.worktreeGone) throw new Error(`The worktree of run ${run.id} is gone, and its changes with it`);
       if (!info.daemon) throw new Error("This board runs without a daemon (agent-fab --no-daemon): look at the diff on the board itself");
-      const diff = await client.call<string>("diff", run.id);
+      const diff = await client.call<string>("diff", run.id, !command.stat);
       // counted from the patch, whose --stat comes first: run.diff is counted on the side and may be behind
       const size = parseShortstat(diff.split(/^diff --git /m, 1)[0]!.trimEnd().split("\n").at(-1)!);
       if (command.json) json({ run, size, ...(command.stat ? {} : { diff }) });

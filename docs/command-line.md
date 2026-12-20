@@ -9,7 +9,7 @@ The board from the shell, for scripts, cron and agents without a plugin. The com
 | `agent-fab auto <feature>` | start the [autopilot](autopilot.md) over the ready tickets of a feature, like `A` |
 | `agent-fab status [repo]` | the repo's daemon, its runs and the autopilot |
 | `agent-fab log <run>` | a run's stages, the last agent response and the last command output |
-| `agent-fab diff <run>` | a run's changes against its base branch, as a patch; whose they are and their size go to stderr |
+| `agent-fab diff <run>` | a run's changes against its base branch, as a patch for `git apply` (binary files included); whose they are and their size go to stderr |
 | `agent-fab watch [repo]` | the runs now and after every change, until `^C`; also from before the daemon starts until after it stopped |
 
 What acts on a run, a pass or the backlog asks first:

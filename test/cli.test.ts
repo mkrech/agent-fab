@@ -344,6 +344,30 @@ describe("agent-fab status, log, diff and watch", () => {
     await assert.rejects(run("diff", id), /worktree .* is gone/);
   });
 
+  it("gives a patch that git apply takes, also with binary files and whatever the git config says", async () => {
+    const { run, id, repo, root, daemon } = await finished();
+    const worktree = daemon.manager.get(id)!.state.worktree;
+    writeFileSync(join(worktree, "logo.png"), Buffer.from([0, 1, 2, 255]));
+    writeFileSync(join(worktree, "notes.txt"), "one\n");
+    writeFileSync(join(worktree, ".gitattributes"), "*.txt diff=shout\n");
+    git(worktree, "add", "-A");
+    const patch = join(root, "run.patch");
+    for (const [key, value] of [["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"], ["diff.external", "echo"], ["diff.shout.textconv", "wc -c"]] as const) {
+      git(repo, "config", key, value);
+      const diff = await run("diff", id);
+      assert.match(diff.err, /: 4 file\(s\), /, key);
+      writeFileSync(patch, `${diff.out}\n`);
+      git(repo, "apply", "--check", patch);
+      assert.match((await run("diff", id, "--stat")).out, /^4 file\(s\), /, key);
+      git(repo, "config", "--unset", key);
+    }
+    git(repo, "apply", patch);
+    assert.deepEqual([...readFileSync(join(repo, "logo.png"))], [0, 1, 2, 255]);
+    assert.equal(readFileSync(join(repo, "notes.txt"), "utf8"), "one\n");
+    // what the board shows is for reading
+    assert.match(await daemon.manager.diff(id), /^Binary files .*logo\.png differ$/m);
+  });
+
   it("watches from before the daemon runs until after it stopped, a line of JSON per change", async () => {
     const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
     roots.push(root);

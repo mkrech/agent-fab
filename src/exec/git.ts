@@ -156,9 +156,16 @@ export function hasCommittedChangesSync(worktree: string, base: string): boolean
   }
 }
 
-export async function diffText(worktree: string, base: string): Promise<string> {
+/** What git apply needs, whatever the user's git config says: binary files in full, the usual a/ and b/ */
+const FOR_APPLY = ["--binary", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/**
+ * The changes of the worktree against the base branch, their --stat first. To read, or with forApply as
+ * a patch that git apply takes (a changed binary file is in it in full, which nobody wants to read).
+ */
+export async function diffText(worktree: string, base: string, forApply = false): Promise<string> {
   const mergeBase = (await git(worktree, ["merge-base", base, "HEAD"])).trim();
-  return git(worktree, ["diff", "--stat", "--patch", "--no-color", mergeBase]);
+  return git(worktree, ["diff", "--stat", "--patch", "--no-color", "--no-ext-diff", ...(forApply ? FOR_APPLY : []), mergeBase]);
 }
 
 /**
