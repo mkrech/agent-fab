@@ -2,6 +2,18 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+- Added: look at runs from the shell: `agent-fab log <run>` shows a run's stages and last output, `agent-fab diff <run>` gives its changes as a patch, and `agent-fab watch` shows the runs after every change
+- Added: `agent-fab status` takes `--json`, and `--all` for every board on this machine (`watch` too). See docs/command-line.md
+- Added: act on runs from the shell: `agent-fab merge`, `update`, `deliver`, `discard`, `cancel`, `resume`, `answer` and `steer`, `agent-fab new` for a ticket, and `agent-fab auto-stop`, `auto-resume`, `auto-merge`, `auto-deliver` and `auto-discard` for a pass. They ask first; without a terminal they need `--yes`. `--dry-run` shows the question
+- Added: the pi extension and the opencode plugin ask before the model runs an `agent-fab` command in the shell that would act without a question (`start`, `auto`, `stop`, or anything with `--yes`), and block it where nobody can be asked
+- Changed: the pi extension and the opencode plugin reach agent-fab only through its command, not through its sources any more. The tools, their questions, the status line and `/board` stay as they are; each session has one more process for the status line (about 100 MB), and opencode needs `node` on its `PATH`
+- Changed: when what pi or opencode asked about changed before the yes (the run waits with a newer question), they ask again instead of failing
+- Fixed: an answer given in opencode's `/board` no longer goes to a newer question of the run that came up while the dialog was open
+- Changed: `agent-fab status` also shows a board that runs without a daemon (`--no-daemon`), instead of only saying that it is open
+- Fixed: `D` on the board and `board_diff` show git's own diff when git is set up with an external diff program (`diff.external`)
+
 ## [0.19.1] - 2026-12-18
 
 - Fixed: the list scrolls only when the selected line goes past the top or the bottom of the screen; going back up no longer drags the list along

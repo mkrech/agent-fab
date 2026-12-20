@@ -793,12 +793,13 @@ export class RunManager implements Board {
     return next;
   }
 
-  async diff(id: string): Promise<string> {
+  /** A run's changes against its base branch; forApply: as a patch for git apply */
+  async diff(id: string, forApply = false): Promise<string> {
     const run = this.runs.get(id);
     if (!run) return "";
     if (this.options.noGit) return "(demo: no git)";
     if (!existsSync(run.state.worktree)) return "(worktree no longer exists)";
-    return gitOps.diffText(run.state.worktree, run.state.baseBranch);
+    return gitOps.diffText(run.state.worktree, run.state.baseBranch, forApply);
   }
 
   /** Merge the run branch into the base branch and remove the worktree along with the branch */

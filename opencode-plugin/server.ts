@@ -12,13 +12,15 @@
 //   board_resume         tool: resume an interrupted or cancelled run, after the user allows it
 //   board_steer          tool: send a running agent a message (now or as follow-up), after the user allows it
 //   board_deliver        tool: deliver a finished run as a pull/merge request, after the user allows it
-// Boards are found through their control sockets (src/control/), so any agent-fab started anywhere on
-// this machine is reachable. When opencode runs in a repo set up for agent-fab (it has .board/) whose
+//   board_auto_*         tools: the autopilot, after the user allows it
+// All of it goes through the agent-fab command (plugin-shared/agent-fab.ts), so any agent-fab started
+// anywhere on this machine is reachable. When opencode runs in a repo set up for agent-fab (it has .board/) whose
 // daemon is not running, the tools start it first (AGENT_FAB_AUTOSTART=0 turns that off).
 //
 // Answering, starting, creating, merging, discarding, cancelling, updating, resuming, steering and delivering ask through opencode's permissions (action "agent-fab"). opencode allows any
 // action by default, so the plugin turns that allow into ask; with the plugin option
 // { "confirm": false } it keeps opencode's decision (then a permission rule for "agent-fab" decides).
+// A shell command of the model that would change something through agent-fab asks the same way.
 //
 // The package exports it ("." and "./tui" for tui.tsx), so opencode.json loads it from npm with
 // { "plugins": ["agent-fab"] }, from a checkout with its path, and with options as
@@ -26,8 +28,8 @@
 // The plugin needs nothing from @opencode/plugin: Plugin.define only returns its argument, and the
 // few context fields used here are typed below.
 
-import { BOARD_TOOLS, type Confirm } from "../src/control/board-tools.ts";
-import { startedByFab } from "../src/env.ts";
+import { actsUnasked, callTool, startedByFab } from "../plugin-shared/agent-fab.ts";
+import { BOARD_TOOLS } from "../plugin-shared/board-tools.ts";
 
 /** The permission action of the board tools that change something (all but board_status, board_diff and board_log) */
 export const PERMISSION_ACTION = "agent-fab";
@@ -38,6 +40,8 @@ export interface OpencodeContext {
   readonly options?: Record<string, unknown>;
   readonly tool: {
     transform(fn: (editor: { add(tool: OpencodeTool): void }) => void): Promise<unknown>;
+    /** Before a tool of the model runs, opencode's own included; a rejection fails that call */
+    hook(name: "execute.before", callback: (call: ToolCall & { readonly tool: string; readonly input: unknown }) => Promise<void>): Promise<unknown>;
   };
   readonly permission: {
     /** Asks the user when the rules say ask; resolves when allowed, rejects when not (rethrow that) */
@@ -77,16 +81,15 @@ export interface OpencodeTool {
 }
 
 /** Asks for permission to act on the board, for one tool call */
-type Permit = (call: ToolCall) => Confirm;
+type Permit = (call: ToolCall) => (title: string, message: string) => Promise<boolean>;
 
-/** The board tools for opencode (src/control/board-tools.ts); the daemon of the repo in directory starts when needed */
+/** The board tools for opencode (plugin-shared/board-tools.ts); the daemon of the repo in directory starts when needed */
 export function boardTools(directory: string, permit: Permit): OpencodeTool[] {
-  const here = { cwd: directory };
   return BOARD_TOOLS.map((tool) => ({
     name: tool.name,
     description: [tool.description, ...tool.guidelines].join(" "),
     input: tool.parameters,
-    execute: async (input, call) => ({ content: await tool.run(input as never, here, permit(call)) }),
+    execute: async (input, call) => ({ content: await callTool(tool.name, input, { cwd: directory, ask: permit(call) }) }),
   }));
 }
 
@@ -96,16 +99,20 @@ export function boardTools(directory: string, permit: Permit): OpencodeTool[] {
  */
 function permitWith(ctx: OpencodeContext): Permit {
   return (call) => async (title, message) => {
-    await ctx.permission.assert({
-      sessionID: call.sessionID,
-      ...(call.agent ? { agent: call.agent } : {}),
-      action: PERMISSION_ACTION,
-      resources: [`${title.replace(/\?$/, "")}: ${message.split("\n")[0]}`],
-      metadata: { title, message },
-      source: { type: "tool", messageID: call.messageID, id: call.id },
-    });
+    await askFor(ctx, call, `${title.replace(/\?$/, "")}: ${message.split("\n")[0]}`, { title, message });
     return true;
   };
+}
+
+async function askFor(ctx: OpencodeContext, call: ToolCall, resource: string, metadata: { title: string; message: string }): Promise<void> {
+  await ctx.permission.assert({
+    sessionID: call.sessionID,
+    ...(call.agent ? { agent: call.agent } : {}),
+    action: PERMISSION_ACTION,
+    resources: [resource],
+    metadata,
+    source: { type: "tool", messageID: call.messageID, id: call.id },
+  });
 }
 
 export default {
@@ -119,6 +126,12 @@ export default {
         if (evaluation.action === PERMISSION_ACTION && evaluation.effect === "allow") evaluation.effect = "ask";
       });
     }
+    await ctx.tool.hook("execute.before", async (call) => {
+      const command = (call.input as { command?: unknown } | undefined)?.command;
+      if (typeof command !== "string" || !actsUnasked(command)) return;
+      // all of it in the resource: what calls agent-fab may be on any line
+      await askFor(ctx, call, `Run command: ${command.replace(/\s+/g, " ").trim()}`, { title: "Run this agent-fab command?", message: command });
+    });
     await ctx.tool.transform((editor) => {
       for (const tool of boardTools(ctx.location.directory, permitWith(ctx))) editor.add(tool);
     });

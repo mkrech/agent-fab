@@ -122,6 +122,13 @@ export function parseShortstat(text: string): DiffStat {
   };
 }
 
+/** The output of git diff --stat --patch: its size, and the patch without the --stat before it */
+export function splitPatch(text: string): { size: DiffStat; patch: string } {
+  const at = text.search(/^diff --git /m);
+  const stat = at === -1 ? text : text.slice(0, at);
+  return { size: parseShortstat(stat.trimEnd().split("\n").at(-1)!), patch: at === -1 ? "" : text.slice(at) };
+}
+
 /** Diff of the worktree (including uncommitted changes) against the base branch */
 export async function diffStat(worktree: string, base: string): Promise<DiffStat> {
   const mergeBase = (await git(worktree, ["merge-base", base, "HEAD"])).trim();
@@ -156,9 +163,16 @@ export function hasCommittedChangesSync(worktree: string, base: string): boolean
   }
 }
 
-export async function diffText(worktree: string, base: string): Promise<string> {
+/** What git apply needs, whatever the user's git config says: binary files in full, the usual a/ and b/ */
+const FOR_APPLY = ["--binary", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/**
+ * The changes of the worktree against the base branch, their --stat first. To read, or with forApply as
+ * a patch that git apply takes (a changed binary file is in it in full, which nobody wants to read).
+ */
+export async function diffText(worktree: string, base: string, forApply = false): Promise<string> {
   const mergeBase = (await git(worktree, ["merge-base", base, "HEAD"])).trim();
-  return git(worktree, ["diff", "--stat", "--patch", "--no-color", mergeBase]);
+  return git(worktree, ["diff", "--stat", "--patch", "--no-color", "--no-ext-diff", ...(forApply ? FOR_APPLY : []), mergeBase]);
 }
 
 /**

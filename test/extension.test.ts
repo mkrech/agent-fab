@@ -21,6 +21,9 @@ const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-ext-")));
 const sockets = join(root, "sockets");
 const servers: ControlServer[] = [];
 const tools: Record<string, Tool> = {};
+type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
+const handlers: Record<string, Handler> = {};
+const commands: Record<string, Handler> = {};
 const savedSocketDir = process.env.AGENT_FAB_SOCKET_DIR;
 
 /** A board for repo <root>/<dir>/app with one finished run of the given id (loaded from .board/runs) */
@@ -58,8 +61,12 @@ async function board(dir: string, runId: string, title: string): Promise<void> {
 before(async () => {
   process.env.AGENT_FAB_SOCKET_DIR = sockets;
   const pi = {
-    on() {},
-    registerCommand() {},
+    on(event: string, handler: Handler) {
+      handlers[event] = handler;
+    },
+    registerCommand(name: string, command: { handler: Handler }) {
+      commands[name] = command.handler;
+    },
     registerTool(tool: Tool & { name: string }) {
       tools[tool.name] = tool;
     },
@@ -101,6 +108,52 @@ describe("pi extension", () => {
 
   it("names the running boards when board matches none", async () => {
     await assert.rejects(text("board_answer", { run: "abc123", choice: "A", board: "nope" }), /No running agent-fab matches "nope"\. Running: .*work\/app/);
+  });
+});
+
+describe("pi extension in a session", () => {
+  it("shows the boards in the footer until the session ends", { timeout: 30_000 }, async () => {
+    const footer: (string | undefined)[] = [];
+    const changed = Promise.withResolvers<void>();
+    const ui = {
+      theme: { fg: (_color: string, text: string) => text },
+      notify() {},
+      setStatus(_key: string, text: string | undefined) {
+        footer.push(text);
+        if (text?.includes("2 boards")) changed.resolve();
+      },
+    };
+    await handlers.session_start!({}, { hasUI: true, ui });
+    await changed.promise;
+    await handlers.session_shutdown!({}, {});
+    assert.ok(footer.includes("◆ 2 boards: 0 running"), footer.join(" | "));
+    assert.equal(footer.at(-1), undefined);
+  });
+
+  it("shows the boards for /board, a line per run", async () => {
+    const notes: string[] = [];
+    await commands.board!("private/app", { hasUI: true, ui: { notify: (m: string) => notes.push(m) } });
+    assert.equal(notes.length, 1);
+    assert.match(notes[0]!, /Private run/);
+    assert.doesNotMatch(notes[0]!, /Work run/);
+  });
+
+  it("asks before a shell command that acts through agent-fab, and blocks it on a no", async () => {
+    const asked: string[] = [];
+    const shell = (command: string, yes?: boolean) =>
+      handlers.tool_call!(
+        { toolName: "bash", input: { command } },
+        { hasUI: yes !== undefined, ui: { confirm: async (_title: string, message: string) => (asked.push(message), yes) } },
+      );
+    assert.equal(await shell("agent-fab merge abc123 --yes", true), undefined);
+    assert.match(((await shell("agent-fab merge abc123 --yes", false)) as { reason: string }).reason, /declined/);
+    assert.deepEqual(asked, ["agent-fab merge abc123 --yes", "agent-fab merge abc123 --yes"]);
+    const alone = (await shell("agent-fab start 03")) as { block: boolean; reason: string };
+    assert.equal(alone.block, true);
+    assert.match(alone.reason, /cannot ask/);
+    assert.equal(await shell("agent-fab status", false), undefined);
+    assert.equal(await handlers.tool_call!({ toolName: "read", input: { path: "x" } }, { hasUI: false }), undefined);
+    assert.equal(asked.length, 2);
   });
 });
 
