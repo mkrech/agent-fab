@@ -332,19 +332,6 @@ Write a test that shows the bug, let a script check that it fails, then fix unti
 | `implement-plan`, [REPL Handoff](https://docs.fabro.sh/examples/repl-handoff.md) | implements a plan made in the chat | here the chat cuts tickets from it |
 | Parallel Review, Ensemble | several models at once | needs parallel nodes, see below |
 
-## Command line: the rest
-
-`agent-fab tickets`, `start` and `auto` are there, and to look at runs `status`, `log`, `diff` and `watch` ([Command line](command-line.md)). What the board can do beyond that, from the shell:
-
-```
-agent-fab auto-stop | auto-resume | auto-merge | auto-discard [pass]
-agent-fab cancel | merge | discard <run>
-agent-fab answer <run> <option>
-agent-fab new "<title>" --feature calc
-```
-
-**What cannot be undone** (`merge`, `discard`) asks in a terminal; without one it needs `--yes`.
-
 ## MCP server
 
 `agent-fab mcp`: the board tools for every agent that speaks MCP (Claude Code, Codex, Cursor, …), with one line of configuration instead of a plugin per agent.

@@ -12,6 +12,20 @@ The board from the shell, for scripts, cron and agents without a plugin. The com
 | `agent-fab diff <run>` | a run's changes against its base branch, as a patch; whose they are and their size go to stderr |
 | `agent-fab watch [repo]` | the runs now and after every change, until `^C`; also from before the daemon starts until after it stopped |
 
+What acts on a run, a pass or the backlog asks first:
+
+| Command | Effect |
+|---|---|
+| `agent-fab merge <run>` | merge a finished run into its base branch, like `m`. When the base moved, it says so and merges nothing |
+| `agent-fab update <run>` | bring a finished run up to date with its base, like `u` |
+| `agent-fab deliver <run>` | push it and open a pull or merge request, like `p` |
+| `agent-fab discard <run>` | delete its worktree and branch, like `d`; with `--delivered`, finish a run whose request was merged |
+| `agent-fab cancel <run>`, `agent-fab resume <run>` | stop an active run, continue it where it stopped, like `x` and `r` |
+| `agent-fab answer <run> <option>` | answer its question with the key or text of an option. `--text` adds a note, or is the answer where free text is asked for |
+| `agent-fab steer <run> "<message>"` | tell its agent something now, with `--follow-up` after its current turn |
+| `agent-fab new "<title>"` | write a ticket and commit it, like `n`: `--feature`, `--what`, `--criterion` (once for each), `--blocked-by 02,03`, `--workflow` |
+| `agent-fab auto-stop`, `auto-resume`, `auto-merge`, `auto-deliver`, `auto-discard` `[pass]` | act on an [autopilot](autopilot.md) pass; without its id, the only one it applies to |
+
 | Option | For | Effect |
 |---|---|---|
 | `--wait` | `start`, `auto` | return only when the run or the pass has ended, and say how by the exit code. `^C` ends the waiting, not the run |
@@ -21,23 +35,43 @@ The board from the shell, for scripts, cron and agents without a plugin. The com
 | `--stages 5` | `log` | only the last 5 stages (default 30; with `--json` always all) |
 | `--stat` | `diff` | only the size of the changes |
 | `--all` | `status`, `watch` | every board on this machine, not only the repo's |
+| `--yes`, `-y` | what asks | do it without asking |
+| `--dry-run` | what asks | show the question, do nothing |
+| `--question <id>` | `answer` | only if this is still the open question (its `id` in `status --json`) |
 | `--json` | all | the result as JSON on stdout; progress and notes go to stderr. `watch` writes one line per change |
 | `--repo <dir>` | all | the git repo, when it is not the current directory |
 
 | Exit code | Meaning |
 |---|---|
 | 0 | done; with `--wait`: the run succeeded, the pass finished. Also when `auto` finds no ticket to run, unless you named them with `--only` |
-| 1 | it could not start; `status`: no board runs; with `--wait`: the run failed or was cancelled, the pass halted or was stopped, or a ticket named with `--only` did not run |
-| 2 | wrong arguments |
+| 1 | it could not start, or you said no; `status`: no board runs; with `--wait`: the run failed or was cancelled, the pass halted or was stopped, or a ticket named with `--only` did not run |
+| 2 | wrong arguments; or it has to ask, there is no terminal, and `--yes` is missing |
 | 3 | with `--wait`: a run waits for an answer. Give it on the board |
 
-The commands do not ask before they start: you typed them. They merge nothing into your branch; do that on the board (`m`) after you have read the result. The agent of a run cannot use them, except `status`.
+`start` and `auto` do not ask: you typed them, and cron has nobody to ask. They merge nothing into your branch; do that after you have read the result, on the board (`m`) or with `merge`. The agent of a run cannot use them, except `status`.
 
 ```bash
 agent-fab auto calc --only 03,05 --wait && echo "ready to merge"
 agent-fab tickets --json | jq -r '.[] | select(.startBlocker == null) | .id'
 agent-fab diff a3d7d8 | git apply --check
+agent-fab merge a3d7d8
 ```
+
+## Asking
+
+In a terminal, a command that acts shows what it is about to do and waits for a `y`. Without one (a script, cron, an agent's shell) it does nothing and ends with 2, unless it has `--yes`.
+
+`--yes` keeps a script from doing something by accident. It is no protection from an agent with a shell, which can write `--yes` itself: whoever lets an agent run commands on their own should keep `agent-fab` out of that, with a rule in the agent.
+
+A program that asks the person itself runs the command twice: with `--dry-run --json` for the question, then with `--yes`.
+
+```json
+{ "format": 1, "done": false, "question": { "title": "Merge run?", "message": "…" } }
+```
+
+- **`done`**: whether it was carried out
+- **`question`**: what the person is asked. Missing when there was nothing to ask, e.g. a merge whose base moved; `result` then says why
+- **`result`**: what was done, in a sentence. `new` also gives the `ticket`
 
 ## JSON of the boards
 

@@ -64,6 +64,21 @@ From the shell, for scripts and cron (the daemon starts on demand):
                                    change
     --repo <dir>                   the git repo (default: current directory)
 
+Act on runs from the shell. Each asks first; without a terminal it needs --yes:
+  agent-fab merge|discard|cancel <run>
+                                   as m, d and x on the board (discard --delivered: its PR was merged)
+  agent-fab update|resume|deliver <run>
+                                   as u, r and p on the board
+  agent-fab answer <run> <option>  answer its question (--text <note>; --question <id>: only this one)
+  agent-fab steer <run> <message>  tell its agent something (--follow-up: after its current turn)
+  agent-fab new <title>            add a ticket (--feature, --what, --criterion (repeatable),
+                                   --blocked-by <02,03>, --workflow)
+  agent-fab auto-stop|auto-resume|auto-merge|auto-deliver|auto-discard [pass]
+                                   act on an autopilot pass (default: the only one it applies to)
+    -y, --yes                      do it without asking
+    --dry-run                      show the question, do nothing
+    --json, --repo <dir>           as above
+
 Daemon: it serves the runs on a socket in ~/.agent-fab/boards (AGENT_FAB_SOCKET_DIR), to the
 board and to the pi extension and opencode plugin of this package, logs to .board/daemon.log, and
 stops after AGENT_FAB_IDLE_MINUTES (default ${DEFAULT_IDLE_MS / 60_000}, 0 = never) without an active
@@ -153,6 +168,18 @@ function terminalPrompter(): Prompter {
       }
     },
   };
+}
+
+/** Yes or no on stderr, so stdout stays the result; anything but a yes is a no, ^C and ^D too */
+async function askYesNo(question: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const closed = new Promise<string>((done) => rl.once("close", () => done("")));
+    const answer = await Promise.race([rl.question(`${question} [y/N] `), closed]);
+    return ["y", "yes", "j", "ja"].includes(answer.trim().toLowerCase());
+  } finally {
+    rl.close();
+  }
 }
 
 async function init(args: string[], agent: string | undefined): Promise<number> {
@@ -337,7 +364,11 @@ async function main(): Promise<number> {
     return runLocalBoard(createDemoManager(), true);
   }
 
-  const io: CliIo = { out: (text) => console.log(text), err: (text) => console.error(text) };
+  const io: CliIo = {
+    out: (text) => console.log(text),
+    err: (text) => console.error(text),
+    ...(process.stdin.isTTY && process.stderr.isTTY ? { ask: askYesNo } : {}),
+  };
   if (cli && isView(cli)) {
     const repo = cli.all ? undefined : await findRepo(cli.repo);
     if (!cli.all && !repo) return 1;

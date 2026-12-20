@@ -155,11 +155,20 @@ export async function startDaemonHere(here: Here | undefined, found: readonly Fo
   return repo;
 }
 
+/** A running board with the name it is shown by */
+export type LabelledBoard = FoundBoard & { label: string };
+
+/** Which board: its name as asked for, or the board itself when the caller has it (the command line) */
+export type BoardRef = string | LabelledBoard;
+
+const onBoard = (ref: BoardRef | undefined) => (ref ? `board "${typeof ref === "string" ? ref : ref.label}"` : "the running boards");
+
 /**
  * The running boards with their names, narrowed to the ones matching query (if given). With
  * here, the daemon of pi's repo is started first if it is not running (see startDaemonHere).
  */
-export async function boardsWithLabels(query?: string, here?: Here): Promise<{ boards: (FoundBoard & { label: string })[]; error?: string; started?: string }> {
+export async function boardsWithLabels(query?: BoardRef, here?: Here): Promise<{ boards: LabelledBoard[]; error?: string; started?: string }> {
+  if (typeof query === "object") return { boards: [query] };
   let found = await findBoards();
   const started = await startDaemonHere(here, found, query);
   if (started) found = await findBoards();
@@ -243,7 +252,7 @@ export async function ticketText(query: string, boardQuery?: string, here?: Here
 }
 
 /** The board that has the run (looked up on all running boards, or the one named), and the run */
-export async function findRun(runId: string, boardQuery?: string): Promise<{ board: FoundBoard & { label: string }; run: RunSummary }> {
+export async function findRun(runId: string, boardQuery?: BoardRef): Promise<{ board: LabelledBoard; run: RunSummary }> {
   const run = runId.replace(/^#/, "");
   const { boards, error } = await boardsWithLabels(boardQuery);
   if (error) throw new Error(error);
@@ -260,7 +269,7 @@ export async function findRun(runId: string, boardQuery?: string): Promise<{ boa
       }),
     )
   ).filter((h) => h !== undefined);
-  if (hits.length === 0) throw new Error(`No run #${run} on ${boardQuery ? `board "${boardQuery}"` : "the running boards"}`);
+  if (hits.length === 0) throw new Error(`No run #${run} on ${onBoard(boardQuery)}`);
   if (hits.length > 1) {
     const where = hits.map((h) => `${h.board.label} (${h.run.title})`).join(", ");
     throw new Error(`Run #${run} exists on several boards: ${where}. Ask the user which one and pass it as board.`);
@@ -270,13 +279,15 @@ export async function findRun(runId: string, boardQuery?: string): Promise<{ boa
 
 /**
  * Answer a run's open question. A gate is the person's decision: confirm asks them (an agent's tool
- * call); the person's own answer, e.g. picked in a dialog, passes answeredByPerson.
+ * call); the person's own answer, e.g. picked in a dialog, passes answeredByPerson. With question, only
+ * if that is still the open one.
  */
-export async function answerRun(params: { run: string; choice?: string; text?: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+export async function answerRun(params: { run: string; choice?: string; text?: string; question?: string; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   const run = r.id;
   const question = r.question;
   if (!question) throw new Error(`Run ${run} has no open question (status: ${r.status})`);
+  if (params.question && params.question !== question.id) throw new Error(`Run ${run} has a newer question: ${question.title}`);
   const answer = [params.choice, params.text].filter(Boolean).join(" — ");
   if (!confirm) throw new Error(`Answering a question ${NO_CONFIRM}`);
   const ok = await confirm("Answer question?", `${board.label}: #${run} ${r.title}\n${question.title}: ${answer}`);
@@ -315,7 +326,7 @@ export async function startTicket(params: { ticket: string; board?: string }, he
 }
 
 /** The board a new ticket goes to: the one named, the only one running, or the one the agent runs in */
-async function boardForNewTicket(boardQuery: string | undefined, here: Here | undefined): Promise<FoundBoard & { label: string; started?: string }> {
+async function boardForNewTicket(boardQuery: BoardRef | undefined, here: Here | undefined): Promise<LabelledBoard & { started?: string }> {
   const { boards, error, started } = await boardsWithLabels(boardQuery, here);
   if (error) throw new Error(error);
   const pick = (b: FoundBoard & { label: string }) => (started ? { ...b, started } : b);
@@ -333,11 +344,16 @@ export interface NewTicket {
   blockedBy?: string[];
   workflow?: string;
   feature?: string;
-  board?: string;
+  board?: BoardRef;
 }
 
 /** Write a ticket into a board's backlog (agent-fab commits only that file), after the person confirms */
 export async function createTicket(params: NewTicket, here: Here | undefined, confirm: Confirm | undefined): Promise<string> {
+  return (await writeTicket(params, here, confirm)).text;
+}
+
+/** createTicket with the ticket itself, once it is written */
+export async function writeTicket(params: NewTicket, here: Here | undefined, confirm: Confirm | undefined): Promise<{ text: string; ticket?: TicketSummary }> {
   const board = await boardForNewTicket(params.board, here);
   if (!confirm) throw new Error(`Creating a ticket ${NO_CONFIRM}`);
   const lines = [
@@ -351,7 +367,7 @@ export async function createTicket(params: NewTicket, here: Here | undefined, co
     "agent-fab writes the ticket and commits only that file.",
   ];
   const ok = await confirm("Create ticket?", lines.join("\n"));
-  if (!ok) return `The user declined to create the ticket "${params.title}".`;
+  if (!ok) return { text: `The user declined to create the ticket "${params.title}".` };
   const result = await withClient(board, (c) =>
     c.createTicket({
       title: params.title,
@@ -365,7 +381,7 @@ export async function createTicket(params: NewTicket, here: Here | undefined, co
   const t = result.ticket;
   const state = t.startBlocker ? `cannot start yet: ${t.startBlocker}` : "ready to start";
   const commit = result.committed ? "committed" : `not committed: ${result.notCommittedReason}`;
-  return `Created ticket ${t.id} (${t.title}) on ${board.label}${startedNote(board.started)}: ${t.path}, ${commit}; ${state}.`;
+  return { text: `Created ticket ${t.id} (${t.title}) on ${board.label}${startedNote(board.started)}: ${t.path}, ${commit}; ${state}.`, ticket: t };
 }
 
 // ---------------------------------------------------------------- Merge, discard, cancel
@@ -373,7 +389,7 @@ export async function createTicket(params: NewTicket, here: Here | undefined, co
 const isActive = (r: RunSummary) => r.status === "running" || r.status === "waiting";
 
 /** A board action through the board's daemon; a board without one says so in the person's terms */
-async function boardCall<T>(board: FoundBoard & { label: string }, name: BoardCall, ...args: unknown[]): Promise<T> {
+async function boardCall<T>(board: LabelledBoard, name: BoardCall, ...args: unknown[]): Promise<T> {
   try {
     return await withClient(board, (c) => c.call<T>(name, ...args));
   } catch (err) {
@@ -394,7 +410,7 @@ function diffNote(r: RunSummary): string {
  * Refuses what m refuses (mergeBlocker); a run whose base moved is not merged but sent back to the
  * board's update (u), since its checks and review did not see what landed meanwhile.
  */
-export async function mergeRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+export async function mergeRun(params: { run: string; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   const base = r.baseBranch ?? "its base branch";
   const blocker = await boardCall<string | null>(board, "mergeBlocker", r.id);
@@ -428,7 +444,7 @@ export async function mergeRun(params: { run: string; board?: string }, confirm:
  * branch are deleted, nothing is merged. As "delivered", the same clean-up finishes a run whose
  * pull/merge request was merged; the request and the pushed branch stay.
  */
-export async function discardRun(params: { run: string; as?: "discarded" | "delivered"; board?: string }, confirm: Confirm | undefined): Promise<string> {
+export async function discardRun(params: { run: string; as?: "discarded" | "delivered"; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   if (isActive(r)) throw new Error(`Run #${r.id} is still active (${r.status}): cancel it first (board_cancel)`);
   const as = params.as ?? "discarded";
@@ -459,7 +475,7 @@ export async function discardRun(params: { run: string; as?: "discarded" | "deli
 }
 
 /** Cancel an active run, as x on the board does, after the person confirms; its worktree stays */
-export async function cancelRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+export async function cancelRun(params: { run: string; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   if (!isActive(r)) throw new Error(`Run #${r.id} is not active (${r.status}): only running or waiting runs can be cancelled`);
   if (!confirm) throw new Error(`Cancelling a run ${NO_CONFIRM}`);
@@ -480,7 +496,7 @@ export async function cancelRun(params: { run: string; board?: string }, confirm
  * confirms: the base is merged into the run's branch (an agent resolves conflicts), then its checks
  * and review run again.
  */
-export async function updateRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+export async function updateRun(params: { run: string; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   const base = r.baseBranch ?? "its base branch";
   const blocker = await boardCall<string | null>(board, "updateBlocker", r.id);
@@ -509,7 +525,7 @@ export function baseNote(base: string, stale: { behind: number; conflicts: strin
  * Resume an interrupted or cancelled run where it stopped, as r on the board does, after the person
  * confirms: its agent works again, with the workflow as it is now.
  */
-export async function resumeRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+export async function resumeRun(params: { run: string; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   const blocker = await boardCall<string | null>(board, "resumeBlocker", r.id);
   if (blocker) throw new Error(`Run #${r.id} cannot be resumed: ${blocker}`);
@@ -528,7 +544,7 @@ export async function resumeRun(params: { run: string; board?: string }, confirm
  * Send a running agent a message, as the watch view on the board does, after the person confirms:
  * steer reaches it right away (it may change what it is doing), followUp once it finished its turn.
  */
-export async function steerRun(params: { run: string; text: string; mode?: "steer" | "followUp"; board?: string }, confirm: Confirm | undefined): Promise<string> {
+export async function steerRun(params: { run: string; text: string; mode?: "steer" | "followUp"; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   const mode = params.mode ?? "steer";
   if (mode !== "steer" && mode !== "followUp") throw new Error(`mode is "steer" or "followUp", not "${String(mode)}"`);
@@ -555,7 +571,7 @@ export async function steerRun(params: { run: string; text: string; mode?: "stee
  * confirms: its branch is pushed, the request opened, and agent-fab waits for CI (an agent fixes it
  * when it is red).
  */
-export async function deliverRun(params: { run: string; board?: string }, confirm: Confirm | undefined): Promise<string> {
+export async function deliverRun(params: { run: string; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
   const blocker = await boardCall<string | null>(board, "deliverBlocker", r.id);
   if (blocker) throw new Error(`Run #${r.id} cannot be delivered: ${blocker}`);
@@ -675,10 +691,10 @@ export async function runLog(params: { run: string; stages?: number; board?: str
  */
 async function findPass(
   passId: string | undefined,
-  boardQuery: string | undefined,
+  boardQuery: BoardRef | undefined,
   fits: (p: AutoPass) => boolean,
   what: string,
-): Promise<{ board: FoundBoard & { label: string }; pass: AutoPass }> {
+): Promise<{ board: LabelledBoard; pass: AutoPass }> {
   const { boards, error } = await boardsWithLabels(boardQuery);
   if (error) throw new Error(error);
   const id = passId?.replace(/^#/, "");
@@ -691,8 +707,8 @@ async function findPass(
     )
   ).flat();
   if (hits.length === 1) return hits[0]!;
-  if (id) throw new Error(hits.length === 0 ? `No autopilot pass ${id} on the running boards` : `Pass ${id} exists on several boards; pass board`);
-  if (hits.length === 0) throw new Error(`No ${what} autopilot pass on the running boards`);
+  if (id) throw new Error(hits.length === 0 ? `No autopilot pass ${id} on ${onBoard(boardQuery)}` : `Pass ${id} exists on several boards; pass board`);
+  if (hits.length === 0) throw new Error(`No ${what} autopilot pass on ${onBoard(boardQuery)}`);
   throw new Error(`Several ${what} passes: ${hits.map((h) => `${h.pass.id} (${h.pass.feature}, ${h.board.label})`).join(", ")}. Ask the user which one and pass it as pass.`);
 }
 
@@ -726,7 +742,7 @@ export async function startPass(
 /** Stop, resume, merge or discard a pass, after the person confirms */
 export async function passAction(
   action: AutoAction,
-  params: { pass?: string; board?: string },
+  params: { pass?: string; board?: BoardRef },
   confirm: Confirm | undefined,
 ): Promise<string> {
   const fits: Record<typeof action, [(p: AutoPass) => boolean, string]> = {

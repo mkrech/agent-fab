@@ -65,9 +65,15 @@ async function board(work: () => Promise<void> = async () => {}) {
   git(repo, "config", "user.name", "t");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "init");
+  const told: string[] = [];
   const executors = (): Executors => ({
     async openSession() {
-      return { async prompt() { await work(); return { text: "done", aborted: false }; }, async steer() {}, async followUp() {}, async abort() {}, async close() {} };
+      const { promise: aborted, resolve: abort } = Promise.withResolvers<true>();
+      return {
+        async prompt() { return { text: "done", aborted: (await Promise.race([work(), aborted])) === true }; },
+        async steer(text: string) { told.push(text); },
+        async followUp() {}, async abort() { abort(true); }, async close() {},
+      };
     },
     runCommand: runShell,
     checkpoint: commitAll,
@@ -77,16 +83,19 @@ async function board(work: () => Promise<void> = async () => {}) {
   mkdirSync(join(root, "s"), { mode: 0o700 });
   const daemon = await startDaemon({ repo, manager: new RunManager({ repo, executors }), socket, idleMs: 0, log: () => {} });
   daemons.push(daemon);
-  const runWith = (connect: () => Promise<BoardClient>) => async (...args: string[]) => {
+  const runWith = (connect: () => Promise<BoardClient>, ask?: (question: string) => Promise<boolean>) => async (...args: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
-    const io = { out: (t: string) => void out.push(t), err: (t: string) => void err.push(t) };
+    const io = { out: (t: string) => void out.push(t), err: (t: string) => void err.push(t), ...(ask ? { ask } : {}) };
     const command = parseCli(args);
     const code = isView(command) ? await runView(command, { io, repo, dir: join(root, "s") }) : await runCli(command, { connect, io, pollMs: 10 });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
   const run = Object.assign(runWith(() => BoardClient.connect(socket)), { with: (client: BoardClient) => runWith(async () => client) });
-  return { repo, root, daemon, run, socket };
+  /** In a terminal, where the person gives this answer; asked collects the questions */
+  const asked: string[] = [];
+  const says = (yes: boolean) => runWith(() => BoardClient.connect(socket), async (question) => { asked.push(question); return yes; });
+  return { repo, root, daemon, run, socket, says, asked, told };
 }
 
 describe("agent-fab tickets, start and auto", () => {
@@ -402,5 +411,173 @@ describe("agent-fab status, log, diff and watch", () => {
       if (before === undefined) delete process.env.AGENT_FAB;
       else process.env.AGENT_FAB = before;
     }
+  });
+});
+
+describe("agent-fab merge, discard, answer and the rest that acts", () => {
+  interface Acted {
+    format: number;
+    done: boolean;
+    question?: { title: string; message: string };
+    result?: string;
+    ticket?: TicketSummary;
+  }
+
+  async function withRun(id = "calc/01") {
+    const b = await board();
+    const started = await b.run("start", id, "--wait", "--json");
+    return { ...b, id: (JSON.parse(started.out) as RunSummary).id };
+  }
+
+  /** A run whose agent works until the test ends */
+  async function working() {
+    const b = await board(() => new Promise<void>(() => {}));
+    const { id } = JSON.parse((await b.run("start", "calc/01", "--json")).out) as RunSummary;
+    await until(() => b.daemon.manager.canSteer(id));
+    return { ...b, id };
+  }
+
+  it("merges only after a yes: in the terminal, or --yes", async () => {
+    const { run, says, asked, repo, id } = await withRun();
+    const head = git(repo, "rev-parse", "main");
+
+    const nobody = await run("merge", id);
+    assert.deepEqual([nobody.code, nobody.out], [EXIT.usage, ""]);
+    assert.match(nobody.err, /^Merge run\?\n[\s\S]*into main with --no-ff[\s\S]*--yes does it without asking/);
+    const no = await says(false)("merge", id);
+    assert.deepEqual([no.code, no.out, no.err], [EXIT.failed, "", "Nothing done."]);
+    const dry = await says(true)("merge", id, "--dry-run", "--json");
+    const preview = JSON.parse(dry.out) as Acted;
+    assert.deepEqual([dry.code, preview.format, preview.done, preview.question?.title], [EXIT.ok, JSON_FORMAT, false, "Merge run?"]);
+    assert.equal(asked.length, 1, "--dry-run asks nobody");
+    assert.equal(git(repo, "rev-parse", "main"), head);
+
+    const yes = await says(true)("merge", `#${id}`);
+    assert.equal(yes.code, EXIT.ok, yes.err);
+    assert.match(yes.out, /^Merged run\/\w+ of #\w+ .* into main on app/);
+    assert.match(asked[1]!, /into main with --no-ff[\s\S]*Merge run\?$/);
+    assert.equal(git(repo, "rev-parse", "main^1"), head);
+    await assert.rejects(run("merge", id, "--yes"), new RegExp(`No run #${id} on board "app"`));
+  });
+
+  it("does not merge a run whose base moved, and names the command that updates it", async () => {
+    const { run, says, asked, repo, id } = await withRun();
+    writeFileSync(join(repo, "new.txt"), "new\n");
+    git(repo, "add", "new.txt");
+    git(repo, "commit", "-qm", "moved");
+    const head = git(repo, "rev-parse", "main");
+    for (const merge of [() => run("merge", id, "--yes"), () => says(true)("merge", id), () => run("merge", id, "--dry-run")]) {
+      const stale = await merge();
+      assert.deepEqual([stale.code, stale.out], [EXIT.failed, ""]);
+      assert.match(stale.err, /is not merged: main has 1 new commit\(s\)[\s\S]*\(agent-fab update, or u on the board/);
+    }
+    const json = JSON.parse((await run("merge", id, "--yes", "--json")).out) as Acted;
+    assert.equal(json.done, false);
+    assert.match(json.result!, /is not merged/);
+    assert.equal(asked.length, 0);
+    assert.equal(git(repo, "rev-parse", "main"), head);
+    const update = await run("update", id, "--yes");
+    assert.equal(update.code, EXIT.ok, update.err);
+    assert.match(update.out, /^Updating #\w+ .* with main on app/);
+  });
+
+  it("discards a finished run, as delivered only when it was", async () => {
+    const { run, daemon, id, repo } = await withRun();
+    await assert.rejects(run("discard", id, "--delivered", "--yes"), /was not delivered/);
+    const { worktree, branch } = daemon.manager.get(id)!.state;
+    assert.equal((await run("discard", id, "--yes")).code, EXIT.ok);
+    assert.throws(() => readFileSync(join(worktree, ".scratch/calc/issues/01-one.md")), /ENOENT/);
+    assert.equal(git(repo, "branch", "--list", branch), "");
+  });
+
+  it("steers and cancels a working run, then resumes it", async () => {
+    const { run, id, told, daemon } = await working();
+    await assert.rejects(run("discard", id, "--yes"), /cancel it first \(agent-fab cancel\)/);
+    assert.equal((await run("steer", id, "use board_merge, as written", "--yes")).code, EXIT.ok);
+    assert.deepEqual(told, ["use board_merge, as written"]);
+    const cancelled = await run("cancel", id, "--yes");
+    assert.match(cancelled.out, /^Cancelled #/);
+    await until(() => daemon.manager.get(id)!.state.status === "cancelled");
+    await assert.rejects(run("cancel", id, "--yes"), /is not active/);
+    assert.equal((await run("resume", id, "--yes")).code, EXIT.ok);
+    await until(() => daemon.manager.canSteer(id));
+  });
+
+  it("answers the question it was asked, not a newer one", async () => {
+    const { run, id, daemon } = await withRun("gate/01");
+    const question = daemon.manager.get(id)!.state.pending!.id;
+    await assert.rejects(run("answer", id, "Yes", "--question", "older", "--yes"), /has a newer question: Go on\?/);
+    await assert.rejects(run("answer", id, "Maybe", "--yes"), /"Maybe" is not an option/);
+    const dry = await run("answer", id, "Yes", "--dry-run");
+    assert.match(dry.out, /^Answer question\?\napp: #\w+ [^\n]*\nGo on\?: Yes$/);
+    assert.equal(daemon.manager.get(id)!.state.status, "waiting");
+    assert.equal((await run("answer", id, "Yes", "--question", question, "--yes")).code, EXIT.ok);
+    await until(() => daemon.manager.get(id)!.state.status === "succeeded");
+  });
+
+  it("writes a ticket and commits it", async () => {
+    const { run, repo } = await board();
+    const args = ["new", "Power operation", "--feature", "calc", "--what", "x^y", "--criterion", "2^3 is 8", "--criterion", "2^0 is 1", "--blocked-by", "01, 02", "--workflow", "good"];
+    const dry = await run(...args, "--dry-run");
+    assert.match(dry.out, /^Create ticket\?[\s\S]*- \[ \] 2\^3 is 8\n- \[ \] 2\^0 is 1/);
+    assert.equal(git(repo, "log", "--format=%s", "-1"), "init");
+    const made = JSON.parse((await run(...args, "--yes", "--json")).out) as Acted;
+    assert.equal(made.done, true);
+    assert.deepEqual([made.ticket?.id, made.ticket?.blockedBy, made.ticket?.criteria.total, made.ticket?.workflow], ["calc/05", ["01", "02"], 2, "good"]);
+    assert.match(git(repo, "log", "--format=%s", "-1"), /add ticket calc\/05/);
+  });
+
+  it("takes over or drops an autopilot pass", async () => {
+    const merged = await board();
+    await merged.run("auto", "calc", "--only", "01", "--wait");
+    const pass = (JSON.parse((await merged.run("status", "--json")).out) as Shown).boards[0]!.autopilot![0]!;
+    assert.equal((await merged.run("auto-merge")).code, EXIT.usage);
+    const done = await merged.run("auto-merge", "--yes");
+    assert.match(done.out, new RegExp(`^Merged ${pass.branch} \\(1 ticket\\(s\\)\\) into main`));
+    assert.equal(git(merged.repo, "branch", "--list", pass.branch), "");
+    await assert.rejects(merged.run("auto-merge", "--yes"), /No finished or halted autopilot pass on board "app"/);
+
+    const dropped = await board();
+    await dropped.run("auto", "calc", "--only", "02", "--wait");
+    const head = git(dropped.repo, "rev-parse", "main");
+    assert.equal((await dropped.run("auto-discard", "--yes")).code, EXIT.ok);
+    assert.equal(git(dropped.repo, "branch", "--list", "auto/*"), "");
+    assert.equal(git(dropped.repo, "rev-parse", "main"), head);
+  });
+
+  it("stops and resumes a running pass", async () => {
+    const { run, daemon } = await board(() => new Promise<void>(() => {}));
+    await run("auto", "calc");
+    await until(() => daemon.manager.list().some((s) => daemon.manager.canSteer(s.id)));
+    assert.match((await run("auto-stop", "--yes")).out, /is stopped/);
+    assert.match((await run("auto-resume", "--yes")).out, /is running/);
+  });
+
+  it("shows what a delivery would do, and pushes nothing", async () => {
+    const { run, id } = await withRun();
+    const dry = await run("deliver", id, "--dry-run");
+    assert.equal(dry.code, EXIT.ok, dry.err);
+    assert.match(dry.out, /^Open pull request\?\n[\s\S]*to origin and open a pull\/merge request against main/);
+  });
+
+  it("is not for the agent of a run, also with --yes", async () => {
+    const { run, id } = await withRun();
+    const before = process.env.AGENT_FAB;
+    process.env.AGENT_FAB = "1";
+    try {
+      for (const args of [["merge", id], ["discard", id], ["new", "x"], ["auto-merge"]]) await assert.rejects(run(...args, "--yes"), /agent of a run/);
+    } finally {
+      if (before === undefined) delete process.env.AGENT_FAB;
+      else process.env.AGENT_FAB = before;
+    }
+  });
+
+  it("refuses wrong arguments", () => {
+    const wrong = [
+      ["merge"], ["merge", "a", "b"], ["merge", "a", "--yes", "--dry-run"], ["merge", "a", "--delivered"], ["discard", "a", "--text", "x"],
+      ["answer", "a"], ["answer", "a", "b", "c"], ["steer", "a"], ["steer", "a", " "], ["steer", "a", "two", "words"], ["new"], ["new", "two", "words"], ["auto-stop", "a", "b"],
+    ];
+    for (const args of wrong) assert.throws(() => parseCli(args), args.join(" "));
+    assert.equal((parseCli(["answer", "#a", "--text", "free"]) as { run: string }).run, "a");
   });
 });

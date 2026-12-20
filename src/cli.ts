@@ -3,23 +3,32 @@
 // tools of the pi extension; it starts the daemon when none runs, except for status and watch, which
 // show what runs. What was asked for goes to stdout (with --json as JSON), the rest to stderr.
 //
-// The person typed the command, so nothing asks again. The agent of a run may not use it
-// (startedByFab): it would steer the board it runs on. Only status answers there, too.
+// start and auto do not ask: the person typed them, and cron has nobody to ask. What acts on runs and
+// passes (merge, discard, answer …) asks in a terminal and needs --yes without one; --dry-run shows the
+// question. These are the board tools of the plugins (src/control/board-tools.ts) with another way to
+// ask. The agent of a run may use nothing but status (startedByFab): it would steer the board it runs on.
 
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "./board/auto.ts";
-import { diffSize, formatRunLog, formatTicket, withClient } from "./control/board-tools.ts";
+import {
+  BOARD_TOOLS, type Confirm, type LabelledBoard, type NewTicket, answerRun, cancelRun, deliverRun, diffSize, discardRun, formatRunLog, formatTicket,
+  mergeRun, passAction, resumeRun, steerRun, updateRun, withClient, writeTicket,
+} from "./control/board-tools.ts";
 import { questionNotice, watchBoards } from "./control/board-watch.ts";
 import { BoardClient, type FoundBoard, NoAnswerError, findBoards, notListening } from "./control/client.ts";
-import { type BoardInfo, type RunSummary, boardLabels, socketPath } from "./control/protocol.ts";
+import { type BoardInfo, type RunSummary, type TicketSummary, boardLabels, socketPath } from "./control/protocol.ts";
 import { startedByFab } from "./env.ts";
 import { parseShortstat } from "./exec/git.ts";
 import { VERSION } from "./version.ts";
 
-export const CLI_COMMANDS = ["tickets", "start", "auto", "status", "log", "diff", "watch"] as const;
+const RUN_ACTIONS = ["merge", "deliver", "discard", "cancel", "update", "resume"] as const;
+const PASS_ACTIONS = ["auto-stop", "auto-resume", "auto-merge", "auto-deliver", "auto-discard"] as const;
+const ACTIONS = [...RUN_ACTIONS, "answer", "steer", "new", ...PASS_ACTIONS] as const;
 
-/** Of the JSON of status and watch: counts up when a field goes or changes its meaning, not when one is added */
+export const CLI_COMMANDS = ["tickets", "start", "auto", "status", "log", "diff", "watch", ...ACTIONS] as const;
+
+/** Of the JSON of status, watch and what acts: counts up when a field goes or changes its meaning, not when one is added */
 export const JSON_FORMAT = 1;
 
 /** Stages log shows as text, unless --stages says otherwise (JSON has them all) */
@@ -42,15 +51,30 @@ export type DaemonCommand = Common & (
   | { name: "auto"; feature: string; limits: AutoStartOptions; wait: boolean; dryRun: boolean }
   | { name: "log"; run: string; stages: number }
   | { name: "diff"; run: string; stat: boolean }
+  | ActCommand
+);
+
+/** Acts on a run, a pass or the backlog, once the person agreed: in the terminal, or with --yes */
+type ActCommand = { yes: boolean; dryRun: boolean } & (
+  | { name: "discard"; run: string; delivered: boolean }
+  | { name: Exclude<(typeof RUN_ACTIONS)[number], "discard">; run: string }
+  | { name: "answer"; run: string; choice?: string; text?: string; question?: string }
+  | { name: "steer"; run: string; text: string; followUp: boolean }
+  | { name: "new"; ticket: NewTicket }
+  | { name: (typeof PASS_ACTIONS)[number]; pass?: string }
 );
 
 export type CliCommand = ViewCommand | DaemonCommand;
 
 export const isView = (command: CliCommand): command is ViewCommand => command.name === "status" || command.name === "watch";
 
+const acts = (command: DaemonCommand): command is Common & ActCommand => (ACTIONS as readonly string[]).includes(command.name);
+
 export interface CliIo {
   out: (text: string) => void;
   err: (text: string) => void;
+  /** Asks the person yes or no; missing where nobody can be asked (no terminal) */
+  ask?: (question: string) => Promise<boolean>;
 }
 
 /** The command in args (its name first); throws what is wrong with them */
@@ -92,6 +116,7 @@ export function parseCli(args: readonly string[]): CliCommand {
     const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, stat: { type: "boolean", default: false } } });
     return { name, ...base(values), run: runId(positionals), stat: values.stat };
   }
+  if (name !== "auto") return parseAct(name, rest);
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -99,7 +124,7 @@ export function parseCli(args: readonly string[]): CliCommand {
   });
   const limits: AutoStartOptions = {};
   if (values.only !== undefined) {
-    limits.tickets = values.only.split(",").map((t) => t.trim()).filter(Boolean);
+    limits.tickets = list(values.only);
     if (limits.tickets.length === 0) throw new Error("--only needs ticket numbers, e.g. --only 03,05");
   }
   if (values.max !== undefined) {
@@ -111,6 +136,137 @@ export function parseCli(args: readonly string[]): CliCommand {
     if (!Number.isFinite(limits.hours) || limits.hours <= 0) throw new Error("--hours needs a number above 0");
   }
   return { name, ...base(values), feature: one(positionals, "feature (a folder under .scratch)"), limits, wait: values.wait, dryRun: values["dry-run"] };
+}
+
+const list = (value: string) => value.split(",").map((v) => v.trim()).filter(Boolean);
+
+function parseAct(name: (typeof ACTIONS)[number], args: string[]): CliCommand {
+  const own = {
+    discard: { delivered: { type: "boolean" } },
+    answer: { text: { type: "string" }, question: { type: "string" } },
+    steer: { "follow-up": { type: "boolean" } },
+    new: { what: { type: "string" }, criterion: { type: "string", multiple: true }, "blocked-by": { type: "string" }, workflow: { type: "string" }, feature: { type: "string" } },
+  } as const;
+  const common = { repo: { type: "string" }, json: { type: "boolean" }, yes: { type: "boolean", short: "y" }, "dry-run": { type: "boolean" } } as const;
+  // strict refuses the options of the other commands
+  const parsed = parseArgs({ args, allowPositionals: true, options: { ...common, ...(name in own ? own[name as keyof typeof own] : {}) } });
+  const values = parsed.values as Partial<Record<string, string | boolean | string[]>>;
+  const text = (key: string) => (typeof values[key] === "string" ? values[key] : undefined);
+  const words = parsed.positionals.map((p) => p.trim());
+  const take = (least: number, most: number, what: string) => {
+    if (words.length < least || words.length > most || words.some((w) => !w)) throw new Error(`${name} takes ${what}${words.length > most ? `, got ${words.join(" ")}` : ""}`);
+  };
+  if (values.yes && values["dry-run"]) throw new Error(`${name} takes --yes or --dry-run, not both`);
+  const repo = text("repo");
+  const base = { json: values.json === true, yes: values.yes === true, dryRun: values["dry-run"] === true, ...(repo !== undefined ? { repo } : {}) };
+  const run = (words[0] ?? "").replace(/^#/, "");
+  switch (name) {
+    case "new": {
+      take(1, 1, "one title (in quotes)");
+      const [what, workflow, feature, blockers] = [text("what"), text("workflow"), text("feature"), text("blocked-by")];
+      return {
+        ...base, name,
+        ticket: {
+          title: words[0]!,
+          ...(what ? { what } : {}),
+          ...(Array.isArray(values.criterion) ? { criteria: values.criterion } : {}),
+          ...(blockers ? { blockedBy: list(blockers) } : {}),
+          ...(workflow ? { workflow } : {}),
+          ...(feature ? { feature } : {}),
+        },
+      };
+    }
+    case "answer": {
+      take(1, 2, "a run and the option (its key or text)");
+      const [note, question] = [text("text"), text("question")];
+      if (words.length === 1 && !note?.trim()) throw new Error("answer needs an option, or --text for a question that takes free text");
+      return { ...base, name, run, ...(words[1] ? { choice: words[1] } : {}), ...(note ? { text: note } : {}), ...(question ? { question } : {}) };
+    }
+    case "steer":
+      take(2, 2, "a run and the message (in quotes)");
+      return { ...base, name, run, text: words[1]!, followUp: values["follow-up"] === true };
+    case "auto-stop": case "auto-resume": case "auto-merge": case "auto-deliver": case "auto-discard":
+      take(0, 1, "one pass (its id, see agent-fab status)");
+      return { ...base, name, ...(words[0] ? { pass: words[0] } : {}) };
+    case "discard":
+      take(1, 1, "one run (its id, see agent-fab status)");
+      return { ...base, name, run, delivered: values.delivered === true };
+    default:
+      take(1, 1, "one run (its id, see agent-fab status)");
+      return { ...base, name, run };
+  }
+}
+
+/** The texts of the board tools are written for an agent: name the commands instead of the tools */
+function forShell(text: string): string {
+  return text
+    .replace(/\bboard_[a-z_]+/g, (tool) => {
+      if (!BOARD_TOOLS.some((t) => t.name === tool)) return tool;
+      const command = tool.slice("board_".length).replaceAll("_", "-");
+      return `agent-fab ${{ "start-ticket": "start", "create-ticket": "new", "auto-start": "auto" }[command] ?? command}`;
+    })
+    .replace(" Ask the user which one and pass it as pass.", " Name one.");
+}
+
+/** Do what command asks for on the board, through the same functions as the plugins' tools */
+async function carryOut(command: ActCommand, board: LabelledBoard, confirm: Confirm): Promise<{ text: string; ticket?: TicketSummary }> {
+  const simple = { merge: mergeRun, deliver: deliverRun, cancel: cancelRun, update: updateRun, resume: resumeRun };
+  switch (command.name) {
+    case "new":
+      return writeTicket({ ...command.ticket, board }, undefined, confirm);
+    case "answer": {
+      const { run, choice, text, question } = command;
+      return { text: await answerRun({ run, board, ...(choice ? { choice } : {}), ...(text ? { text } : {}), ...(question ? { question } : {}) }, confirm) };
+    }
+    case "steer":
+      return { text: await steerRun({ run: command.run, text: command.text, mode: command.followUp ? "followUp" : "steer", board }, confirm) };
+    case "discard":
+      return { text: await discardRun({ run: command.run, as: command.delivered ? "delivered" : "discarded", board }, confirm) };
+    case "auto-stop": case "auto-resume": case "auto-merge": case "auto-deliver": case "auto-discard": {
+      const action = command.name.slice("auto-".length) as Parameters<typeof passAction>[0];
+      return { text: await passAction(action, { board, ...(command.pass ? { pass: command.pass } : {}) }, confirm) };
+    }
+    default:
+      return { text: await simple[command.name]({ run: command.run, board }, confirm) };
+  }
+}
+
+/** Ask, then act: nothing happens unless the person agreed, here or with --yes */
+async function act(command: Common & ActCommand, board: LabelledBoard, io: CliIo): Promise<number> {
+  let question: { title: string; message: string } | undefined;
+  let agreed = false;
+  const confirm: Confirm = async (title, text) => {
+    const message = forShell(text);
+    question = { title, message };
+    agreed = command.yes || (!command.dryRun && (await io.ask?.(`${message}\n${title}`))) === true;
+    return agreed;
+  };
+  const { text, ticket } = await carryOut(command, board, confirm).catch((err: Error) => {
+    throw new Error(forShell(err.message), { cause: err });
+  });
+  // without a question it was refused before that, e.g. a merge whose base moved
+  const result = agreed || !question ? forShell(text) : undefined;
+  if (command.json) {
+    io.out(JSON.stringify({ format: JSON_FORMAT, done: agreed, ...(question ? { question } : {}), ...(result ? { result } : {}), ...(ticket ? { ticket } : {}) }, null, 2));
+  }
+  if (agreed) {
+    if (!command.json) io.out(result!);
+    return EXIT.ok;
+  }
+  if (!question) {
+    io.err(result!);
+    return EXIT.failed;
+  }
+  if (command.dryRun) {
+    if (!command.json) io.out(`${question.title}\n${question.message}`);
+    return EXIT.ok;
+  }
+  if (io.ask) {
+    io.err("Nothing done.");
+    return EXIT.failed;
+  }
+  io.err(`${question.title}\n${question.message}\nNothing done: there is no terminal to ask in. --yes does it without asking.`);
+  return EXIT.usage;
 }
 
 const runLine = (r: RunSummary) => `run ${r.id} ${r.title}: ${r.status}${r.error ? ` (${r.error})` : ""}`;
@@ -260,6 +416,8 @@ export async function runCli(
     const note = options.note?.(info);
     if (note) io.err(`Note: ${note}`);
     const json = (value: unknown) => io.out(JSON.stringify(value, null, 2));
+
+    if (acts(command)) return await act(command, { path: client.path, info, label: info.repoName }, io);
 
     if (command.name === "tickets") {
       const all = await client.backlog();

@@ -6,6 +6,7 @@ What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows 
 
 - Added: look at runs from the shell: `agent-fab log <run>` shows a run's stages and last output, `agent-fab diff <run>` gives its changes as a patch, and `agent-fab watch` shows the runs after every change
 - Added: `agent-fab status` takes `--json`, and `--all` for every board on this machine (`watch` too). See docs/command-line.md
+- Added: act on runs from the shell: `agent-fab merge`, `update`, `deliver`, `discard`, `cancel`, `resume`, `answer` and `steer`, `agent-fab new` for a ticket, and `agent-fab auto-stop`, `auto-resume`, `auto-merge`, `auto-deliver` and `auto-discard` for a pass. They ask first; without a terminal they need `--yes`. `--dry-run` shows the question
 - Changed: `agent-fab status` also shows a board that runs without a daemon (`--no-daemon`), instead of only saying that it is open
 
 ## [0.19.1] - 2026-12-18
