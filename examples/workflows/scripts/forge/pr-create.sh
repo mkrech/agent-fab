@@ -18,7 +18,7 @@ if git rev-parse --verify --quiet "$base" >/dev/null && git diff --quiet "$base"
 fi
 
 url=$(git remote get-url origin 2>/dev/null)
-forge=${AGENT_FAB_FORGE:-${PI_FAB_FORGE:-}}
+forge=${AGENT_FAB_FORGE:-}
 if [ -z "$forge" ]; then
   case "$url" in
     *github*) forge=github ;;

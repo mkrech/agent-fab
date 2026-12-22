@@ -3,7 +3,7 @@
 // A cut-off last line is ignored when the file is read, and the file is capped at about 10 MB by
 // dropping its oldest lines.
 
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { LogEntry } from "../engine/types.ts";
 import { writeFileAtomic } from "./atomic.ts";
@@ -26,6 +26,69 @@ const TRIM_TO_RATIO = 0.8;
 /** The log file of a run: `.board/runs/<id>.log.jsonl` */
 export function logFileOf(boardDir: string, id: string): string {
   return join(boardDir, "runs", `${id}.log.jsonl`);
+}
+
+/** How long the log of a merged or delivered run stays after it ended */
+export const LOG_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
+function closedForCleanup(run: Record<string, unknown>): "merged" | "delivered" | undefined {
+  if (run.closed === "merged" || run.closed === "delivered") return run.closed;
+  // older run files have only merged: true
+  if (run.closed === undefined && run.merged === true) return "merged";
+  return undefined;
+}
+
+function endedAt(run: Record<string, unknown>): number {
+  if (typeof run.finishedAt === "number") return run.finishedAt;
+  if (typeof run.updatedAt === "number") return run.updatedAt;
+  if (typeof run.createdAt === "number") return run.createdAt;
+  return 0;
+}
+
+/**
+ * Delete log files the daemon no longer needs: of merged and delivered runs that ended more than
+ * 30 days ago, and logs that belong to no run file. Run files stay, and logs of runs still on
+ * the board are never deleted. Returns the deleted log files.
+ */
+export function cleanupLogs(boardDir: string, now = Date.now()): string[] {
+  const dir = join(boardDir, "runs");
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const deleted: string[] = [];
+  const remove = (file: string) => {
+    try {
+      rmSync(file, { force: true });
+      rmSync(`${file}.tmp`, { force: true });
+      deleted.push(file);
+    } catch {
+      // best effort: the daemon starts either way
+    }
+  };
+  for (const name of names) {
+    if (!name.endsWith(".log.jsonl")) continue;
+    const file = join(dir, name);
+    const id = name.slice(0, -".log.jsonl".length);
+    const runFile = join(dir, `${id}.json`);
+    if (!existsSync(runFile)) {
+      remove(file);
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(runFile, "utf8"));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object") continue;
+    const run = parsed as Record<string, unknown>;
+    if (!closedForCleanup(run)) continue;
+    if (now - endedAt(run) > LOG_KEEP_MS) remove(file);
+  }
+  return deleted;
 }
 
 /** Is `entry` shaped like a log entry? Used to ignore a cut-off or broken line when reading */

@@ -484,20 +484,21 @@ describe("formatRun", () => {
   });
 });
 
-describe("board actions on a board without a daemon", () => {
-  it("say to use the board itself", async () => {
-    const other = join(root, "nodaemon", "app");
+describe("board actions on a demo board", () => {
+  it("say what the demo cannot do and to use the board itself", async () => {
+    const other = join(root, "demo-repo");
     mkdirSync(other, { recursive: true });
     const m = new RunManager({ repo: other, noGit: true, executors });
-    const server = await startControlServer(m, { path: socketPath(other, sockets) });
+    const server = await startControlServer(m, { demo: true, path: socketPath(other, sockets) });
     try {
       const s = await m.createRun(workflow, "solo", { task: "solo" });
       await waitFor(() => m.get(s.id)?.state.status === "succeeded");
-      await assert.rejects(call("board_discard", { run: s.id, board: "nodaemon/app" }), /runs without a daemon \(agent-fab --no-daemon\): do this on the board itself/);
-      await assert.rejects(call("board_diff", { run: s.id, board: "nodaemon/app" }), /runs without a daemon/);
-      await assert.rejects(call("board_resume", { run: s.id, board: "nodaemon/app" }), /runs without a daemon/);
+      await assert.rejects(call("board_discard", { run: s.id, board: "demo" }), /The demo board cannot do this.*do it on the board itself/);
+      await assert.rejects(call("board_diff", { run: s.id, board: "demo" }), /The demo board cannot do this/);
+      await assert.rejects(call("board_resume", { run: s.id, board: "demo" }), /The demo board cannot do this/);
+      await assert.rejects(call("board_auto_start", { feature: "x", board: "demo" }), /The demo board has no autopilot: it only runs in the repo's daemon/);
       // its log needs no daemon; the demo has no worktrees to look for
-      const log = await call("board_log", { run: s.id, board: "nodaemon/app" });
+      const log = await call("board_log", { run: s.id, board: "demo" });
       assert.match(log, /Stages \(3\):/);
       assert.doesNotMatch(log, /worktree .* is gone/);
     } finally {

@@ -22,7 +22,7 @@ const config = (model = "prov/a", effort = "default") => [
   { id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: [{ value: "prov/a", name: "A" }, { value: "prov/b", name: "B" }, { value: "other/c", name: "C" }] },
   { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: effort, options: [{ value: "default", name: "Default" }, { value: "high", name: "High" }] },
 ];
-log({ start: true, marker: [env.AGENT_FAB, env.PI_FAB], extra: env.EXTRA });
+log({ start: true, marker: [env.AGENT_FAB, env.PI_FAB ?? null], extra: env.EXTRA });
 let nextRequest = 1000;
 const waiting = new Map(); // our requests to the client
 let cancel = () => {};
@@ -106,7 +106,7 @@ interface Harness {
   stats: RunStats[];
   asked: UiRequest[];
   /** Everything the agent received */
-  received: () => { method?: string; params?: Record<string, unknown>; marker?: string[]; extra?: string }[];
+  received: () => { method?: string; params?: Record<string, unknown>; marker?: (string | null)[]; extra?: string }[];
 }
 
 let counter = 0;
@@ -149,7 +149,7 @@ describe("AcpSession", () => {
     assert.ok(h.logs.some((e) => e.kind === "tool_end" && e.text === "✗ bash ls"));
     assert.deepEqual(h.stats.at(-1), { tokens: 100, cost: 0.5 });
     const start = h.received()[0]!;
-    assert.deepEqual(start.marker, ["1", "1"], "AGENT_FAB=1 and PI_FAB=1 mark the agent's process");
+    assert.deepEqual(start.marker, ["1", null], "AGENT_FAB=1 marks the agent's process; PI_FAB is not set");
     assert.equal(start.extra, "yes", "the run's environment reaches the agent");
     const init = h.received().find((m) => m.method === "initialize")!;
     assert.equal(init.params!.protocolVersion, 1);

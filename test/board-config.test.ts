@@ -60,7 +60,6 @@ describe(".board/config.json", () => {
   it("the command refuses an unknown agent from any source, and a broken config.json", () => {
     const env: NodeJS.ProcessEnv = { ...process.env, AGENT_FAB_SOCKET_DIR: join(root, "sockets") };
     delete env.AGENT_FAB_AGENT;
-    delete env.PI_FAB_AGENT;
     const unknown = repoWith("unknown", '{ "agent": "nope" }');
     const r = spawnSync(process.execPath, [BIN, "serve", unknown], { encoding: "utf8", env });
     assert.equal(r.status, 2, r.stdout + r.stderr);
@@ -84,7 +83,6 @@ describe(".board/config.json", () => {
   it("the daemon runs the config's agent, and AGENT_FAB_AGENT beats it", { timeout: 60_000 }, async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, AGENT_FAB_SOCKET_DIR: join(root, "sockets2"), AGENT_FAB_IDLE_MINUTES: "0" };
     delete env.AGENT_FAB_AGENT;
-    delete env.PI_FAB_AGENT;
     const repo = repoWith("daemon", '{ "agent": "opencode" }');
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
     const statusWith = async (extra: NodeJS.ProcessEnv): Promise<string> => {

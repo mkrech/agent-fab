@@ -1,6 +1,6 @@
 // Templates for .board/check.sh, depending on the repo's detected stack.
 // The workflows only call .board/check.sh; what a project checks belongs in the repo.
-// Convention: the check fails if no tests are found, unless AGENT_FAB_ALLOW_NO_TESTS=1 (or PI_FAB_ALLOW_NO_TESTS=1)
+// Convention: the check fails if no tests are found, unless AGENT_FAB_ALLOW_NO_TESTS=1
 // (for a repo that has no code yet).
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -29,7 +29,7 @@ function hasTestPy(repo: string): boolean {
 const HEADER = `#!/bin/sh
 # Checks for agent-fab runs (runs in the run's worktree). Adapt and commit.
 # Convention: fails if tests fail or no tests are found;
-# with AGENT_FAB_ALLOW_NO_TESTS=1 (or PI_FAB_ALLOW_NO_TESTS=1) missing tests are allowed.
+# with AGENT_FAB_ALLOW_NO_TESTS=1 missing tests are allowed.
 set -e
 `;
 
@@ -67,7 +67,7 @@ function python(py: string, prepare: string): string {
 if ${py} -c 'import pytest' 2>/dev/null; then
   set +e; ${py} -m pytest -q; rc=$?; set -e
   # pytest: exit 5 = no tests found
-  if [ $rc = 5 ] && [ "\${AGENT_FAB_ALLOW_NO_TESTS:-\${PI_FAB_ALLOW_NO_TESTS:-0}}" = 1 ]; then exit 0; fi
+  if [ $rc = 5 ] && [ "\${AGENT_FAB_ALLOW_NO_TESTS:-0}" = 1 ]; then exit 0; fi
   exit $rc
 fi
 dir=.
@@ -75,7 +75,7 @@ if [ -d tests ]; then dir=tests; fi
 set +e; out=$(${py} -m unittest discover -s "$dir" -v 2>&1); rc=$?; set -e
 printf '%s\\n' "$out"
 if printf '%s\\n' "$out" | grep -q '^Ran 0 tests'; then
-  if [ "\${AGENT_FAB_ALLOW_NO_TESTS:-\${PI_FAB_ALLOW_NO_TESTS:-0}}" = 1 ]; then exit 0; fi
+  if [ "\${AGENT_FAB_ALLOW_NO_TESTS:-0}" = 1 ]; then exit 0; fi
   echo "FAIL: no tests found"
   exit 1
 fi
@@ -97,7 +97,7 @@ printf '%s\\n' "$out"
 # colours (FORCE_COLOR, e.g. under node --test in a terminal) would hide the summary from grep
 esc=$(printf '\\033')
 if printf '%s\\n' "$out" | sed "s/$esc\\[[0-9;]*m//g" | grep -Eq '^(# tests 0|ℹ tests 0)$'; then
-  if [ "\${AGENT_FAB_ALLOW_NO_TESTS:-\${PI_FAB_ALLOW_NO_TESTS:-0}}" = 1 ]; then exit 0; fi
+  if [ "\${AGENT_FAB_ALLOW_NO_TESTS:-0}" = 1 ]; then exit 0; fi
   echo "FAIL: no tests found"
   exit 1
 fi

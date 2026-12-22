@@ -20,7 +20,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const ok = (data) => send({ type: "response", id: cmd.id, success: true, data });
   switch (cmd.type) {
     case "get_state":
-      return ok({ marker: [process.env.AGENT_FAB, process.env.PI_FAB] });
+      return ok({ marker: [process.env.AGENT_FAB, process.env.PI_FAB ?? null] });
     case "prompt":
       if (mode === "fail") return send({ type: "response", id: cmd.id, success: false, error: "boom" });
       if (mode === "handled") return ok({ disposition: "handled" });
@@ -152,11 +152,11 @@ describe("PiRpcProcess", () => {
     assert.ok(await waitFor(() => leftover(secs) === 0), "child of pi still running after stop()");
   });
 
-  it("AGENT_FAB=1 and PI_FAB=1 cannot be overridden through env", T, async () => {
+  it("AGENT_FAB=1 cannot be overridden, and PI_FAB is neither set nor passed on", T, async () => {
     const proc = new PiRpcProcess({ command: fakePi, cwd: dir, args: [], env: { AGENT_FAB: "0", PI_FAB: "0" } });
     await proc.start();
-    const state = (await proc.request({ type: "get_state" })) as { marker?: string[] };
+    const state = (await proc.request({ type: "get_state" })) as { marker?: (string | null)[] };
     await proc.stop();
-    assert.deepEqual(state.marker, ["1", "1"]);
+    assert.deepEqual(state.marker, ["1", null]);
   });
 });

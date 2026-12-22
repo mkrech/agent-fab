@@ -148,8 +148,7 @@ export function installBoardFiles(repo: string, log: (line: string) => void, opt
       if (entry.isDirectory()) {
         mkdirSync(to, { recursive: true });
         copyTree(from, to);
-      } else if (existsSync(to) || existsSync(to.replace(/\.dot$/, ".fabro"))) {
-        // a repo set up before the .dot extension has the same workflow as .fabro: keep that one
+      } else if (existsSync(to)) {
         skipped++;
       } else {
         copyFileSync(from, to);

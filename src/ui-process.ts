@@ -5,6 +5,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanEnv } from "./env.ts";
 
 /** What the board's process is told */
 export interface UiSetup {
@@ -36,7 +37,7 @@ export function uiCommand(
   const args = ["--experimental-ffi", "--disable-warning=ExperimentalWarning", main, JSON.stringify(setup)];
   // one the user set wins; OpenTUI reads it on its first import, so it must be there when the process starts
   const libc = env.OPENTUI_LIBC === undefined && musl() ? { OPENTUI_LIBC: "musl" } : {};
-  return { command: process.execPath, args, env: { ...env, ...libc } };
+  return { command: process.execPath, args, env: cleanEnv({ ...env, ...libc }) };
 }
 
 /** The terminal as it was, after a board that could not see to it: normal screen, cursor, no mouse reports, echo */

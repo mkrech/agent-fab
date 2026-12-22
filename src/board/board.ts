@@ -1,7 +1,7 @@
 // Board: what the TUI needs from the runs of a repo. RunManager serves it in the same process
-// (demo, --no-daemon, tests); RemoteBoard (src/control/remote-board.ts) serves it from the
-// repo's daemon over its control socket. Methods that look at files or git may answer later
-// (a Promise) when the runs live in another process.
+// (demo, tests); RemoteBoard (src/control/remote-board.ts) serves it from the repo's daemon over
+// its control socket. Methods that look at files or git may answer later (a Promise) when the
+// runs live in another process.
 
 import type { LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import type { AutoAction, AutoPass, AutoPreview, AutoStartOptions } from "./auto.ts";
@@ -56,6 +56,35 @@ export function trimLog(log: LogEntry[]): number {
   }
   if (drop > 0) log.splice(0, drop);
   return drop;
+}
+
+/**
+ * Add one entry to a log as the board keeps it: entries marked append join the previous one of
+ * the same kind and node, and a command's output continues in bounded chunks. Does not trim.
+ */
+export function appendLogEntry(log: LogEntry[], entry: LogEntry): void {
+  const last = log.at(-1);
+  const append = entry.append && last !== undefined && last.kind === entry.kind && last.nodeId === entry.nodeId;
+  if (entry.kind === "command") {
+    // a command's output goes on in new entries: its entry stays bounded, and the watchers
+    // are not sent an ever growing last entry again
+    const chunks = splitCommandEntry(append ? last!.text + entry.text : entry.text);
+    if (append) last!.text = chunks[0]!;
+    else log.push({ ...entry, text: chunks[0]!, append: false });
+    for (let i = 1; i < chunks.length; i++) log.push({ ...entry, text: chunks[i]!, append: false });
+  } else if (append) {
+    last!.text += entry.text;
+  } else {
+    log.push({ ...entry, append: false });
+  }
+}
+
+/** Join the raw entries of a saved log and bound it like a live log: join first, then limit */
+export function joinLogEntries(raw: readonly LogEntry[]): LogEntry[] {
+  const log: LogEntry[] = [];
+  for (const entry of raw) appendLogEntry(log, entry);
+  trimLog(log);
+  return log;
 }
 
 /** The ticket autopilot of a daemon's board (see auto.ts) */

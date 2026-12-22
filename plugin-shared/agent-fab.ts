@@ -16,12 +16,13 @@ const TOOL_FORMAT = 1;
 const WATCH_FORMAT = 1;
 
 /** An agent of a run was started by agent-fab: it must not control the board it runs on */
-export const startedByFab = (): boolean => process.env.AGENT_FAB === "1" || process.env.PI_FAB === "1";
+export const startedByFab = (): boolean => process.env.AGENT_FAB === "1";
 
 /** agent-fab as a process, on this Node unless the coding agent is a program with a runtime of its own */
 function agentFab(args: string[], signal?: AbortSignal) {
   const node = basename(process.execPath).startsWith("node") ? process.execPath : "node";
-  const child = spawn(node, [BIN, ...args], { windowsHide: true, ...(signal ? { signal } : {}) });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "PI_FAB" && !key.startsWith("PI_FAB_")));
+  const child = spawn(node, [BIN, ...args], { windowsHide: true, env, ...(signal ? { signal } : {}) });
   // a command that ended early does not read its input; its exit says why
   child.stdin.on("error", () => {});
   child.stdout.setEncoding("utf8");
@@ -236,7 +237,7 @@ const REDIRECT = new RegExp(`(?:(?<!\\S)\\d+|&)?[<>]+[&|]?\\s*${WORD.source}`, "
  * taken, so a call that a wrongly read quote seems to contain is found as well.
  */
 const CALL = new RegExp(
-  String.raw`(?<![\w.-])(?:agent|pi)-fab(?:@[\w.^~-]+|\.[jt]s)?["']?(?=[ \t<>])(?=((?:${QUOTED}|&>|[<>]&|[^"'\\\n;&|${"`"})])*))`,
+  String.raw`(?<![\w.-])agent-fab(?:@[\w.^~-]+|\.[jt]s)?["']?(?=[ \t<>])(?=((?:${QUOTED}|&>|[<>]&|[^"'\\\n;&|${"`"})])*))`,
   "g",
 );
 

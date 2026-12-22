@@ -180,7 +180,7 @@ describe("actsUnasked", () => {
     for (const command of [
       "agent-fab start calc/03", "agent-fab auto calc --max 2", "agent-fab stop", "echo '{}' | agent-fab tool board_merge",
       "cd /tmp/app && agent-fab merge a3d7d8 -y", "npx agent-fab@latest start 03", "node /opt/agent-fab/bin/agent-fab.js start 03", "node bin/agent-fab.ts discard x --yes",
-      "sh -c 'agent-fab merge a3d7d8 --yes'", '"/usr/local/bin/agent-fab" start 03', "agent-fab merge a3d7d8 \\\n  --yes", "pi-fab start 03", "agent-fab --agent pi start 03",
+      "sh -c 'agent-fab merge a3d7d8 --yes'", '"/usr/local/bin/agent-fab" start 03', "agent-fab merge a3d7d8 \\\n  --yes", "agent-fab --agent pi start 03",
       "agent-fab status; agent-fab start 03", "X=$(agent-fab start 03)", "agent-fab merge a3d7d8 --dry-run --yes",
     ]) assert.equal(actsUnasked(command), true, command);
   });
@@ -213,7 +213,7 @@ describe("actsUnasked", () => {
     for (const command of [
       "agent-fab status --json", "agent-fab log a3d7d8", "agent-fab diff a3d7d8 | head", "agent-fab tickets calc", "agent-fab merge a3d7d8", "agent-fab merge a3d7d8 --dry-run",
       "agent-fab auto calc --dry-run", "agent-fab --help", "cd ~/agent-fab && npm start", "cat docs/agent-fab.md", "ls agent-fab", "my-agent-fab start", "npm test -- --yes",
-      "agent-fab status && rm -f x --yes",
+      "agent-fab status && rm -f x --yes", "pi-fab start 03",
     ]) assert.equal(actsUnasked(command), false, command);
   });
 });

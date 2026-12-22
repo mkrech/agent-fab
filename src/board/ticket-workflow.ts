@@ -13,7 +13,7 @@ export function isTicketWorkflow(info: WorkflowInfo): boolean {
 
 /** The name a ticket uses for it: the file name without its extension, e.g. "quick-ticket" */
 export function workflowFileName(info: WorkflowInfo): string {
-  return basename(info.path).replace(/\.(fabro|dot)$/, "");
+  return basename(info.path).replace(/\.dot$/, "");
 }
 
 /** "quick-ticket", "QuickTicket" and "quick ticket" are the same name */

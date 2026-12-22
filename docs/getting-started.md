@@ -94,7 +94,7 @@ Relative paths are relative to the repo; `--worktrees=<dir>` works too. A direct
 | `.scratch/<feature>/spec.md` | the feature's spec, if it has one (convention of Matt's local tracker) | yes |
 | `.scratch/<feature>/issues/<NN>-<slug>.md` | tickets for the [backlog](backlog.md) (`/to-tickets`) | yes |
 | `.board/runs/<id>.json` | state of the runs | no |
-| `.board/runs/<id>.log.jsonl` | the run's log, one entry per line; it can contain command output | no |
+| `.board/runs/<id>.log.jsonl` | the run's log, one entry per line; it can contain command output; `w` on a merged or done ticket shows it, and the daemon deletes it 30 days after a merged or delivered run ended, or when there is no run file | no |
 | `.board/sessions/<id>/` | pi sessions of the runs (with subagent results) | no |
 | `.board/lock` | lock of the repo's daemon | no |
 | `.board/daemon.log` | log of the daemon | no |
@@ -102,3 +102,5 @@ Relative paths are relative to the repo; `--worktrees=<dir>` works too. A direct
 | `~/.agent-fab/boards/<repo>-<hash>.sock` | control socket of the repo's daemon, for the board and the [pi extension](control-from-pi.md) (outside the repo) | – |
 
 agent-fab excludes the local entries (`runs/`, `sessions/`, `lock`, `lock.takeover`, `daemon.log` and a worktree directory inside the repo) via `.git/info/exclude`; the repo's `.gitignore` stays unchanged.
+
+On the board, `w` on a merged (`◆`) or done (`✓`) ticket, and in the view of its run, shows the saved log read-only, with the same look and scroll keys as a live log but without the field for messages; a ticket without a saved log says so. When the daemon starts, it deletes the logs of merged and delivered runs that ended more than 30 days ago, and log files that belong to no run file. The run files stay, and logs of runs still on the board are never deleted, however old they are.

@@ -16,10 +16,10 @@
 # AGENT_FAB_CI_RETRIES: retries after read errors (default 3), AGENT_FAB_CI_RETRY_WAIT: seconds
 # between them (default 10).
 branch=$AGENT_FAB_BRANCH
-poll=${AGENT_FAB_CI_POLL:-${PI_FAB_CI_POLL:-15}}
-appear=${AGENT_FAB_CI_APPEAR:-${PI_FAB_CI_APPEAR:-12}}
-retries=${AGENT_FAB_CI_RETRIES:-${PI_FAB_CI_RETRIES:-3}}
-retry_wait=${AGENT_FAB_CI_RETRY_WAIT:-${PI_FAB_CI_RETRY_WAIT:-10}}
+poll=${AGENT_FAB_CI_POLL:-15}
+appear=${AGENT_FAB_CI_APPEAR:-12}
+retries=${AGENT_FAB_CI_RETRIES:-3}
+retry_wait=${AGENT_FAB_CI_RETRY_WAIT:-10}
 # not a whole number: the default, instead of a broken comparison (and endless retries) later
 number() { case $1 in '' | *[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 poll=$(number "$poll" 15)
@@ -28,7 +28,7 @@ retries=$(number "$retries" 3)
 retry_wait=$(number "$retry_wait" 10)
 
 url=$(git remote get-url origin 2>/dev/null)
-forge=${AGENT_FAB_FORGE:-${PI_FAB_FORGE:-}}
+forge=${AGENT_FAB_FORGE:-}
 if [ -z "$forge" ]; then
   case "$url" in
     *github*) forge=github ;;

@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { BOARD_DIR } from "../board/manager.ts";
+import { cleanEnv } from "../env.ts";
 import { socketPath } from "./protocol.ts";
 import { socketAlive } from "./server.ts";
 
@@ -55,7 +56,10 @@ export async function startDaemonProcess(repo: string, options: StartOptions = {
     ...(options.agent ? ["--agent", options.agent] : []),
     ...(options.worktreeDir ? ["--worktrees", options.worktreeDir] : []),
   ];
-  const child = spawn(nodeCommand(), args, { cwd: repo, detached: true, stdio: ["ignore", out, out] });
+  // the removed switches have no effect in the daemon either; it should not warn again in its log
+  const env = cleanEnv(process.env);
+  for (const name of ["AGENT_FAB_DAEMON", "AGENT_FAB_CONTROL"]) delete env[name];
+  const child = spawn(nodeCommand(), args, { cwd: repo, detached: true, stdio: ["ignore", out, out], env });
   closeSync(out);
   let exitCode: number | null | undefined;
   let failed: Error | undefined;

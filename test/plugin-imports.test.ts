@@ -38,4 +38,9 @@ describe("imports", () => {
     });
     assert.deepEqual(missing, []);
   });
+
+  it("the package installs only the command agent-fab", () => {
+    const { bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin: Record<string, string> };
+    assert.deepEqual(bin, { "agent-fab": "./bin/agent-fab.js" });
+  });
 });

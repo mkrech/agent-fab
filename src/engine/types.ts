@@ -154,8 +154,6 @@ export interface VersionRecord {
 export interface ThreadInfo {
   /** What the agent needs to continue the session after a restart (pi: its session file) */
   resume?: string;
-  /** Run files up to agent-fab 0.6.1: pi's session file; read like resume */
-  sessionFile?: string;
   /** Index in history of this thread's last stage */
   lastIndex: number;
   /** What its session had used when it last reported */

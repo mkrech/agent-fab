@@ -1016,7 +1016,7 @@ export class WorkflowRunner {
     const stageIndex = this.state.history.indexOf(stage);
 
     // After a restart: reopen the saved thread session
-    const savedResume = saved?.resume ?? saved?.sessionFile;
+    const savedResume = saved?.resume;
     const resumeToken = !existing && savedResume ? savedResume : undefined;
     const statsKey = threadKey ?? `${node.id}#${stage.visit}`;
     const session = existing ?? (await this.executors.openSession({
@@ -1213,7 +1213,7 @@ export class WorkflowRunner {
 
   // ---------------------------------------------------------------- Helpers
 
-  /** Environment for commands and agents: run, title, branch and base branch (e.g. for git diff "$AGENT_FAB_BASE_BRANCH"...HEAD), also as PI_FAB_* */
+  /** Environment for commands and agents: run, title, branch and base branch (e.g. for git diff "$AGENT_FAB_BASE_BRANCH"...HEAD) */
   private runEnv(): Record<string, string> {
     return fabVars({ RUN_ID: this.state.id, TITLE: this.state.title, BRANCH: this.state.branch, BASE_BRANCH: this.state.baseBranch });
   }

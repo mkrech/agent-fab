@@ -9,7 +9,7 @@ import { outgoing, startNode } from "../workflow/model.ts";
 import { box, c, fit, sanitize, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
-import { graphemes } from "./terminal-text.ts";
+import { graphemeWidth, graphemes } from "./terminal-text.ts";
 
 export interface Dialog {
   render(width: number, height: number): string[];
@@ -611,6 +611,116 @@ export class InputDialog implements Dialog {
 
 // ------------------------------------------------------------------ Notes for a returned run
 
+interface NoteCell {
+  g: string;
+  cursor?: boolean;
+}
+
+function noteCellsWidth(cells: readonly NoteCell[]): number {
+  let width = 0;
+  for (const cell of cells) width += graphemeWidth(cell.g);
+  return width;
+}
+
+/**
+ * Wrap plain text cells to `width`, marking where the inverse cursor cell went. The wrapping is
+ * the same word wrapping as the rest of the board, but the cursor cell is never dropped: when it
+ * is on a space that would end a line or be dropped at a wrap, it stays in the result.
+ */
+function wrapNoteCells(cells: readonly NoteCell[], width: number): { rows: NoteCell[][]; cursorFound: boolean } {
+  const rows: NoteCell[][] = [];
+  let line: NoteCell[] = [];
+  let lineWidth = 0;
+  let word: NoteCell[] = [];
+  let wordWidth = 0;
+  let blanks: NoteCell[] = [];
+  let droppedCursor: NoteCell | undefined;
+
+  const endLine = () => {
+    const cursorBlank = blanks.find((b) => b.cursor);
+    if (cursorBlank) droppedCursor = cursorBlank;
+    blanks = [];
+    rows.push(line);
+    line = [];
+    lineWidth = 0;
+  };
+
+  const endWord = () => {
+    if (wordWidth === 0) {
+      line.push(...word);
+    } else {
+      if (lineWidth > 0 && lineWidth + blanks.length + wordWidth > width) endLine();
+      if (droppedCursor) {
+        const w = graphemeWidth(droppedCursor.g);
+        if (lineWidth > 0 && lineWidth + w + blanks.length + wordWidth > width) {
+          rows.push(line);
+          line = [];
+          lineWidth = 0;
+        }
+        if (lineWidth + w > width) {
+          rows.push(line);
+          line = [];
+          lineWidth = 0;
+        }
+        line.push(droppedCursor);
+        lineWidth += w;
+        droppedCursor = undefined;
+        if (lineWidth + blanks.length + wordWidth > width) {
+          rows.push(line);
+          line = [];
+          lineWidth = 0;
+        }
+      }
+      line.push(...blanks, ...word);
+      lineWidth += blanks.length + wordWidth;
+      blanks = [];
+    }
+    word = [];
+    wordWidth = 0;
+  };
+
+  for (const cell of cells) {
+    const g = cell.g;
+    if (g === " ") {
+      endWord();
+      blanks.push(cell);
+      if (lineWidth + blanks.length > width && lineWidth > 0) {
+        const kept = blanks.slice(0, Math.max(0, width - lineWidth));
+        const dropped = blanks.slice(kept.length);
+        const cursorDropped = dropped.find((b) => b.cursor);
+        if (cursorDropped) droppedCursor = cursorDropped;
+        blanks = kept;
+      }
+      continue;
+    }
+    const w = graphemeWidth(g);
+    if (wordWidth + w > width) endWord();
+    if (lineWidth === 0 && blanks.length + wordWidth + w > width) {
+      endWord();
+      endLine();
+    }
+    word.push(cell);
+    wordWidth += w;
+  }
+  endWord();
+  if (blanks.some((b) => b.cursor)) droppedCursor = blanks.find((b) => b.cursor)!;
+  if (droppedCursor) {
+    const w = graphemeWidth(droppedCursor.g);
+    if (lineWidth + w <= width) {
+      line.push(droppedCursor);
+      lineWidth += w;
+    } else {
+      rows.push(line);
+      line = [droppedCursor];
+      lineWidth = w;
+    }
+    droppedCursor = undefined;
+  }
+  rows.push(line);
+  const cursorFound = rows.some((row) => row.some((c) => c.cursor));
+  return { rows, cursorFound };
+}
+
 /** A small multiline text field: Enter makes a new line, ctrl+s sends in the dialog */
 class NoteArea {
   private chars: string[] = [];
@@ -618,6 +728,11 @@ class NoteArea {
 
   getValue(): string {
     return this.chars.join("");
+  }
+
+  setValue(text: string): void {
+    this.chars = graphemes(text);
+    this.cursor = this.chars.length;
   }
 
   private lineStart(at = this.cursor): number {
@@ -660,22 +775,62 @@ class NoteArea {
       const text = data.replace(/\r\n?/g, "\n").replace(/\t/g, "  ").replace(/\p{Control}/gu, (ch) => (ch === "\n" ? "\n" : ""));
       if (!text) return;
       const added = graphemes(text);
-      this.chars.splice(this.cursor, 0, ...added);
+      // no spread into splice: a large paste would exceed the call stack
+      this.chars = this.chars.slice(0, this.cursor).concat(added, this.chars.slice(this.cursor));
       this.cursor += added.length;
     }
   }
 
-  render(width: number): string[] {
-    const before = this.chars.slice(0, this.cursor).join("");
-    const after = this.chars.slice(this.cursor + 1).join("");
-    const at = this.chars[this.cursor];
-    const marked =
-      at === undefined
-        ? `${before}${c.inverse(" ")}${after}`
-        : at === "\n"
-          ? `${before}${c.inverse(" ")}\n${after}`
-          : `${before}${c.inverse(at)}${after}`;
-    return marked.split("\n").flatMap((line) => wrapText(line, Math.max(1, width)));
+  /** The wrapped lines and which of them holds the inverse cursor */
+  render(width: number): { lines: string[]; cursorLine: number } {
+    const w = Math.max(1, width);
+    const logical: NoteCell[][] = [[]];
+    let cursorLogical = 0;
+    for (let i = 0; i < this.chars.length; i++) {
+      const g = this.chars[i]!;
+      if (i === this.cursor) {
+        cursorLogical = logical.length - 1;
+        if (g !== "\n") {
+          logical[logical.length - 1]!.push({ g, cursor: true });
+          continue;
+        }
+      }
+      if (g === "\n") logical.push([]);
+      else logical[logical.length - 1]!.push({ g });
+    }
+    if (this.cursor === this.chars.length) cursorLogical = logical.length - 1;
+
+    const lines: string[] = [];
+    let cursorLine = 0;
+    let found = false;
+    for (const [index, cells] of logical.entries()) {
+      const wrapped = wrapNoteCells(cells, w);
+      // the cursor at the end of a line (or on a newline) is a cell after the last character
+      if (index === cursorLogical && !wrapped.cursorFound) {
+        const last = wrapped.rows.at(-1)!;
+        if (noteCellsWidth(last) + 1 <= w) last.push({ g: " ", cursor: true });
+        else wrapped.rows.push([{ g: " ", cursor: true }]);
+      }
+      for (const row of wrapped.rows) {
+        let hasCursor = false;
+        const text = row
+          .map((cell) => {
+            if (cell.cursor) {
+              hasCursor = true;
+              return c.inverse(cell.g);
+            }
+            return cell.g;
+          })
+          .join("");
+        if (hasCursor && !found) {
+          cursorLine = lines.length;
+          found = true;
+        }
+        lines.push(text);
+      }
+    }
+    if (!found) cursorLine = Math.max(0, lines.length - 1);
+    return { lines, cursorLine };
   }
 }
 
@@ -687,12 +842,16 @@ export class NotesDialog implements Dialog {
   private readonly onClose: () => void;
   private readonly note = new NoteArea();
   private error: string | undefined;
+  /** First line of the notes shown: it follows the cursor */
+  private scroll = 0;
 
-  constructor(title: string, message: string, onSubmit: (notes: string) => void, onClose: () => void) {
+  constructor(title: string, message: string, onSubmit: (notes: string) => void, onClose: () => void, initial: { notes?: string; error?: string } = {}) {
     this.title = title;
     this.message = message;
     this.onSubmit = onSubmit;
     this.onClose = onClose;
+    if (initial.notes) this.note.setValue(initial.notes);
+    this.error = initial.error;
   }
 
   private submit(): void {
@@ -723,15 +882,45 @@ export class NotesDialog implements Dialog {
     this.note.handleInput(text);
   }
 
-  render(width: number): string[] {
+  render(width: number, height = 24): string[] {
     const w = dialogWidth(width, 80);
     const inner = w - 4;
-    const lines = [...wrapText(this.message, inner), ""];
-    const area = this.note.render(inner - 2);
-    for (const line of area) lines.push(`  ${line}`);
-    if (this.error) lines.push("", c.red(this.error));
-    lines.push("", c.gray("ctrl+s return · ⏎ new line · esc cancel"));
-    return box(lines.map((l) => ` ${l}`), w, { border: c.lightBlue, title: c.white(this.title) });
+    // The border takes two rows; everything below has to fit into the rest
+    const maxRows = Math.max(1, height - 2);
+    let message = wrapText(this.message, inner);
+    let error = this.error ? wrapText(c.red(this.error), inner) : [];
+    const keys = wrapText(c.gray("ctrl+s return · ⏎ new line · esc cancel"), inner);
+    const gaps = { afterMessage: true, beforeError: true, beforeKeys: true };
+    const gapCount = () => Number(gaps.afterMessage) + Number(gaps.beforeError && error.length > 0) + Number(gaps.beforeKeys);
+    // Always keep the keys and one row of the notes; give up gaps first, then the message, then the reason
+    while (message.length + error.length + keys.length + gapCount() + 1 > maxRows) {
+      if (gaps.afterMessage) gaps.afterMessage = false;
+      else if (gaps.beforeError && error.length > 0) gaps.beforeError = false;
+      else if (gaps.beforeKeys) gaps.beforeKeys = false;
+      else if (message.length > 0) message = message.slice(0, -1);
+      else if (error.length > 0) error = error.slice(0, -1);
+      else break;
+    }
+    const maxNote = Math.max(1, maxRows - message.length - error.length - keys.length - gapCount());
+    const area = this.note.render(Math.max(1, inner - 2));
+    const rows = Math.min(area.lines.length, maxNote);
+    const maxScroll = Math.max(0, area.lines.length - rows);
+    if (area.cursorLine < this.scroll) this.scroll = area.cursorLine;
+    else if (area.cursorLine >= this.scroll + rows) this.scroll = area.cursorLine - rows + 1;
+    this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
+    const shown = area.lines.slice(this.scroll, this.scroll + rows);
+
+    const lines: string[] = [];
+    lines.push(...message);
+    if (gaps.afterMessage && message.length > 0) lines.push("");
+    for (const line of shown) lines.push(`  ${line}`);
+    if (error.length > 0) {
+      if (gaps.beforeError) lines.push("");
+      lines.push(...error);
+    }
+    if (gaps.beforeKeys) lines.push("");
+    lines.push(...keys);
+    return box(lines.slice(0, maxRows).map((l) => ` ${l}`), w, { border: c.lightBlue, title: c.white(this.title) });
   }
 }
 

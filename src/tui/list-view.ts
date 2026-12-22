@@ -256,7 +256,7 @@ export function listKeys(row: ListRow | undefined, ctx: ListKeysContext): string
   } else if (row?.kind === "ticket") {
     if (row.run) own.push(...forRun(row.run, row.delivered), "i ticket", ...overChecked);
     else {
-      own.push(...(row.past ? ["⏎ run", "i ticket"] : ["⏎ ticket"]));
+      own.push(...(row.past ? ["⏎ run", "i ticket", "w log"] : ["⏎ ticket"]));
       const t = row.ticket;
       if (!overChecked.length && t.state === "ready" && !row.held && !row.plan && !t.uncommitted && !isDone(t)) own.push("s start");
       if (row.checkable && ctx.hasAutopilot) own.push(`space ${row.checked ? "uncheck" : "check"}`);

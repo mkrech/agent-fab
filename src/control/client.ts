@@ -177,8 +177,7 @@ export class BoardClient {
 
   /**
    * A board action as the board's keys run it (merge, discard, cancel …), through the daemon:
-   * a board without one (agent-fab --no-daemon) refuses. A merge can take a while, so the
-   * timeout is generous.
+   * the demo has none and refuses. A merge can take a while, so the timeout is generous.
    */
   call<T>(name: BoardCall, ...args: unknown[]): Promise<T> {
     return this.request<T>("call", { name, args }, 5 * 60_000);
