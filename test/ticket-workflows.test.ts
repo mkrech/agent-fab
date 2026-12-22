@@ -43,14 +43,16 @@ function makeRepo(check = "test -f code.txt"): string {
 /** What the fake agent does at a node's n-th visit (from 1): its answer; it may change files in cwd */
 type Agent = (node: string, visit: number, cwd: string) => string;
 
-async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outputs: string[] = [], ticket = TICKET_PATH): Promise<{ run: RunState; stages: string[]; status: string; repo: string }> {
+async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outputs: string[] = [], ticket = TICKET_PATH): Promise<{ run: RunState; stages: string[]; status: string; repo: string; manager: RunManager; prompts: string[] }> {
   const visits = new Map<string, number>();
+  const prompts: string[] = [];
   const executors = (run: RunState): Executors => ({
     async openSession(o) {
       return {
-        async prompt() {
+        async prompt(text) {
           const node = run.currentNode!;
           visits.set(node, (visits.get(node) ?? 0) + 1);
+          prompts.push(`${node}: ${text}`);
           return { text: agent(node, visits.get(node)!, o.cwd), aborted: false };
         },
         async steer() {},
@@ -71,14 +73,18 @@ async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outp
   const manager = new RunManager({ repo, executors });
   const info = manager.listWorkflows().find((w) => w.path.endsWith(`/${workflow}.dot`))!;
   const state = await manager.createRun(info.path, "01: Add", { task: "01: Add", ticket });
-  const start = Date.now();
-  while (state.status === "running") {
-    if (Date.now() - start > 20_000) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 10));
-  }
+  await settleRun(state);
   const path = join(state.worktree, ticket);
   const status = existsSync(path) ? /Status:\*\* (\S+)/.exec(readFileSync(path, "utf8"))![1]! : "gone";
-  return { run: state, stages: state.history.map((s) => s.nodeId), status, repo };
+  return { run: state, stages: state.history.map((s) => s.nodeId), status, repo, manager, prompts };
+}
+
+async function settleRun(state: RunState, ms = 20_000): Promise<void> {
+  const start = Date.now();
+  while (state.status === "running") {
+    if (Date.now() - start > ms) throw new Error("Timeout");
+    await new Promise((r) => setTimeout(r, 10));
+  }
 }
 const write = (cwd: string, text: string) => writeFileSync(join(cwd, "code.txt"), text);
 
@@ -279,6 +285,67 @@ describe("versions-ticket", () => {
   });
 });
 
+describe("returning a bundled ticket workflow run with notes", () => {
+  const NOTES = "Please fix the edge case\nand add a test for it";
+  async function returned(workflow: string, agent: Agent, repo = makeRepo()) {
+    const first = await runTicket(workflow, agent, repo);
+    assert.equal(first.run.status, "succeeded", first.run.error);
+    const before = first.prompts.length;
+    await first.manager.returnRun(first.run.id, NOTES);
+    await settleRun(first.run);
+    assert.equal(first.run.status, "succeeded", first.run.error);
+    return { ...first, after: first.prompts.slice(before), note: first.run.history.find((s) => s.type === "note")! };
+  }
+
+  it("quick-ticket goes back to implement and runs checks and resolve again", async () => {
+    const { run, note, after } = await returned("quick-ticket", (node, _visit, cwd) => {
+      if (node === "implement") write(cwd, "a");
+      return "done";
+    });
+    assert.equal(note.notes, NOTES);
+    assert.equal(note.summary, "returned to implement");
+    assert.deepEqual(run.history.slice(run.history.indexOf(note) + 1).map((s) => s.nodeId), ["implement", "checks", "resolve", "exit"]);
+    assert.ok(after.find((p) => p.startsWith("implement: "))!.includes(NOTES));
+  });
+
+  it("implement-ticket reruns checks and review, and the review sees the notes and that it was returned", async () => {
+    const { run, note, after } = await returned("implement-ticket", (node, _visit, cwd) => {
+      if (node === "implement") write(cwd, "a");
+      return node === "review" ? APPROVE : "done";
+    });
+    assert.equal(note.summary, "returned to implement");
+    assert.deepEqual(run.history.slice(run.history.indexOf(note) + 1).map((s) => s.nodeId), ["implement", "checks", "review", "resolve", "exit"]);
+    assert.ok(after.find((p) => p.startsWith("implement: "))!.includes(NOTES));
+    const review = after.find((p) => p.startsWith("review: "))!;
+    assert.ok(review.includes(NOTES));
+    assert.match(review, /The run was returned to implement with these notes from the person:/);
+  });
+
+  it("thorough-ticket runs both reviews again, both see the notes", async () => {
+    const { run, note, after } = await returned("thorough-ticket", (node, _visit, cwd) => {
+      if (node === "implement") write(cwd, "a");
+      return node === "review" || node === "second_review" ? APPROVE : "done";
+    });
+    assert.equal(note.summary, "returned to implement");
+    assert.deepEqual(run.history.slice(run.history.indexOf(note) + 1).map((s) => s.nodeId), ["implement", "checks", "review", "second_review", "resolve", "exit"]);
+    for (const node of ["review", "second_review"]) assert.ok(after.find((p) => p.startsWith(`${node}: `))!.includes(NOTES), node);
+  });
+
+  it("versions-ticket keeps its versions and goes back to next", async () => {
+    const { run, note, after } = await returned("versions-ticket", (node, visit, cwd) => {
+      if (node === "next") write(cwd, `v${visit}`);
+      return node === "audit" ? DONE : "done";
+    });
+    assert.equal(note.summary, "returned to next");
+    const initialVersions = run.versions!.slice(0, 2).map((v) => v.tag);
+    assert.ok(initialVersions.length === 2);
+    assert.deepEqual(run.versions!.slice(0, 2).map((v) => v.tag), initialVersions, "its versions stay");
+    assert.ok(run.versions!.length > 2, "and it publishes more");
+    assert.deepEqual(run.history.slice(run.history.indexOf(note) + 1).map((s) => s.nodeId), ["next", "checks", "audit", "resolve", "exit"]);
+    assert.ok(after.find((p) => p.startsWith("next: "))!.includes(NOTES));
+  });
+});
+
 describe("research-ticket", () => {
   const DOC = "docs/research/calc/01-add.md";
   const server = createServer((req, res) => {
@@ -381,6 +448,25 @@ describe("research-ticket", () => {
     assert.match(output, /"## Uncertain" is missing/);
     assert.match(output, /source \[1\] is not used/);
     assert.match(output, /changes only its document and the ticket, not code\.txt/);
+  });
+
+  it("can be returned with notes, which research and review see", async () => {
+    const repo = makeRepo();
+    const first = await runTicket("research-ticket", (node, visit, cwd) => {
+      if (node === "research") put(cwd, `${good()}\n\nround ${visit}`);
+      return node === "review" ? APPROVE : "done";
+    }, repo);
+    assert.equal(first.run.status, "succeeded", first.run.error);
+    const before = first.prompts.length;
+    await first.manager.returnRun(first.run.id, "add one more source");
+    await settleRun(first.run);
+    assert.equal(first.run.status, "succeeded", first.run.error);
+    const note = first.run.history.find((s) => s.type === "note")!;
+    assert.equal(note.summary, "returned to research");
+    assert.deepEqual(first.run.history.slice(first.run.history.indexOf(note) + 1).map((s) => s.nodeId), ["research", "sources", "review", "resolve", "exit"]);
+    const after = first.prompts.slice(before);
+    assert.ok(after.find((p) => p.startsWith("research: "))!.includes("add one more source"));
+    assert.ok(after.find((p) => p.startsWith("review: "))!.includes("add one more source"));
   });
 });
 
@@ -591,5 +677,23 @@ describe("audit-ticket", () => {
     assert.match(output, /not code\.txt: restore it/);
     assert.match(output, /not \.scratch\/calc\/spec\.md: restore it/);
     assert.match(output, /does not change other tickets: restore \.scratch\/calc\/issues\/01-add\.md/);
+  });
+
+  it("can be returned with notes, which inspect and review see", async () => {
+    const first = await run((node, _visit, cwd) => {
+      if (node === "inspect") files(cwd, { [`${DIR}/audit.md`]: audit(ADD, ERRORS, OFFLINE) });
+      return node === "review" ? APPROVE : "done";
+    });
+    assert.equal(first.run.status, "succeeded", first.run.error);
+    const before = first.prompts.length;
+    await first.manager.returnRun(first.run.id, "check the offline point again");
+    await settleRun(first.run);
+    assert.equal(first.run.status, "succeeded", first.run.error);
+    const note = first.run.history.find((s) => s.type === "note")!;
+    assert.equal(note.summary, "returned to inspect");
+    assert.deepEqual(first.run.history.slice(first.run.history.indexOf(note) + 1).map((s) => s.nodeId), ["inspect", "points", "review", "again", "resolve", "exit"]);
+    const after = first.prompts.slice(before);
+    assert.ok(after.find((p) => p.startsWith("inspect: "))!.includes("check the offline point again"));
+    assert.ok(after.find((p) => p.startsWith("review: "))!.includes("check the offline point again"));
   });
 });

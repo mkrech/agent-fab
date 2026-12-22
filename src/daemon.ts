@@ -95,10 +95,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     options.manager ??
     new RunManager({
       repo: options.repo,
+      log,
       ...(options.piCommand ? { piCommand: options.piCommand } : {}),
       ...(options.agent ? { defaultAgent: options.agent } : {}),
       ...(options.worktreeDir ? { worktreeDir: options.worktreeDir } : {}),
     });
+  manager.setLog(log);
   const tookOver = manager.lock();
   const auto = new AutoPilot(manager, { log: (m) => log(`auto ${m}`) });
   const awake = keepAwake(auto, { log });

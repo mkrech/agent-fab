@@ -115,7 +115,7 @@ describe("opencode plugin", () => {
   it("is called agent-fab and registers the board tools with JSON schemas", async () => {
     assert.equal(plugin.id, "agent-fab");
     const { tools } = await load();
-    assert.deepEqual(Object.keys(tools), ["board_status", "board_answer", "board_start_ticket", "board_create_ticket", "board_merge", "board_discard", "board_cancel", "board_diff", "board_log", "board_update", "board_resume", "board_steer", "board_deliver", "board_auto_start", "board_auto_stop", "board_auto_resume", "board_auto_merge", "board_auto_deliver", "board_auto_discard"]);
+    assert.deepEqual(Object.keys(tools), ["board_status", "board_answer", "board_start_ticket", "board_create_ticket", "board_merge", "board_discard", "board_cancel", "board_diff", "board_log", "board_update", "board_resume", "board_return", "board_steer", "board_deliver", "board_auto_start", "board_auto_stop", "board_auto_resume", "board_auto_merge", "board_auto_deliver", "board_auto_discard"]);
     for (const tool of Object.values(tools)) assert.equal((tool.input as { type: string }).type, "object", tool.name);
     assert.match(tools.board_answer!.description, /never decide a agent-fab gate on your own/, "guidelines are part of the description");
   });

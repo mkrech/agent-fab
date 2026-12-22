@@ -9,7 +9,7 @@
 //   board_diff           tool: a run's changes against its base branch
 //   board_log            tool: a run's stages, last agent response and command output
 //   board_update         tool: bring a finished run up to date with its base, after the user allows it
-//   board_resume         tool: resume an interrupted or cancelled run, after the user allows it
+//   board_resume         tool: resume an interrupted, cancelled or model-error run, after the user allows it
 //   board_steer          tool: send a running agent a message (now or as follow-up), after the user allows it
 //   board_deliver        tool: deliver a finished run as a pull/merge request, after the user allows it
 //   board_auto_*         tools: the autopilot, after the user allows it

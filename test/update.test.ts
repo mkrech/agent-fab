@@ -220,7 +220,7 @@ describe("updating a run with its base branch", () => {
     assert.equal(resolves, 3, "max_visits=3 on resolve");
     assert.ok(existsSync(b.worktree));
     assert.match(git(b.worktree, "diff", "--name-only", "--diff-filter=U"), /calc\.py/, "the merge is left in the worktree for a look by hand");
-    assert.deepEqual(runKeys(b), ["u update", "m merge", "⏎ run", `d discard #${b.id}`]);
+    assert.deepEqual(runKeys(b), ["u update", "m merge", "R return", "⏎ run", `d discard #${b.id}`]);
     await assert.rejects(manager.merge(b.id), /unfinished merge of main .*git merge --abort.*or u/, "m says what to do with the half-done merge");
     assert.equal(manager.updateBlocker(b.id), undefined, "u may try again");
     await manager.update(b.id);

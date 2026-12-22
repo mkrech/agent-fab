@@ -5,22 +5,25 @@
 // The repo's checkout and its branch are not touched; what the pass did is taken over (or not) by
 // hand afterwards.
 //
-// The pass halts at the first run that fails, is cancelled, cannot be merged or ends without
-// resolving its ticket, and skips nothing it could have done: tickets that are not
+// A run that fails on a model error is retried (5, 15, 30 and then every 60 minutes, until its
+// deadline); the pass halts at the first run that fails otherwise, is cancelled, cannot be merged
+// or ends without resolving its ticket, and skips nothing it could have done: tickets that are not
 // ready-for-agent, not committed, name a workflow there is not, or are blocked by such a ticket
 // are skipped and listed. A run that asks a question waits for the person, as any run does.
 // It ends after maxTickets merged tickets or once its time is up (a running ticket may finish).
 // One pass runs at a time; its state is saved in .board/auto/<id>.json.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { formatDuration } from "../duration.ts";
 import { workedMs } from "../engine/runner.ts";
+import { resumableStatus } from "../engine/state.ts";
 import type { RunState, RunStats } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import { runShell } from "../exec/local.ts";
+import { writeFileAtomic } from "./atomic.ts";
 import { type Ticket, isDone, loadTickets, parseTicket, runForTicket } from "./backlog.ts";
 import { BOARD_DIR, BUNDLED_WORKFLOWS, type RunManager } from "./manager.ts";
 import { closedAs, readSavedRun } from "./saved-runs.ts";
@@ -29,6 +32,39 @@ import { workflowOf, workflowProblem } from "./ticket-workflow.ts";
 export const AUTO_DIR = "auto";
 export const DEFAULT_MAX_TICKETS = 10;
 export const DEFAULT_HOURS = 8;
+
+/** Minutes to wait before the next try after 1, 2, 3, 4+ model errors in a row */
+export const RETRY_WAITS_MIN = [5, 15, 30, 60] as const;
+
+/** How long to wait before the next try after `failures` model errors in a row */
+export function retryWaitMs(failures: number): number {
+  const i = Math.min(Math.max(failures, 1), RETRY_WAITS_MIN.length) - 1;
+  return RETRY_WAITS_MIN[i]! * 60_000;
+}
+
+/** Failed model attempts of the current node in a row, since the last stage that succeeded */
+export function modelRetryFailures(run: RunState): number {
+  const node = run.currentNode;
+  let n = 0;
+  for (let i = run.history.length - 1; i >= 0; i--) {
+    const stage = run.history[i]!;
+    if (stage.status === "succeeded" || stage.status === "partially_succeeded") break;
+    if (stage.status === "failed" && (node === undefined || stage.nodeId === node)) n++;
+  }
+  return Math.max(1, n);
+}
+
+/** A run waiting for its next try after a model error */
+export interface AutoRetry {
+  /** The model error that stopped the run */
+  error: string;
+  /** When the next try starts (ms) */
+  at: number;
+  /** Model errors in a row in this series */
+  failures: number;
+  /** The run's resumes when this wait began, to notice a resume by hand */
+  resumes: number;
+}
 
 export type AutoStatus =
   /** A ticket's run is active, or the next one is about to start */
@@ -114,6 +150,8 @@ export interface AutoPass {
   prUrl?: string;
   /** Chosen tickets (ids): the pass runs only these, by number; without, every ready ticket of the feature */
   only?: string[];
+  /** Waiting to retry the current run after a model error */
+  retry?: AutoRetry;
 }
 
 /** Why a pass passes a ticket over, in short; `elsewhere`: merged in or requested by another pass, or no workflow can run it */
@@ -186,7 +224,7 @@ export function chooseNextTicket(
       skip("elsewhere", elsewhere);
       continue;
     }
-    if (t.state === "waiting") {
+    if (t.status !== "ready-for-agent") {
       skip("not ready", t.status ? `Status ${t.status}, not ready-for-agent` : "no Status, not ready-for-agent");
       continue;
     }
@@ -284,6 +322,9 @@ export function formatPass(p: AutoPass): string[] {
   const lines = [`  pass ${p.id} ${p.feature}: ${state}, ${n("merged")} merged on ${p.branch}${skipped ? `, ${skipped} skipped` : ""}`];
   if (p.reason && !p.closed) lines.push(`    ${p.reason}`);
   if (p.only) lines.push(`    only ${p.only.map((id) => id.slice(id.lastIndexOf("/") + 1)).join(", ")}`);
+  if (p.status === "running" && p.retry) {
+    lines.push(`    waiting after a model error: ${p.retry.error}; next try at ${new Date(p.retry.at).toLocaleTimeString()}`);
+  }
   if (p.status === "running") lines.push(`    ends after ${p.maxTickets} ticket(s) or at ${new Date(p.deadline).toLocaleTimeString()}`);
   for (const t of p.tickets) {
     const took = ticketTime(t);
@@ -321,7 +362,7 @@ export function describePlan(plan: AutoPreview): string[] {
     ...(plan.beyond?.length ? [`Over the limit of ${plan.maxTickets}, not run either: ${someNumbers(plan.beyond)}`] : []),
     ...(plan.replaces ? [`Pass ${plan.replaces.id} merged no ticket: it is discarded first (its branch ${plan.replaces.branch} is deleted).`] : []),
     `Each run that resolves its ticket is merged into a new branch auto/${plan.feature}-<date> made from ${plan.from}; ${plan.from} and the checkout stay as they are.`,
-    `It halts at the first failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
+    `It retries a run that fails on a model error (5, 15, 30 and then every 60 minutes, until its deadline), halts at another failure and ends after ${plan.maxTickets} ticket(s) or ${plan.hours} h. Afterwards the branch is merged into ${plan.from} or dropped, on your word.`,
   ];
 }
 
@@ -331,7 +372,7 @@ export function describePlan(plan: AutoPreview): string[] {
  */
 export function choiceBlocker(t: Ticket): string | undefined {
   if (isDone(t)) return `Ticket ${t.number} (${t.title}) is ${t.status} already`;
-  if (t.state === "waiting") return `Ticket ${t.number} (${t.title}) is ${t.status || "without a Status"}, not ready-for-agent: a pass would not run it`;
+  if (t.status !== "ready-for-agent") return `Ticket ${t.number} (${t.title}) is ${t.status || "without a Status"}, not ready-for-agent: a pass would not run it`;
   if (t.uncommitted) return `Ticket ${t.number} (${t.title}) is not committed: runs see only committed files`;
   return undefined;
 }
@@ -413,6 +454,8 @@ export class AutoPilot {
   private readonly listeners = new Set<() => void>();
   /** Passes whose delivery is under way: a second one would push and open twice */
   private readonly delivering = new Set<string>();
+  /** Timers that wake a waiting pass for its next try */
+  private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private readonly now: () => number;
   private readonly manager: RunManager;
   private readonly options: AutoPilotOptions;
@@ -438,6 +481,7 @@ export class AutoPilot {
           pass.status = "interrupted";
           pass.reason = "the daemon stopped while the pass ran";
           pass.endedAt = this.now();
+          delete pass.retry;
           this.save(pass);
         }
         this.addStats(pass);
@@ -743,7 +787,8 @@ export class AutoPilot {
 
   /**
    * Continue a pass that halted, stopped or was interrupted: its run continues if it was
-   * interrupted or cancelled; a failed one is retried only after it was resumed or discarded.
+   * interrupted or cancelled, or failed on a model error; a failed run for another reason is
+   * retried only after it was discarded.
    */
   async resume(id: string): Promise<AutoPass> {
     if (this.closed) throw new Error("The board is stopping");
@@ -756,7 +801,12 @@ export class AutoPilot {
     if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
     if (!(await gitOps.branchExists(this.manager.repo, pass.branch))) throw new Error(`The branch ${pass.branch} no longer exists`);
     const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
-    if (run && (run.status === "interrupted" || run.status === "cancelled")) this.manager.resume(run.id);
+    this.clearRetry(pass);
+    if (run && resumableStatus(run)) {
+      this.manager.resume(run.id);
+      const entry = pass.tickets.find((t) => t.run === run.id);
+      if (entry) this.update(pass, entry, { result: "running" });
+    }
     pass.status = "running";
     delete pass.reason;
     delete pass.endedAt;
@@ -830,6 +880,7 @@ export class AutoPilot {
     }
 
     const title = `${next.number}: ${next.title}`;
+    this.clearRetry(pass);
     try {
       const run = await this.manager.createRun(workflowOf(next, this.manager.listWorkflows()).path, title, { task: title, ticket: next.path }, { base: pass.branch });
       pass.current = run.id;
@@ -850,6 +901,7 @@ export class AutoPilot {
     const run = this.manager.get(runId)?.state;
     if (!run) {
       // discarded or merged by hand, from the board or a tool
+      this.clearRetry(pass);
       const saved = readSavedRun(this.manager.repo, runId);
       const closed = closedAs(saved);
       if (entry) {
@@ -861,15 +913,30 @@ export class AutoPilot {
       this.changed(pass);
       return true;
     }
-    if (run.status === "running" || run.status === "waiting") return false;
+    if (run.status === "running" || run.status === "waiting") {
+      // resumed by hand while the pass waited: go on with the run, do not resume it again
+      if (this.clearRetry(pass)) this.changed(pass);
+      if (entry) this.update(pass, entry, { result: "running" });
+      return false;
+    }
+    // a wait belongs to the failed run it was set for; a resume by hand or another end drops it
+    if (pass.retry && (run.status !== "failed" || !resumableStatus(run) || (run.resumes ?? 0) !== pass.retry.resumes)) {
+      this.clearRetry(pass);
+      this.changed(pass);
+    }
+    if (run.status === "failed" && resumableStatus(run)) return this.settleModelError(pass, entry, run);
     if (run.status !== "succeeded") {
+      this.clearRetry(pass);
       if (entry) this.update(pass, entry, { result: "failed", reason: `run ${runId} ${run.status}`, endedAt: run.finishedAt ?? this.now(), ...usageOf(run) });
-      // a failed run cannot be resumed: discarding it lets the pass run the ticket afresh;
+      // a failed run for another reason cannot be resumed: discarding it lets the pass run the ticket afresh;
       // an interrupted or cancelled one continues when the pass is resumed
       const next = run.status === "failed" ? "discard the run (d on its line, or board_discard), then resume the pass to run the ticket again" : "resume the pass to continue it";
       this.end(pass, "halted", `Run ${runId} (${run.title}) ${run.status}: ${next}`);
       return false;
     }
+    this.clearRetry(pass);
+    // also a run that succeeded while the pass was halted is running until it is merged
+    if (entry) this.update(pass, entry, { result: "running" });
     const blocker = this.manager.mergeBlocker(runId);
     if (blocker) {
       this.end(pass, "halted", `Run ${runId} (${run.title}) cannot be merged: ${blocker}`);
@@ -899,6 +966,89 @@ export class AutoPilot {
     this.changed(pass);
     this.log(`pass ${pass.id}: merged ${runId} into ${pass.branch}`);
     return true;
+  }
+
+  /**
+   * A run that failed on a model error is retried after 5, 15, 30 and then 60 minutes; a stage
+   * that succeeded after a retry starts the series again. No retry starts after the deadline.
+   */
+  private settleModelError(pass: AutoPass, entry: AutoTicket | undefined, run: RunState): boolean {
+    const now = this.now();
+    const error = run.error ?? [...run.history].reverse().find((stage) => stage.status === "failed")?.error ?? "model error";
+    const waiting = pass.retry;
+    if (waiting && waiting.resumes === (run.resumes ?? 0)) {
+      if (now < waiting.at) {
+        // the timer may have woken early or been cleared: keep the wait armed
+        if (!this.retryTimers.has(pass.id)) this.armRetryTimer(pass, waiting.at);
+        return false;
+      }
+      if (now >= pass.deadline) return this.haltModelError(pass, entry, run, waiting.error);
+      if (!this.stillRunning(pass)) return false;
+      this.clearRetry(pass);
+      this.changed(pass);
+      this.log(`pass ${pass.id}: retrying run ${run.id} after a model error`);
+      try {
+        this.manager.resume(run.id);
+        if (entry) this.update(pass, entry, { result: "running" });
+      } catch (err) {
+        this.clearRetry(pass);
+        if (entry) this.update(pass, entry, { result: "failed", reason: `could not resume run ${run.id}: ${(err as Error).message}`, endedAt: run.finishedAt ?? this.now(), ...usageOf(run) });
+        this.end(pass, "halted", `Run ${run.id} (${run.title}) could not be resumed after a model error: ${(err as Error).message}`);
+        return false;
+      }
+      return false;
+    }
+    const failures = modelRetryFailures(run);
+    const at = now + retryWaitMs(failures);
+    if (now >= pass.deadline || at >= pass.deadline) return this.haltModelError(pass, entry, run, error);
+    this.scheduleRetry(pass, { error, at, failures, resumes: run.resumes ?? 0 });
+    this.log(`pass ${pass.id}: run ${run.id} failed on a model error (${failures} in a row); next try at ${new Date(at).toISOString()}`);
+    return false;
+  }
+
+  /** The pass cannot retry the run before its deadline: halt with the provider's error */
+  private haltModelError(pass: AutoPass, entry: AutoTicket | undefined, run: RunState, error: string): false {
+    this.clearRetry(pass);
+    if (entry) this.update(pass, entry, { result: "failed", reason: `run ${run.id} failed on a model error`, endedAt: run.finishedAt ?? this.now(), ...usageOf(run) });
+    this.end(
+      pass,
+      "halted",
+      `Run ${run.id} (${run.title}) failed on a model error and cannot be retried before the pass's deadline: ${error}; resume the pass (r, board_auto_resume) to continue it`,
+    );
+    return false;
+  }
+
+  private scheduleRetry(pass: AutoPass, retry: AutoRetry): void {
+    pass.retry = retry;
+    this.armRetryTimer(pass, retry.at);
+    this.changed(pass);
+  }
+
+  private armRetryTimer(pass: AutoPass, at: number): void {
+    this.clearRetryTimer(pass.id);
+    const timer = setTimeout(
+      () => {
+        this.retryTimers.delete(pass.id);
+        this.poke();
+      },
+      Math.max(0, at - this.now()),
+    );
+    timer.unref?.();
+    this.retryTimers.set(pass.id, timer);
+  }
+
+  /** Drop the wait of a pass and its timer; true if it was waiting */
+  private clearRetry(pass: AutoPass): boolean {
+    this.clearRetryTimer(pass.id);
+    if (pass.retry === undefined) return false;
+    delete pass.retry;
+    return true;
+  }
+
+  private clearRetryTimer(id: string): void {
+    const timer = this.retryTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.retryTimers.delete(id);
   }
 
   /** Why a finished run did not finish its ticket, judged by the ticket's Status in what would be merged; undefined: it did */
@@ -947,6 +1097,7 @@ export class AutoPilot {
   /** End a running pass; one that ended meanwhile (stopped while a step awaited) keeps how it ended */
   private end(pass: AutoPass, status: Exclude<AutoStatus, "running">, reason: string): void {
     if (pass.status !== "running") return;
+    this.clearRetry(pass);
     pass.status = status;
     pass.reason = reason;
     pass.endedAt = this.now();
@@ -972,10 +1123,8 @@ export class AutoPilot {
   private save(pass: AutoPass): void {
     try {
       this.manager.ensureBoardDirs();
-      mkdirSync(this.dir, { recursive: true });
       const file = join(this.dir, `${pass.id}.json`);
-      writeFileSync(`${file}.tmp`, `${JSON.stringify(pass, null, 2)}\n`);
-      renameSync(`${file}.tmp`, file);
+      writeFileAtomic(file, `${JSON.stringify(pass, null, 2)}\n`);
     } catch (err) {
       this.log(`pass ${pass.id}: could not save: ${(err as Error).message}`);
     }

@@ -3,7 +3,7 @@
 import type { RunState, StageRecord } from "../engine/types.ts";
 import { columnFor } from "../board/columns.ts";
 import { remainingOf } from "../engine/runner.ts";
-import { deliveryStateBlocker, prUrlOf } from "../engine/state.ts";
+import { deliveryStateBlocker, errorWithResumeHint, prUrlOf, resumableStatus } from "../engine/state.ts";
 import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
 import { box, c, fit, formatDuration, formatRunCost, formatTokens, sanitize, spread, visibleWidth, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
@@ -30,6 +30,7 @@ const TYPE_SHORT: Record<string, string> = {
   command: "cmd",
   human: "human",
   conditional: "cond",
+  note: "note",
 };
 
 export function stageIcon(stage: StageRecord, now: number): string {
@@ -66,7 +67,7 @@ function stageDetails(run: RunState, stage: StageRecord | undefined, width: numb
   kv("Duration", stageDuration(stage, now));
   if (stage.model) kv("Model", stage.model);
   if (stage.route) kv("Route", `${stage.route}${stage.next ? c.gray(` → ${stage.next}`) : ""}`);
-  if (stage.error) kv("Error", c.red(stage.error));
+  if (stage.error) kv("Error", c.red(errorWithResumeHint(stage.error, resumableStatus(run))));
   const output = stageOutput(run, stage, width);
   if (output) lines.push("", c.gray(output.heading), ...output.lines);
   return lines;
@@ -104,6 +105,11 @@ function stageOutput(run: RunState, stage: StageRecord, width: number): { headin
       body = run.pending.title;
       heading = "Open question (a = answer)";
     }
+  } else if (stage.type === "note") {
+    if (stage.notes) {
+      body = stage.notes;
+      heading = "Notes from you";
+    }
   }
   if (body === undefined) return undefined;
   const wrapped = markdown ? renderMarkdown(body, width) : wrapText(sanitize(body), width);
@@ -121,7 +127,8 @@ function resultOf(run: RunState, width: number): { title: string; lines: string[
     return { title: "Question · a answer", lines: [...text(q.title).map((l) => c.orange(l)), ...(q.message ? text(q.message) : []), ...details] };
   }
   const stage = run.history.findLast((s) => s.type !== "start" && s.type !== "exit");
-  const error = stage?.error ?? (run.status === "failed" ? run.error : undefined);
+  const rawError = stage?.error ?? (run.status === "failed" ? run.error : undefined);
+  const error = rawError === undefined ? undefined : errorWithResumeHint(rawError, resumableStatus(run));
   const output = stage && stageOutput(run, stage, width);
   const lines = [...(error ? [...wrapText(sanitize(error), width).map((l) => c.red(l)), ""] : []), ...(output?.lines ?? [])];
   return { title: `${error ? "Error" : (output?.heading ?? "Result")}${stage ? ` · ${stage.nodeId}` : ""}`, lines: lines.length > 0 ? lines : [c.gray("No output saved.")] };
@@ -156,7 +163,7 @@ export function renderBesideRun(model: BesideModel, width: number, height: numbe
   if (hidden > 0) lines.push(c.gray(`… ${hidden} earlier, o shows all`));
   for (const stage of run.history.slice(hidden)) {
     // what the status does not say: why it failed, what was answered, where it went on
-    const why = stage.summary && (stage.status !== "succeeded" || stage.type === "human") ? c.gray(sanitize(stage.summary).replaceAll("\n", " ")) : "";
+    const why = stage.summary && (stage.status !== "succeeded" || stage.type === "human" || stage.type === "note") ? c.gray(sanitize(stage.summary).replaceAll("\n", " ")) : "";
     lines.push(`${stageIcon(stage, now)} ${fit(stage.nodeId, 14)} ${c.gray(`${fit(TYPE_SHORT[stage.type] ?? stage.type, 6)} ${stageDuration(stage, now).padStart(7)}`)}  ${why}`);
   }
   if (active && model.unvisited.length > 0) lines.push(c.darkGray(`○ not visited: ${model.unvisited.join(", ")}`));
@@ -244,7 +251,8 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   // a run delivered as a pull request is merged on the forge, not with m; p only where it applies
   const merge = `${prUrlOf(run) ? "" : "  m merge"}${deliveryStateBlocker(run) === undefined && run.diff?.files !== 0 ? "  p PR" : ""}`;
   const ticket = model.ticket ? "  i ticket" : "";
-  const act = model.past ? "  D diff" : `  w watch  s steer  a answer  D diff${merge}  r resume  f finish  b budget  x abort`;
+  const returning = !model.past && !prUrlOf(run) && (run.status === "succeeded" || run.status === "failed") ? "  R return" : "";
+  const act = model.past ? "  D diff" : `  w watch  s steer  a answer  D diff${merge}${returning}  r resume  f finish  b budget  x abort`;
   out.push(fit(c.gray(` ↑↓ stage  ${SCROLL_HINT} scroll${ticket}${act}  esc back`), width));
   return out.slice(0, height).map((l) => fit(l, width));
 }

@@ -94,6 +94,7 @@ Relative paths are relative to the repo; `--worktrees=<dir>` works too. A direct
 | `.scratch/<feature>/spec.md` | the feature's spec, if it has one (convention of Matt's local tracker) | yes |
 | `.scratch/<feature>/issues/<NN>-<slug>.md` | tickets for the [backlog](backlog.md) (`/to-tickets`) | yes |
 | `.board/runs/<id>.json` | state of the runs | no |
+| `.board/runs/<id>.log.jsonl` | the run's log, one entry per line; it can contain command output | no |
 | `.board/sessions/<id>/` | pi sessions of the runs (with subagent results) | no |
 | `.board/lock` | lock of the repo's daemon | no |
 | `.board/daemon.log` | log of the daemon | no |

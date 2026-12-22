@@ -19,6 +19,8 @@ interface Script {
   hang?: string[];
   /** Nodes whose model call fails (like a 403 from the provider) */
   modelError?: string[];
+  /** Nodes whose model call fails this many times (like a 429), then answers */
+  modelErrors?: Record<string, number>;
 }
 
 interface Recorder {
@@ -39,6 +41,7 @@ function mockExecutors(
   const rec: Recorder = { prompts: [], sessionsOpened: [], sessionsClosed: 0, commands: [], envs: [], checkpoints: [] };
   const llm = Object.fromEntries(Object.entries(script.llm ?? {}).map(([k, v]) => [k, [...v]]));
   const cmds = Object.fromEntries(Object.entries(script.commands ?? {}).map(([k, v]) => [k, [...v]]));
+  const errors = { ...script.modelErrors };
   const executors: Executors = {
     async openSession(options) {
       rec.sessionsOpened.push(options.nodeId);
@@ -55,6 +58,10 @@ function mockExecutors(
             return { text: "", aborted: true };
           }
           if (script.modelError?.includes(nodeId)) throw new ModelError("Model call failed: 403 Forbidden");
+          if ((errors[nodeId] ?? 0) > 0) {
+            errors[nodeId]!--;
+            throw new ModelError("Model call failed: 429 Too Many Requests");
+          }
           const answers = llm[nodeId];
           const answer = answers && answers.length > 0 ? answers.shift()! : "ok";
           options.onStats({ tokens: 100, cost: 0.01 });
@@ -726,10 +733,115 @@ describe("WorkflowRunner", () => {
     );
     const final = await runner.run();
     assert.equal(final.status, "failed");
+    assert.equal(final.modelError, true, "the run state records that a model error caused the failure");
     assert.match(final.error ?? "", /403 Forbidden/);
+    assert.match(final.error ?? "", /resume with r/i);
     assert.deepEqual(rec.commands, [], "checks must not run after the model call failed");
     assert.equal(state.history.at(-1)?.nodeId, "implement");
     assert.equal(state.history.at(-1)?.status, "failed");
+  });
+
+  it("resumes a model error in a review after a successful implement, keeping the thread and the visits", async () => {
+    const source = `digraph R { graph [goal="x"] start [shape=Mdiamond] exit [shape=Msquare]
+      implement [prompt="implement", thread_id="impl", fidelity="full"]
+      review    [prompt="review", thread_id="impl", fidelity="full"]
+      start -> implement -> review -> exit }`;
+    const first = setup(source, { modelError: ["review"] });
+    const failed = await first.runner.run();
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.modelError, true);
+    assert.equal(failed.currentNode, "review");
+    assert.match(failed.error ?? "", /403 Forbidden/);
+    assert.match(failed.error ?? "", /resume with r/i);
+    assert.equal(failed.visits.implement, 1);
+    assert.equal(failed.visits.review, 1);
+    assert.deepEqual(failed.history.filter((s) => s.nodeId === "review").map((s) => s.status), ["failed"]);
+    const savedResume = failed.threads?.impl?.resume;
+    assert.ok(savedResume, "the thread session was saved");
+
+    const { workflow } = loadWorkflowSource(source);
+    const { executors, rec } = mockExecutors({ llm: { review: ["looks good"] } }, () => failed.currentNode ?? "", { resumable: true });
+    const resumed = new WorkflowRunner(workflow!, failed, executors);
+    assert.equal(resumed.resuming, true, "a failed model error resumes");
+    const final = await resumed.run();
+    assert.equal(final.status, "succeeded", final.error);
+    assert.equal(final.modelError, undefined);
+    assert.equal(final.error, undefined);
+    assert.equal(rec.prompts.length, 1, "only the failed review runs again");
+    assert.equal(rec.prompts[0]!.nodeId, "review");
+    assert.equal(rec.prompts[0]!.options.resume, savedResume, "its thread session continues");
+    assert.doesNotMatch(rec.prompts[0]!.text, /Context from the run so far/, "resumed session: no preamble");
+    assert.match(rec.prompts[0]!.text, /New since your last stage[\s\S]*review \(agent\): failed/);
+    assert.equal(final.history.filter((s) => s.nodeId === "implement").length, 1, "implement ran once");
+    assert.deepEqual(final.history.filter((s) => s.nodeId === "review").map((s) => `${s.status}:${s.visit}`), ["failed:1", "succeeded:1"]);
+    assert.equal(final.visits.review, 1, "the failed visit does not count twice");
+    assert.equal(final.resumes, 1);
+  });
+
+  it("keeps what happened before the thread on every resume, after three model errors in a row", async () => {
+    const source = `digraph T { start [shape=Mdiamond] exit [shape=Msquare]
+      implement [prompt="implement", thread_id="impl", fidelity="full"]
+      checks [script="check"]
+      fix [prompt="fix", thread_id="impl", fidelity="full"]
+      start -> implement -> checks
+      checks -> exit [condition="outcome=succeeded"]
+      checks -> fix
+      fix -> checks }`;
+    const workflow = loadWorkflowSource(source).workflow!;
+    const first = setup(source, { modelErrors: { fix: 1 }, commands: { check: [1, 0] } });
+    const state = await first.runner.run();
+    assert.equal(state.status, "failed");
+    assert.equal(state.modelError, true);
+    assert.deepEqual(state.history.map((s) => `${s.nodeId}:${s.status}`), [
+      "start:succeeded",
+      "implement:succeeded",
+      "checks:failed",
+      "fix:failed",
+    ]);
+    const prompts = [first.rec.prompts.find((p) => p.nodeId === "fix")!];
+    for (const script of [
+      { modelErrors: { fix: 1 } },
+      { modelErrors: { fix: 1 } },
+      { commands: { check: [0] } },
+    ]) {
+      const { executors, rec } = mockExecutors(script, () => state.currentNode ?? "", { resumable: true });
+      const runner = new WorkflowRunner(workflow, state, executors);
+      assert.equal(runner.resuming, true);
+      const final = await runner.run();
+      const prompt = rec.prompts.find((p) => p.nodeId === "fix");
+      if (prompt) prompts.push(prompt);
+      if (final.status === "succeeded") break;
+      assert.equal(final.status, "failed");
+      assert.equal(final.modelError, true);
+    }
+    assert.equal(state.status, "succeeded", state.error);
+    assert.equal(state.resumes, 3, "fix ran four times, three after resumes");
+    assert.equal(prompts.length, 4);
+    for (const prompt of prompts.slice(1)) {
+      assert.match(prompt.text, /New since your last stage/, "every retry continues the thread");
+      assert.match(prompt.text, /checks \(command\): failed/, "with the red checks in the delta");
+      assert.match(prompt.text, /Output of checks[\s\S]*output of check/, "and their output");
+    }
+  });
+
+  it("does not treat a failure for another reason as resumable", async () => {
+    const { runner, state } = setup(
+      `digraph T { start [shape=Mdiamond] exit [shape=Msquare]
+        work [prompt="work", output_schema="routing", output_retries=0]
+        start -> work
+        work -> exit [condition="outcome=succeeded"] }`,
+      { llm: { work: ["no routing JSON"] } },
+    );
+    const failed = await runner.run();
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.modelError, undefined);
+    assert.equal(failed.currentNode, "work");
+    const { workflow } = loadWorkflowSource(`digraph T { start [shape=Mdiamond] exit [shape=Msquare]
+      work [prompt="work", output_schema="routing", output_retries=0]
+      start -> work
+      work -> exit [condition="outcome=succeeded"] }`);
+    const { executors } = mockExecutors({}, () => state.currentNode ?? "");
+    assert.equal(new WorkflowRunner(workflow!, failed, executors).resuming, false);
   });
 
   // the runner's timers do not keep the process alive; in these tests nothing else does

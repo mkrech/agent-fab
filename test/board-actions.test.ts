@@ -1,7 +1,7 @@
 // board_merge, board_discard and board_cancel of the pi extension, through the agent-fab command (the
 // opencode plugin calls the same functions): they act through the repo's daemon after the user confirms,
-// and refuse what the board's keys refuse; so do board_update, board_resume, board_steer and
-// board_deliver. board_diff, board_log and board_status only read.
+// and refuse what the board's keys refuse; so do board_update, board_resume, board_return, board_steer
+// and board_deliver. board_diff, board_log and board_status only read.
 // A real daemon on a git repo, fake pi.
 
 import assert from "node:assert/strict";
@@ -333,6 +333,41 @@ describe("board_diff, board_log and board_status", () => {
       new RegExp(`#${run.id} \\[Merge\\] held blocked .*\\(cancelled\\)\\n(.*\\n)*?     cannot merge: Only successfully finished runs or runs with a published version can be merged`),
     );
     await assert.rejects(call("board_log", { run: "nope42" }), /No run #nope42 on the running boards/);
+    await call("board_discard", { run: run.id });
+  });
+});
+
+describe("board_return", () => {
+  it("asks first, refuses empty notes, and returns a finished run with the notes", { timeout: 30_000 }, async () => {
+    const run = await startRun("returned");
+    await assert.rejects(call("board_return", { run: run.id, notes: "  " }), /needs notes/);
+    const asked: string[] = [];
+    assert.match(await call("board_return", { run: run.id, notes: "make it clearer" }, confirming(false, asked)), /declined to return/);
+    assert.match(asked[0]!, new RegExp(`^Return run\\?\\napp: #${run.id} returned\\nSend it back with these notes:\\nmake it clearer\\nIts worktree and agent session are kept`));
+    assert.equal(status(run.id), "succeeded");
+    assert.match(await call("board_return", { run: run.id, notes: "make it clearer" }), new RegExp(`Returned #${run.id} \\(returned\\) on app`));
+    await waitFor(() => manager.get(run.id)?.state.history.some((s) => s.type === "note" && s.notes === "make it clearer") ?? false);
+    await waitFor(() => status(run.id) === "succeeded" && manager.get(run.id)!.state.history.filter((s) => s.nodeId === "implement").length === 2);
+    await call("board_discard", { run: run.id });
+  });
+
+  it("refuses an active run and says what to do instead", { timeout: 30_000 }, async () => {
+    const run = await startRun("held return");
+    await assert.rejects(call("board_return", { run: run.id, notes: "now" }), /cannot be returned: The run is still active: wait until it finishes, or steer its agent/);
+    held.get("held return")!();
+    await waitFor(() => status(run.id) === "succeeded");
+    await call("board_discard", { run: run.id });
+  });
+
+  it("with as a tool asks and acts through the daemon", { timeout: 30_000 }, async () => {
+    const run = await startRun("tool return");
+    const { question } = JSON.parse((await toolCall(["board_return"], JSON.stringify({ params: { run: run.id, notes: "two\nlines" }, canAsk: true }))).output) as { question: { title: string; message: string; about?: string } };
+    assert.equal(question.title, "Return run?");
+    assert.match(question.message, /Send it back with these notes:\ntwo\nlines/);
+    const done = JSON.parse((await toolCall(["board_return"], JSON.stringify({ params: { run: run.id, notes: "two\nlines" }, canAsk: true, agreed: question }))).output) as { result?: string };
+    assert.match(done.result ?? "", new RegExp(`Returned #${run.id}`));
+    await waitFor(() => manager.get(run.id)?.state.history.some((s) => s.type === "note" && s.notes === "two\nlines") ?? false);
+    await waitFor(() => status(run.id) === "succeeded");
     await call("board_discard", { run: run.id });
   });
 });

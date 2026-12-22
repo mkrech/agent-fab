@@ -79,6 +79,28 @@ export function inDelivery(state: RunState): boolean {
   return typeof house === "string" && node !== undefined && (node === house || node.startsWith(`${house}/`));
 }
 
+/** Did the run fail on a model error outside its delivery or update (those are retried with p or u)? */
+export function resumableModelError(state: RunState): boolean {
+  return state.modelError === true && !inDelivery(state) && !inUpdate(state);
+}
+
+/**
+ * Can the run be resumed where it stopped? Interrupted and cancelled runs can, and so can a run
+ * that failed on a model error. The runner and resumeBlocker share this rule; the runner also
+ * needs a current node.
+ */
+export function resumableStatus(state: RunState): boolean {
+  if (state.status === "interrupted" || state.status === "cancelled") return true;
+  return state.status === "failed" && resumableModelError(state);
+}
+
+/** The error text shown when a failure can be resumed, without adding the hint twice */
+export function errorWithResumeHint(error: string | undefined, resumable: boolean): string {
+  const text = error ?? "failed";
+  if (!resumable || /resume with r/i.test(text)) return text;
+  return `${text} — resume with r`;
+}
+
 /** Failed stage right before the final exit, if the run got to the exit that way */
 export function failedBeforeExit(state: RunState): string | undefined {
   const last = state.history.at(-1);

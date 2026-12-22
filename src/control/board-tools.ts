@@ -204,7 +204,11 @@ export async function overview(boardQuery?: string, run?: string, compact = fals
         const shown = run ? [] : shownPasses(passes);
         if (shown.length === 0) return text;
         const autopilot = compact
-          ? shown.map((p) => `  autopilot ${p.feature}: ${p.closed ?? p.status}, ${p.tickets.filter((t) => t.result === "merged").length} merged on ${p.branch}`)
+          ? shown.map(
+              (p) =>
+                `  autopilot ${p.feature}: ${p.closed ?? p.status}, ${p.tickets.filter((t) => t.result === "merged").length} merged on ${p.branch}` +
+                (p.status === "running" && p.retry ? `; waiting after a model error: ${p.retry.error}; next try at ${new Date(p.retry.at).toLocaleTimeString()}` : ""),
+            )
           : ["  Autopilot", ...shown.flatMap(formatPass)];
         return [text, ...autopilot].join("\n");
       } catch (err) {
@@ -511,6 +515,29 @@ export async function updateRun(params: { run: string; board?: BoardRef }, confi
   return `Updating #${r.id} (${r.title}) with ${base} on ${board.label}: it runs checks and review again. board_status shows where it stands; merge it with board_merge once it is done.`;
 }
 
+/**
+ * Send a finished run back with notes on what should be better, as R on the board does, after the
+ * person confirms: the notes become a stage of their own, changes made in the worktree by hand are
+ * committed first, and the agent continues its session at the first agent stage (or return_to),
+ * with checks and reviews running again.
+ */
+export async function returnRun(params: { run: string; notes: string; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
+  const { board, run: r } = await findRun(params.run, params.board);
+  const notes = typeof params.notes === "string" ? params.notes.trim() : "";
+  if (!notes) throw new Error("Returning a run needs notes: what should be better");
+  const blocker = await boardCall<string | null>(board, "returnBlocker", r.id);
+  if (blocker) throw new Error(`Run #${r.id} cannot be returned: ${blocker}`);
+  if (!confirm) throw new Error(`Returning a run ${NO_CONFIRM}`);
+  const ok = await confirm(
+    "Return run?",
+    `${board.label}: #${r.id} ${r.title}\nSend it back with these notes:\n${notes}\nIts worktree and agent session are kept; changes made there by hand are committed first, and checks and review run again.`,
+    r.id,
+  );
+  if (!ok) return `The user declined to return #${r.id}.`;
+  await boardCall(board, "returnRun", r.id, notes);
+  return `Returned #${r.id} (${r.title}) on ${board.label}: its agent gets the notes and runs the workflow again; merge it once it is done.`;
+}
+
 /** What the update brings in, for its question: needsUpdate's answer, or why it could not be asked */
 export function baseNote(base: string, stale: { behind: number; conflicts: string[] } | null | Error): string {
   if (stale instanceof Error) return `Whether ${base} moved could not be checked (${stale.message}).`;
@@ -520,8 +547,9 @@ export function baseNote(base: string, stale: { behind: number; conflicts: strin
 }
 
 /**
- * Resume an interrupted or cancelled run where it stopped, as r on the board does, after the person
- * confirms: its agent works again, with the workflow as it is now.
+ * Resume an interrupted or cancelled run, or one that failed on a model error, where it stopped,
+ * as r on the board does, after the person confirms: its agent works again, with the workflow as
+ * it is now.
  */
 export async function resumeRun(params: { run: string; board?: BoardRef }, confirm: Confirm | undefined): Promise<string> {
   const { board, run: r } = await findRun(params.run, params.board);
@@ -632,6 +660,7 @@ export function formatStage(st: StageRecord, now: number): string[] {
   ];
   const lines = [`  ${STAGE_ICONS[st.status] ?? "·"} ${name} — ${facts.join(", ")}${st.summary ? `: ${st.summary}` : ""}${st.next ? ` → ${st.next}` : ""}`];
   if (st.error) lines.push(`      error: ${st.error}`);
+  if (st.notes) lines.push(`      notes: ${st.notes}`);
   return lines;
 }
 
@@ -749,7 +778,14 @@ export async function passAction(
   const tickets = merged.map((t) => `  ${t.number} ${t.title}`);
   const texts: Record<typeof action, [string, string]> = {
     stop: ["Stop autopilot?", `Stop pass ${pass.id} (${pass.feature}); its active run is cancelled and stays on the board. It can be resumed.`],
-    resume: ["Resume autopilot?", `Resume pass ${pass.id} (${pass.feature}) on ${pass.branch}: it continues with the next ready ticket${pass.current ? ` after run #${pass.current}` : ""}.`],
+    resume: [
+      "Resume autopilot?",
+      `Resume pass ${pass.id} (${pass.feature}) on ${pass.branch}: ${
+        pass.current
+          ? `it continues run #${pass.current} if that was interrupted, cancelled or failed on a model error, otherwise with the next ready ticket`
+          : "it continues with the next ready ticket"
+      }.`,
+    ],
     merge: ["Merge autopilot branch?", [`Merge ${pass.branch} into ${pass.from} with --no-ff, then delete ${pass.branch}. Its tickets:`, ...tickets].join("\n")],
     deliver: [
       "Deliver autopilot branch as PR?",
@@ -792,6 +828,7 @@ const TOOLS = {
   board_log: ((p) => runLog(p)) as RunTool<OnRun & { stages?: number }>,
   board_update: ((p, _here, confirm) => updateRun(p, confirm)) as RunTool<OnRun>,
   board_resume: ((p, _here, confirm) => resumeRun(p, confirm)) as RunTool<OnRun>,
+  board_return: ((p, _here, confirm) => returnRun(p, confirm)) as RunTool<OnRun & { notes: string }>,
   board_steer: ((p, _here, confirm) => steerRun(p, confirm)) as RunTool<OnRun & { text: string; mode?: "steer" | "followUp" }>,
   board_deliver: ((p, _here, confirm) => deliverRun(p, confirm)) as RunTool<OnRun>,
   board_auto_start: startPass,

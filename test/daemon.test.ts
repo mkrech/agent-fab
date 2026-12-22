@@ -144,6 +144,25 @@ describe("daemon and RemoteBoard", () => {
     }
   });
 
+  it("loads an intact run next to a broken one, names the broken file in the log and reports it to the board", async () => {
+    const repo = tempDir("agent-fab-daemon-");
+    mkdirSync(join(repo, ".board", "runs"), { recursive: true });
+    const saved = { id: "abc", status: "waiting", history: [{ status: "waiting" }], pending: { id: "q" }, stats: { tokens: 0, cost: 0 } };
+    writeFileSync(join(repo, ".board", "runs", "abc.json"), JSON.stringify(saved));
+    writeFileSync(join(repo, ".board", "runs", "broken.json"), "{");
+    const logs: string[] = [];
+    const d = await startDaemon({ repo, socket: socketPath(repo, tempDir("agent-fab-sock-")), idleMs: 0, log: (m) => logs.push(m) });
+    daemons.push(d);
+    const board = await RemoteBoard.connect(d.control.path);
+    try {
+      assert.deepEqual(board.list().map((s) => s.id), ["abc"]);
+      assert.deepEqual(board.unreadableRuns().map((u) => u.file), ["broken.json"]);
+      assert.ok(logs.some((l) => /broken\.json/.test(l) && /Unexpected end of JSON input|JSON/.test(l)), logs.join("\n"));
+    } finally {
+      board.close();
+    }
+  });
+
   it("keeps the runs going when the board disconnects", async () => {
     const { d, manager, workflow, path } = await daemon();
     const first = await RemoteBoard.connect(path);

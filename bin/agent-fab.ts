@@ -72,6 +72,8 @@ Act on runs from the shell. Each asks first; without a terminal it needs --yes:
                                    as m, d and x on the board (discard --delivered: its PR was merged)
   agent-fab update|resume|deliver <run>
                                    as u, r and p on the board
+  agent-fab return <run> <notes>   send a finished run back with what should be better, as R on
+                                   the board (notes in quotes, several lines allowed)
   agent-fab answer <run> <option>  answer its question (--text <note>; --question <id>: only this one)
   agent-fab steer <run> <message>  tell its agent something (--follow-up: after its current turn)
   agent-fab new <title>            add a ticket (--feature, --what, --criterion (repeatable),

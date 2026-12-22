@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS, RunManager, escapeGitignore } from "../src/board/manager.ts";
+import { ModelError } from "../src/engine/types.ts";
 import type { AgentBackend, Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
@@ -380,6 +381,64 @@ describe("RunManager with git", () => {
     assert.ok(run.finishedAt, "end time set, the duration stops counting");
   });
 
+  it("loads an intact run next to a truncated one, reports the broken file and leaves it unchanged", () => {
+    const repo = makeRepo();
+    const runs = join(repo, ".board", "runs");
+    mkdirSync(runs, { recursive: true });
+    const saved = { id: "abc", status: "waiting", history: [{ status: "waiting" }], pending: { id: "q" }, stats: { tokens: 0, cost: 0 } };
+    writeFileSync(join(runs, "abc.json"), JSON.stringify(saved));
+    const brokenPath = join(runs, "broken.json");
+    const broken = '{"id":"broken","status":"run';
+    writeFileSync(brokenPath, broken);
+    // a leftover temporary file from a crash is never read as a run
+    writeFileSync(join(runs, `abc.json.tmp`), JSON.stringify({ ...saved, id: "temp" }));
+    const logs: string[] = [];
+    const manager = new RunManager({ repo, log: (line) => logs.push(line) });
+    manager.loadPersisted();
+    assert.deepEqual(manager.list().map((r) => r.id), ["abc"]);
+    assert.deepEqual(manager.unreadableRuns().map((u) => u.file), ["broken.json"]);
+    assert.match(manager.unreadableRuns()[0]!.error, /Unexpected end of JSON input|JSON/);
+    assert.match(logs.join("\n"), /broken\.json.*Unexpected end of JSON input|broken\.json.*JSON/);
+    assert.equal(readFileSync(brokenPath, "utf8"), broken, "the broken file is left as it is");
+  });
+
+  it("logs a failed save once per run until a save succeeds again", async () => {
+    const repo = makeRepo();
+    const logs: string[] = [];
+    const manager = new RunManager({ repo, executors: fakeExecutors, log: (line) => logs.push(line) });
+    const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
+    const state = await manager.createRun(mini.path, "Saves", { task: "Saves" });
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "succeeded", state.error);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const runs = join(repo, ".board", "runs");
+    const savedFile = join(runs, `${state.id}.json`);
+    const breakRuns = () => {
+      rmSync(runs, { recursive: true, force: true });
+      writeFileSync(runs, "not a directory");
+    };
+    logs.length = 0;
+    breakRuns();
+    manager.setBudget(state.id, "10m");
+    manager.setBudget(state.id, "11m");
+    assert.equal(logs.length, 1, logs.join("\n"));
+    assert.match(logs[0]!, new RegExp(`could not save run ${state.id} to ${savedFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+
+    // once a save works again, the next failure is logged again
+    rmSync(runs, { recursive: true, force: true });
+    mkdirSync(runs);
+    manager.setBudget(state.id, "12m");
+    assert.ok(existsSync(savedFile));
+    assert.ok(!readdirSync(runs).some((f) => f.endsWith(".tmp")), "no temporary file is left behind");
+    logs.length = 0;
+    breakRuns();
+    manager.setBudget(state.id, "13m");
+    manager.setBudget(state.id, "14m");
+    assert.equal(logs.length, 1, logs.join("\n"));
+    rmSync(runs, { recursive: true, force: true });
+    mkdirSync(runs);
+  });
+
   it("repairs old interrupted state without an end time using the last activity", () => {
     const repo = makeRepo();
     mkdirSync(join(repo, ".board", "runs"), { recursive: true });
@@ -462,6 +521,207 @@ describe("RunManager with git", () => {
     assert.equal(saved.visits.implement, 1);
     assert.equal(readFileSync(join(saved.worktree, "feature.txt"), "utf8"), "new\n");
     await second.discard(state.id);
+  });
+
+  it("resumes a run that failed on a model error in its review after implement, with implement running once", async () => {
+    const repo = makeRepo();
+    writeFileSync(
+      join(repo, ".board", "workflows", "review.dot"),
+      `digraph Review { graph [goal="{{ inputs.task }}"]
+        start [shape=Mdiamond] exit [shape=Msquare]
+        implement [prompt="Implement", thread_id="impl", fidelity="full"]
+        review [prompt="Review", thread_id="impl", fidelity="full"]
+        start -> implement -> review -> exit }`,
+    );
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "review workflow");
+    let implementCalls = 0;
+    let reviews = 0;
+    const resumes: (string | undefined)[] = [];
+    const asked: string[] = [];
+    const executors = (run: RunState): Executors => ({
+      async openSession(options) {
+        resumes.push(options.resume);
+        const token = options.resume ?? `/tmp/session-${resumes.length}.jsonl`;
+        return {
+          resume: token,
+          resumed: options.resume !== undefined,
+          async prompt() {
+            const node = run.currentNode ?? options.nodeId;
+            asked.push(node);
+            if (node === "implement") {
+              implementCalls++;
+              writeFileSync(join(options.cwd, "feature.txt"), "new\n");
+              return { text: "built", aborted: false };
+            }
+            if (node === "review") {
+              reviews++;
+              if (reviews === 1) throw new ModelError("Model call failed: 429 Too Many Requests");
+              return { text: "looks good", aborted: false };
+            }
+            return { text: "ok", aborted: false };
+          },
+          async steer() {},
+          async followUp() {},
+          async abort() {},
+          async close() {},
+        };
+      },
+      runCommand: runShell,
+      checkpoint: commitAll,
+    });
+    const manager = new RunManager({ repo, executors });
+    const workflow = manager.listWorkflows().find((w) => w.name === "Review")!;
+    const state = await manager.createRun(workflow.path, "Review", { task: "Review" });
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "failed");
+    assert.equal(state.modelError, true);
+    assert.match(state.error ?? "", /429 Too Many Requests/);
+    assert.match(state.error ?? "", /resume with r/i);
+    const persisted = JSON.parse(readFileSync(join(repo, ".board", "runs", `${state.id}.json`), "utf8")) as RunState;
+    assert.equal(persisted.status, "failed");
+    assert.equal(persisted.modelError, true);
+
+    assert.equal(manager.resumeBlocker(state.id), undefined);
+    manager.resume(state.id);
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "succeeded", state.error);
+    assert.equal(state.modelError, undefined);
+    assert.equal(implementCalls, 1, "implement ran once");
+    assert.equal(reviews, 2);
+    assert.deepEqual(asked, ["implement", "review", "review"]);
+    assert.equal(state.visits.implement, 1);
+    assert.equal(state.visits.review, 1);
+    assert.equal(resumes.at(-1), "/tmp/session-1.jsonl", "the thread session continued");
+    await manager.discard(state.id);
+  });
+
+  it("refuses a failed run for another reason and says why; model errors in delivery or update retry with p or u", async () => {
+    const repo = makeRepo();
+    const manager = new RunManager({ repo, executors: fakeExecutors });
+    const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
+    const state = await manager.createRun(mini.path, "Refuse", { task: "Refuse" });
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "succeeded", state.error);
+    const reasons = [
+      'Node "implement" visited 1× (graph limit 1); the run is stuck in a loop',
+      '"checks" failed: exit 1 (no outgoing edge for failed)',
+      'Goal gate "checks" not met',
+    ];
+    for (const error of reasons) {
+      state.status = "failed";
+      state.error = error;
+      delete state.modelError;
+      const blocker = manager.resumeBlocker(state.id) ?? "";
+      assert.match(blocker, /Only interrupted or cancelled runs can be resumed/);
+      assert.ok(blocker.includes(error), `says why: ${blocker}`);
+      assert.throws(() => manager.resume(state.id), new RegExp(error.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    }
+
+    // a model error inside a delivery or update is retried with p or u as before
+    state.currentNode = "deliver/pr";
+    state.context["internal.delivery_node"] = "deliver";
+    state.error = "Model call failed: 429 Too Many Requests";
+    state.modelError = true;
+    assert.match(manager.resumeBlocker(state.id) ?? "", /retry it with p/);
+    assert.equal(manager.deliverBlocker(state.id), undefined);
+    delete state.context["internal.delivery_node"];
+    state.currentNode = "update/checks";
+    state.context["internal.update_node"] = "update";
+    assert.match(manager.resumeBlocker(state.id) ?? "", /retry it with u/);
+    assert.equal(manager.updateBlocker(state.id), undefined);
+  });
+
+  it("retries a model error inside a delivery or update with p or u", async () => {
+    const repo = makeRepo();
+    const lib = join(repo, ".board", "workflows", "lib");
+    mkdirSync(lib);
+    writeFileSync(join(lib, "deliver-pr.dot"), `digraph D { start [shape=Mdiamond] exit [shape=Msquare]
+      ask [prompt="Deliver"]
+      start -> ask -> exit }`);
+    writeFileSync(join(lib, "update.dot"), `digraph U { start [shape=Mdiamond] exit [shape=Msquare]
+      ask [prompt="Update"]
+      start -> ask -> exit }`);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "delivery and update");
+    const failOnce = new Set(["deliver/ask", "update/ask"]);
+    const executors = (run: RunState): Executors => ({
+      async openSession(options) {
+        return {
+          async prompt() {
+            const node = run.currentNode ?? options.nodeId;
+            if (node === "implement") writeFileSync(join(options.cwd, "feature.txt"), "new\n");
+            if (failOnce.delete(node)) throw new ModelError("Model call failed: 429 Too Many Requests");
+            return { text: "ok", aborted: false };
+          },
+          async steer() {},
+          async followUp() {},
+          async abort() {},
+          async close() {},
+        };
+      },
+      runCommand: runShell,
+      checkpoint: commitAll,
+    });
+    const manager = new RunManager({ repo, executors });
+    const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
+    const state = await manager.createRun(mini.path, "Retry", { task: "Retry" });
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "succeeded", state.error);
+
+    manager.deliver(state.id);
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "failed");
+    assert.equal(state.modelError, true);
+    assert.match(state.error ?? "", /429 Too Many Requests/);
+    assert.doesNotMatch(state.error ?? "", /resume with r/, "a delivery is retried with p");
+    assert.equal(manager.deliverBlocker(state.id), undefined);
+    assert.match(manager.resumeBlocker(state.id) ?? "", /retry it with p/);
+    manager.deliver(state.id);
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "succeeded", state.error);
+    assert.equal(state.modelError, undefined);
+
+    await manager.update(state.id);
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "failed");
+    assert.equal(state.modelError, true);
+    assert.match(state.error ?? "", /429 Too Many Requests/);
+    assert.doesNotMatch(state.error ?? "", /resume with r/, "an update is retried with u");
+    assert.equal(manager.updateBlocker(state.id), undefined);
+    assert.match(manager.resumeBlocker(state.id) ?? "", /retry it with u/);
+    await manager.update(state.id);
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "succeeded", state.error);
+    assert.equal(state.modelError, undefined);
+    await manager.discard(state.id);
+  });
+
+  it("loads failed run files saved before model errors were recorded", () => {
+    const repo = makeRepo();
+    mkdirSync(join(repo, ".board", "runs"), { recursive: true });
+    const saved = {
+      id: "oldfail",
+      status: "failed",
+      currentNode: "review",
+      error: "Model call failed: 403 Forbidden",
+      history: [{ nodeId: "review", type: "agent", label: "Review", status: "failed", visit: 1, startedAt: 1, endedAt: 2, error: "Model call failed: 403 Forbidden" }],
+      visits: { review: 1 },
+      context: {},
+      stats: { tokens: 0, cost: 0 },
+      createdAt: 1,
+      updatedAt: 2,
+      finishedAt: 2,
+    };
+    writeFileSync(join(repo, ".board", "runs", "oldfail.json"), JSON.stringify(saved));
+    const manager = new RunManager({ repo });
+    manager.loadPersisted();
+    const loaded = manager.get("oldfail")!.state;
+    assert.equal(loaded.status, "failed");
+    assert.equal(loaded.modelError, undefined);
+    const blocker = manager.resumeBlocker("oldfail") ?? "";
+    assert.match(blocker, /Only interrupted or cancelled runs can be resumed/);
+    assert.match(blocker, /403 Forbidden/);
   });
 
   it("refuses to resume without a worktree or with the wrong status", async () => {

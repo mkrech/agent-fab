@@ -11,6 +11,23 @@ function clip(text: string, max: number, fromEnd = false): string {
   return fromEnd ? `…${text.slice(text.length - max)}` : `${text.slice(0, max)}…`;
 }
 
+/** One line for a stage, in the order the preamble and the delta list them */
+function stageLine(stage: StageRecord): string {
+  const extra = stage.summary ? ` – ${stage.summary}` : "";
+  return `- ${stage.nodeId} (${stage.type}): ${stage.status}${extra}`;
+}
+
+/** Notes the person sent a run back with, verbatim and in full (stage type "note") */
+function noteSections(stages: readonly StageRecord[]): string[] {
+  const out: string[] = [];
+  for (const stage of stages) {
+    if (stage.type !== "note" || !stage.notes?.trim()) continue;
+    const heading = stage.summary ? `The run was ${stage.summary} with these notes from the person:` : "The run was returned with these notes from the person:";
+    out.push("", heading, stage.notes);
+  }
+  return out;
+}
+
 /** An answer ends with what it decided (the routing JSON with a review's notes): cut the middle */
 function clipAnswer(text: string): string {
   const max = 4000;
@@ -47,10 +64,8 @@ export function buildPreamble(state: RunState, fidelity: string, sub?: { name: s
   const done = state.history.filter((s) => s.status !== "running" && s.status !== "waiting");
   if (done.length > 0) {
     lines.push("", "Stages so far:");
-    for (const stage of done) {
-      const extra = stage.summary ? ` – ${stage.summary}` : "";
-      lines.push(`- ${stage.nodeId} (${stage.type}): ${stage.status}${extra}`);
-    }
+    for (const stage of done) lines.push(stageLine(stage));
+    lines.push(...noteSections(done));
   }
 
   const ctx = Object.entries(state.context).filter(([k]) => !HIDDEN_PREFIXES.some((p) => k.startsWith(p)));
@@ -79,10 +94,8 @@ export function buildDelta(state: RunState, sinceIndex: number, currentIndex: nu
   const between = state.history.slice(sinceIndex, currentIndex);
   if (between.length === 0) return undefined;
   const lines = ["## New since your last stage"];
-  for (const stage of between) {
-    const extra = stage.summary ? ` – ${stage.summary}` : "";
-    lines.push(`- ${stage.nodeId} (${stage.type}): ${stage.status}${extra}`);
-  }
+  for (const stage of between) lines.push(stageLine(stage));
+  lines.push(...noteSections(between));
   const lastCommand = [...between].reverse().find((s) => s.type === "command");
   const output = state.context["command.output"];
   if (lastCommand && typeof output === "string" && output.trim()) {
@@ -106,7 +119,8 @@ export function budgetStatus(state: RunState, elapsedMs: number, usesVersions: b
   if (state.budgetMs === undefined && !usesVersions && !state.stopRequested) return undefined;
   const lines = ["## Delivery status"];
   if (state.budgetMs !== undefined) {
-    const remaining = Math.max(0, state.budgetMs - elapsedMs);
+    const used = Math.max(0, elapsedMs - (state.budgetBaseMs ?? 0));
+    const remaining = Math.max(0, state.budgetMs - used);
     lines.push(`- Time budget: ${minutes(remaining)} of ${minutes(state.budgetMs)} min left`);
     if (remaining === 0) lines.push("- The budget is used up: do not start anything new, only finish the current version cleanly.");
     else if (remaining < 5 * 60_000) lines.push("- Little time left: only take on one small, safe improvement.");

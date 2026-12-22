@@ -9,6 +9,7 @@ import { outgoing, startNode } from "../workflow/model.ts";
 import { box, c, fit, sanitize, wrapText } from "./draw.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
+import { graphemes } from "./terminal-text.ts";
 
 export interface Dialog {
   render(width: number, height: number): string[];
@@ -608,6 +609,132 @@ export class InputDialog implements Dialog {
   }
 }
 
+// ------------------------------------------------------------------ Notes for a returned run
+
+/** A small multiline text field: Enter makes a new line, ctrl+s sends in the dialog */
+class NoteArea {
+  private chars: string[] = [];
+  private cursor = 0;
+
+  getValue(): string {
+    return this.chars.join("");
+  }
+
+  private lineStart(at = this.cursor): number {
+    if (at <= 0) return 0;
+    return this.chars.lastIndexOf("\n", at - 1) + 1;
+  }
+
+  private lineEnd(at = this.cursor): number {
+    const next = this.chars.indexOf("\n", at);
+    return next === -1 ? this.chars.length : next;
+  }
+
+  handleInput(data: string): void {
+    if (matchesKey(data, "left")) this.cursor = Math.max(0, this.cursor - 1);
+    else if (matchesKey(data, "right")) this.cursor = Math.min(this.chars.length, this.cursor + 1);
+    else if (matchesKey(data, "home")) this.cursor = this.lineStart();
+    else if (matchesKey(data, "end")) this.cursor = this.lineEnd();
+    else if (matchesKey(data, "up")) {
+      const start = this.lineStart();
+      if (start === 0) return;
+      const col = this.cursor - start;
+      const prevEnd = start - 1;
+      const prevStart = this.lineStart(prevEnd);
+      this.cursor = Math.max(0, Math.min(prevStart + col, prevEnd));
+    } else if (matchesKey(data, "down")) {
+      const end = this.lineEnd();
+      if (end === this.chars.length) return;
+      const col = this.cursor - this.lineStart();
+      const nextStart = end + 1;
+      this.cursor = Math.min(nextStart + col, this.lineEnd(nextStart));
+    } else if (matchesKey(data, "backspace")) {
+      if (this.cursor > 0) this.chars.splice(--this.cursor, 1);
+    } else if (matchesKey(data, "delete")) {
+      if (this.cursor < this.chars.length) this.chars.splice(this.cursor, 1);
+    } else if (matchesKey(data, "enter")) {
+      this.chars.splice(this.cursor++, 0, "\n");
+    } else {
+      // other sequences are no text (mouse wheel, PageUp/Down, alt/ctrl arrows)
+      if (data.startsWith("\u001b")) return;
+      const text = data.replace(/\r\n?/g, "\n").replace(/\t/g, "  ").replace(/\p{Control}/gu, (ch) => (ch === "\n" ? "\n" : ""));
+      if (!text) return;
+      const added = graphemes(text);
+      this.chars.splice(this.cursor, 0, ...added);
+      this.cursor += added.length;
+    }
+  }
+
+  render(width: number): string[] {
+    const before = this.chars.slice(0, this.cursor).join("");
+    const after = this.chars.slice(this.cursor + 1).join("");
+    const at = this.chars[this.cursor];
+    const marked =
+      at === undefined
+        ? `${before}${c.inverse(" ")}${after}`
+        : at === "\n"
+          ? `${before}${c.inverse(" ")}\n${after}`
+          : `${before}${c.inverse(at)}${after}`;
+    return marked.split("\n").flatMap((line) => wrapText(line, Math.max(1, width)));
+  }
+}
+
+/** R on a finished run: write what should be better, several lines allowed; ctrl+s sends it */
+export class NotesDialog implements Dialog {
+  private readonly title: string;
+  private readonly message: string;
+  private readonly onSubmit: (notes: string) => void;
+  private readonly onClose: () => void;
+  private readonly note = new NoteArea();
+  private error: string | undefined;
+
+  constructor(title: string, message: string, onSubmit: (notes: string) => void, onClose: () => void) {
+    this.title = title;
+    this.message = message;
+    this.onSubmit = onSubmit;
+    this.onClose = onClose;
+  }
+
+  private submit(): void {
+    const notes = this.note.getValue().trim();
+    if (!notes) {
+      this.error = "Please write what should be better.";
+      return;
+    }
+    this.error = undefined;
+    this.onSubmit(notes);
+  }
+
+  handleInput(data: string): void {
+    if (matchesKey(data, "escape")) {
+      this.onClose();
+      return;
+    }
+    if (matchesKey(data, "ctrl+s")) {
+      this.submit();
+      return;
+    }
+    this.error = undefined;
+    this.note.handleInput(data);
+  }
+
+  paste(text: string): void {
+    this.error = undefined;
+    this.note.handleInput(text);
+  }
+
+  render(width: number): string[] {
+    const w = dialogWidth(width, 80);
+    const inner = w - 4;
+    const lines = [...wrapText(this.message, inner), ""];
+    const area = this.note.render(inner - 2);
+    for (const line of area) lines.push(`  ${line}`);
+    if (this.error) lines.push("", c.red(this.error));
+    lines.push("", c.gray("ctrl+s return · ⏎ new line · esc cancel"));
+    return box(lines.map((l) => ` ${l}`), w, { border: c.lightBlue, title: c.white(this.title) });
+  }
+}
+
 // ------------------------------------------------------------------ Confirmation
 
 export class ConfirmDialog implements Dialog {
@@ -715,7 +842,9 @@ export class AutopilotDialog implements Dialog {
     const discards = plan.replaces ? wrapText(`Pass ${plan.replaces.id} merged no ticket: it is discarded first (its branch ${plan.replaces.branch} is deleted).`, inner).map((l) => c.orange(l)) : [];
     const foot = [
       ...discards,
-      ...gray(`Halts at the first failure; afterwards merge the branch into ${plan.from} or drop it.`),
+      ...gray(
+        `Retries a run that fails on a model error (5, 15, 30 and then every 60 minutes, until its deadline), halts at another failure; afterwards merge the branch into ${plan.from} or drop it.`,
+      ),
     ];
     const keys = "y start · n cancel";
     // the frame and the blank lines around the list and above the keys

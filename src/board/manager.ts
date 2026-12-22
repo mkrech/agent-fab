@@ -1,23 +1,25 @@
 // RunManager: creates runs (worktree + state), starts the runners, stores the state under
-// .board/runs/<id>.json and keeps the live logs for watch.
+// .board/runs/<id>.json and the log under .board/runs/<id>.log.jsonl, and keeps the live logs for watch.
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, appendFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WorkflowRunner } from "../engine/runner.ts";
-import { DELIVERY_NODE_KEY, UPDATE_NODE_KEY, createRunState, deliveryStateBlocker, inDelivery, inUpdate, mergeStateBlocker, prUrlOf } from "../engine/state.ts";
+import { DELIVERY_NODE_KEY, UPDATE_NODE_KEY, createRunState, deliveryStateBlocker, inDelivery, inUpdate, mergeStateBlocker, prUrlOf, resumableStatus } from "../engine/state.ts";
 import type { AgentBackend, Executors, LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
-import { type Board, MAX_LOG } from "./board.ts";
+import { writeFileAtomic } from "./atomic.ts";
+import { type Board, splitCommandEntry, trimLog } from "./board.ts";
+import { RunLogFile, logFileOf, readLogFile } from "./log-file.ts";
 import { type LockInfo, acquireLock } from "./lock.ts";
 import { createLocalExecutors, pickBackend } from "../exec/local.ts";
 import { createBuiltinBackends } from "../exec/agents.ts";
 import { DELIVERY_UNAVAILABLE, type LoadResult, UPDATE_UNAVAILABLE, deliveryUnavailableReason, isFile, loadRunWorkflow, loadWorkflowFile, workflowFile } from "../workflow/load.ts";
 import { hasErrors, validateAgents } from "../workflow/validate.ts";
 import { placeholders } from "../workflow/template.ts";
-import { type Workflow, bool, parseDuration, str } from "../workflow/model.ts";
+import { type Workflow, bool, parseDuration, returnTarget, str } from "../workflow/model.ts";
 import { type ModelRef, describeModel, modelKey, workflowModels } from "../workflow/models.ts";
 
 export const BOARD_DIR = ".board";
@@ -37,14 +39,24 @@ export interface ManagedRun {
   state: RunState;
   runner?: WorkflowRunner;
   log: LogEntry[];
-  /** Entries dropped from the front of log (MAX_LOG), so log[i] is entry logDropped + i */
+  /** Entries dropped from the front of log (MAX_LOG / MAX_LOG_BYTES), so log[i] is entry logDropped + i */
   logDropped?: number;
+}
+
+/** A run file under .board/runs that could not be read when the board loaded the runs */
+export interface UnreadableRunFile {
+  /** The file name in .board/runs */
+  file: string;
+  /** Why it could not be read */
+  error: string;
 }
 
 export interface ManagerOptions {
   repo: string;
   /** Custom executors (demo, tests); otherwise the agent backend + shell + git */
   executors?: (run: RunState) => Executors;
+  /** Where save and load problems are reported (the daemon log); default silent */
+  log?: (message: string) => void;
   /** Agent backends of the real executors, the first is the default; default: pi and opencode */
   backends?: readonly AgentBackend[];
   /** Default agent among the built-in backends (pi, opencode); default pi */
@@ -188,8 +200,17 @@ export class RunManager implements Board {
   private modelCheck: Promise<ModelCheckState> | undefined;
   /** Tickets whose run is being created right now (createRun awaits the model check) */
   private readonly startingTickets = new Set<string>();
+  /** Runs with an async action in progress (return, update, merge, discard) */
+  private readonly busy = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
   private readonly persistTimers = new Map<string, NodeJS.Timeout>();
+  /** Runs whose last save failed: their error is logged once until a save succeeds again */
+  private readonly saveFailed = new Set<string>();
+  /** The log files of the runs on the board; a merged or delivered run keeps its file without a writer */
+  private readonly logFiles = new Map<string, RunLogFile>();
+  /** Run files that could not be read when loadPersisted ran */
+  private readonly unreadable: UnreadableRunFile[] = [];
+  private log: (message: string) => void;
   private notifyScheduled = false;
   private shuttingDown = false;
   private releaseLock: (() => void) | undefined;
@@ -199,6 +220,28 @@ export class RunManager implements Board {
     this.options = options;
     this.repo = options.repo;
     this.repoName = basename(options.repo);
+    this.log = options.log ?? (() => {});
+  }
+
+  /** Where problems saving or loading runs are reported (the daemon log) */
+  setLog(log: (message: string) => void): void {
+    this.log = log;
+  }
+
+  /** Why the run cannot be acted on right now: an async action is running on it */
+  private busyBlocker(id: string): string | undefined {
+    const what = this.busy.get(id);
+    return what ? `The run is busy with ${what}; wait until that is done and try again` : undefined;
+  }
+
+  /** Mark a run busy synchronously before its first await and clear it when the action ends */
+  private async withBusy<T>(id: string, what: string, fn: () => Promise<T> | T): Promise<T> {
+    this.busy.set(id, what);
+    try {
+      return await fn();
+    } finally {
+      this.busy.delete(id);
+    }
   }
 
   /** Agent backends of the real executors: options.backends, otherwise pi and opencode; the first is the default */
@@ -289,20 +332,34 @@ export class RunManager implements Board {
 
   // ---------------------------------------------------------------- Loading and saving
 
+  /** Run files that could not be read when loadPersisted ran, with why */
+  unreadableRuns(): UnreadableRunFile[] {
+    return [...this.unreadable];
+  }
+
   /** Load saved runs; running ones count as interrupted after a restart */
   loadPersisted(): void {
     const dir = join(this.boardDir, "runs");
     if (!existsSync(dir)) return;
-    for (const file of readdirSync(dir)) {
+    this.unreadable.length = 0;
+    for (const file of readdirSync(dir).sort()) {
       if (!file.endsWith(".json")) continue;
+      const path = join(dir, file);
       try {
-        const state = JSON.parse(readFileSync(join(dir, file), "utf8")) as RunState;
+        const state = JSON.parse(readFileSync(path, "utf8")) as RunState;
+        if (!state || typeof state !== "object" || typeof state.id !== "string") throw new Error("not a run state");
         if (state.merged) continue;
         // also repair "interrupted": older state left the last stage on "running"
         if (state.status === "running" || state.status === "waiting" || state.status === "interrupted") markInterrupted(state);
-        this.runs.set(state.id, { state, log: [] });
-      } catch {
-        // skip a broken file
+        const managed: ManagedRun = { state, log: [] };
+        const logFile = logFileOf(this.boardDir, state.id);
+        this.logFiles.set(state.id, new RunLogFile(logFile, state.id, (message) => this.log(message)));
+        for (const entry of readLogFile(logFile)) this.addLogEntry(managed, entry);
+        this.runs.set(state.id, managed);
+      } catch (err) {
+        const message = (err as Error).message;
+        this.unreadable.push({ file, error: message });
+        this.log(`could not read run file ${path}: ${message}`);
       }
     }
     this.notify();
@@ -363,11 +420,16 @@ export class RunManager implements Board {
   }
 
   private persistNow(state: RunState): void {
+    const file = join(this.boardDir, "runs", `${state.id}.json`);
     try {
-      mkdirSync(join(this.boardDir, "runs"), { recursive: true });
-      writeFileSync(join(this.boardDir, "runs", `${state.id}.json`), `${JSON.stringify(state, null, 2)}\n`);
-    } catch {
-      // saving is best effort
+      writeFileAtomic(file, `${JSON.stringify(state, null, 2)}\n`);
+      this.saveFailed.delete(state.id);
+    } catch (err) {
+      // saving is best effort; say so once per run until a save succeeds again
+      if (!this.saveFailed.has(state.id)) {
+        this.saveFailed.add(state.id);
+        this.log(`could not save run ${state.id} to ${file}: ${(err as Error).message}`);
+      }
     }
   }
 
@@ -379,6 +441,7 @@ export class RunManager implements Board {
       if (run) this.persistNow(run.state);
     }
     this.persistTimers.clear();
+    for (const logFile of this.logFiles.values()) logFile.flush();
   }
 
   // ---------------------------------------------------------------- Workflows
@@ -460,6 +523,7 @@ export class RunManager implements Board {
       inputs,
     });
     const managed: ManagedRun = { state, log: [] };
+    this.logFiles.set(id, new RunLogFile(logFileOf(this.boardDir, id), id, (message) => this.log(message)));
     this.runs.set(id, managed);
     this.startRunner(managed, workflow);
     return state;
@@ -517,10 +581,19 @@ export class RunManager implements Board {
 
   /** Can this run be resumed? Otherwise returns the reason */
   resumeBlocker(id: string): string | undefined {
+    const busy = this.busyBlocker(id);
+    if (busy) return busy;
     const run = this.runs.get(id);
     if (!run) return "Run not found";
     const s = run.state;
-    if (s.status !== "interrupted" && s.status !== "cancelled") return "Only interrupted or cancelled runs can be resumed";
+    if (!resumableStatus(s)) {
+      if (s.status !== "failed") return "Only interrupted or cancelled runs can be resumed";
+      if (s.modelError && inDelivery(s)) return "The run failed in its delivery as PR/MR on a model error; retry it with p";
+      if (s.modelError && inUpdate(s)) return `The run failed in its update with ${s.baseBranch} on a model error; retry it with u`;
+      const failed = [...s.history].reverse().find((stage) => stage.status === "failed");
+      const why = s.error ?? failed?.error ?? failed?.summary ?? "for another reason";
+      return `Only interrupted or cancelled runs can be resumed (or runs that failed on a model error): this run failed: ${why}`;
+    }
     if (!s.currentNode) return "The run has not reached a node yet";
     if (!this.options.noGit && !existsSync(s.worktree)) return `The worktree ${s.worktree} no longer exists`;
     if (!existsSync(s.workflowPath)) return `The workflow file ${s.workflowPath} no longer exists`;
@@ -543,8 +616,8 @@ export class RunManager implements Board {
   }
 
   /**
-   * Resume an interrupted or cancelled run at the current node. The workflow is reloaded,
-   * so changes to it apply from here on.
+   * Resume an interrupted or cancelled run, or one that failed on a model error, at the current
+   * node. The workflow is reloaded, so changes to it apply from here on.
    */
   resume(id: string): void {
     const blocker = this.resumeBlocker(id);
@@ -556,6 +629,81 @@ export class RunManager implements Board {
     }
     this.ensureBoardDirs();
     this.startRunner(run, load.workflow);
+  }
+
+  /**
+   * Can this run be returned with notes (key R)? Otherwise returns why and what to do instead.
+   * Finished runs (succeeded or failed) that would still be merged locally and still have their
+   * worktree and workflow. Active, delivered as PR/MR, or worktree gone cannot be returned.
+   */
+  returnBlocker(id: string): string | undefined {
+    const busy = this.busyBlocker(id);
+    if (busy) return busy;
+    return this.returnBlockerNow(id);
+  }
+
+  private returnBlockerNow(id: string): string | undefined {
+    const run = this.runs.get(id);
+    if (!run) return "Run not found";
+    const s = run.state;
+    if (s.status === "running" || s.status === "waiting") {
+      return "The run is still active: wait until it finishes, or steer its agent with s (board_steer) to change its course";
+    }
+    if (s.status !== "succeeded" && s.status !== "failed") {
+      const instead = s.status === "interrupted" || s.status === "cancelled" ? "resume it with r instead" : "discard it with d instead";
+      return `Only finished runs that succeeded or failed can be returned (this run is ${s.status}: ${instead})`;
+    }
+    const pr = prUrlOf(s);
+    if (pr) return `The run was delivered as a pull/merge request (${pr}); make the changes there, or discard it with d and start again`;
+    if (!this.options.noGit && !existsSync(s.worktree)) {
+      return `The worktree ${s.worktree} no longer exists; discard the run with d and start the ticket again`;
+    }
+    if (!this.options.noGit && gitOps.mergeInProgressSync(s.worktree)) {
+      return `The worktree ${s.worktree} has an unfinished merge of ${s.baseBranch} (a failed update): resolve and commit it there, or abort it with git merge --abort, then return again; or u tries the update again`;
+    }
+    if (!existsSync(s.workflowPath)) return `The workflow file ${s.workflowPath} no longer exists; discard the run with d and start again`;
+    const load = this.loadRun(s.workflowPath);
+    if (!load.workflow || hasErrors(load.diagnostics)) {
+      return `Invalid workflow: ${load.diagnostics.filter((d) => d.level === "error").map((d) => d.message).join("; ")}`;
+    }
+    if (!returnTarget(load.workflow)) {
+      const named = str(load.workflow.attrs, "return_to");
+      return named ? `return_to "${named}" is not an agent stage of the workflow` : "The workflow has no agent stage to return to; name one with return_to";
+    }
+    return undefined;
+  }
+
+  /**
+   * Send a finished run back with what should be better (key R): commit changes made in the
+   * worktree by hand first, record the notes as a stage, and go on at return_to or the first agent
+   * stage in the same worktree and session. Checks and reviews run again; the run waits for a
+   * merge as before.
+   */
+  async returnRun(id: string, notes: string): Promise<void> {
+    const text = typeof notes === "string" ? notes.trim() : "";
+    if (!text) throw new Error("Returning a run needs notes: what should be better");
+    const blocker = this.returnBlocker(id);
+    if (blocker) throw new Error(blocker);
+    await this.withBusy(id, "a return", async () => {
+      const run = this.runs.get(id);
+      if (!run) throw new Error("Run not found");
+      // changes the person made in the worktree by hand are committed first and are not lost
+      if (!this.options.noGit && existsSync(run.state.worktree)) {
+        await gitOps.commitAll(run.state.worktree, `agent-fab(${id}): changes before return`);
+      }
+      // recheck after the await: the run or its worktree may have changed meanwhile
+      const after = this.returnBlockerNow(id);
+      if (after) throw new Error(after);
+      const load = this.loadRun(run.state.workflowPath);
+      if (!load.workflow) throw new Error("Invalid workflow");
+      this.ensureBoardDirs();
+      this.startRunner(run, load.workflow, { returnNotes: text });
+    });
+  }
+
+  /** Alias in the vocabulary of the board's other run actions (returnRun). */
+  return(id: string, notes: string): Promise<void> {
+    return this.returnRun(id, notes);
   }
 
   /** Update sub-workflow: the repo's .board/workflows/lib/update.dot, otherwise the bundled one */
@@ -580,14 +728,24 @@ export class RunManager implements Board {
   async update(id: string): Promise<void> {
     const check = this.checkUpdate(id);
     if ("blocker" in check) throw new Error(check.blocker);
-    // a failed update left its merge in progress: start the next one from the run's last commit
-    if (await gitOps.mergeInProgress(check.run.state.worktree)) await gitOps.git(check.run.state.worktree, ["merge", "--abort"]);
-    delete check.run.state.baseStatus;
-    this.ensureBoardDirs();
-    this.startRunner(check.run, check.workflow, { update: true });
+    await this.withBusy(id, "an update", async () => {
+      // a failed update left its merge in progress: start the next one from the run's last commit
+      if (await gitOps.mergeInProgress(check.run.state.worktree)) await gitOps.git(check.run.state.worktree, ["merge", "--abort"]);
+      const again = this.checkUpdateNow(id);
+      if ("blocker" in again) throw new Error(again.blocker);
+      delete again.run.state.baseStatus;
+      this.ensureBoardDirs();
+      this.startRunner(again.run, again.workflow, { update: true });
+    });
   }
 
   private checkUpdate(id: string): { blocker: string } | { run: ManagedRun; workflow: Workflow } {
+    const busy = this.busyBlocker(id);
+    if (busy) return { blocker: busy };
+    return this.checkUpdateNow(id);
+  }
+
+  private checkUpdateNow(id: string): { blocker: string } | { run: ManagedRun; workflow: Workflow } {
     const run = this.runs.get(id);
     if (!run) return { blocker: "Run not found" };
     const s = run.state;
@@ -663,6 +821,8 @@ export class RunManager implements Board {
    * is retried from its start (prepareDelivery), so its node may have a different ID by now.
    */
   private checkDelivery(id: string): { blocker: string } | { run: ManagedRun; workflow: Workflow } {
+    const busy = this.busyBlocker(id);
+    if (busy) return { blocker: busy };
     const run = this.runs.get(id);
     if (!run) return { blocker: "Run not found" };
     const s = run.state;
@@ -691,7 +851,7 @@ export class RunManager implements Board {
   }
 
   /** Start the runner for a run and connect it to persistence, diff and log */
-  private startRunner(managed: ManagedRun, workflow: Workflow, extra: { deliver?: boolean; update?: boolean } = {}): void {
+  private startRunner(managed: ManagedRun, workflow: Workflow, extra: { deliver?: boolean; update?: boolean; returnNotes?: string } = {}): void {
     const state = managed.state;
     const executors = this.options.executors?.(state) ?? createLocalExecutors({ backends: this.backends });
     let lastHistoryLength = 0;
@@ -714,6 +874,7 @@ export class RunManager implements Board {
     this.notify();
     void runner.run().then((final) => {
       if (this.shuttingDown) return;
+      this.logFiles.get(final.id)?.flush();
       this.persistNow(final);
       void this.refreshDiff(final);
       // a finished run is checked against its base right away, so its line says whether m merges it
@@ -728,18 +889,29 @@ export class RunManager implements Board {
   }
 
   private appendLog(run: ManagedRun, entry: LogEntry): void {
+    this.logFiles.get(run.state.id)?.append(entry);
+    this.addLogEntry(run, entry);
+    this.notify();
+  }
+
+  /** Add one entry to the run's in-memory log (also used to replay the saved log on a restart) */
+  private addLogEntry(run: ManagedRun, entry: LogEntry): void {
     const last = run.log.at(-1);
-    if (entry.append && last && last.kind === entry.kind && last.nodeId === entry.nodeId) {
-      last.text += entry.text;
+    const append = entry.append && last !== undefined && last.kind === entry.kind && last.nodeId === entry.nodeId;
+    if (entry.kind === "command") {
+      // a command's output goes on in new entries: its entry stays bounded, and the watchers
+      // are not sent an ever growing last entry again
+      const chunks = splitCommandEntry(append ? last!.text + entry.text : entry.text);
+      if (append) last!.text = chunks[0]!;
+      else run.log.push({ ...entry, text: chunks[0]!, append: false });
+      for (let i = 1; i < chunks.length; i++) run.log.push({ ...entry, text: chunks[i]!, append: false });
+    } else if (append) {
+      last!.text += entry.text;
     } else {
       run.log.push({ ...entry, append: false });
-      if (run.log.length > MAX_LOG) {
-        const drop = run.log.length - MAX_LOG;
-        run.log.splice(0, drop);
-        run.logDropped = (run.logDropped ?? 0) + drop;
-      }
     }
-    this.notify();
+    const dropped = trimLog(run.log);
+    if (dropped > 0) run.logDropped = (run.logDropped ?? 0) + dropped;
   }
 
   private async refreshDiff(state: RunState): Promise<void> {
@@ -829,6 +1001,8 @@ export class RunManager implements Board {
 
   /** Merge allowed? Successful runs always, finished runs with a published version too */
   mergeBlocker(id: string): string | undefined {
+    const busy = this.busyBlocker(id);
+    if (busy) return busy;
     const s = this.runs.get(id)?.state;
     return s ? mergeStateBlocker(s) : "Run not found";
   }
@@ -841,36 +1015,40 @@ export class RunManager implements Board {
   async merge(id: string): Promise<void> {
     const run = this.runs.get(id);
     if (!run) throw new Error("Run not found");
-    const s = run.state;
     const blocker = this.mergeBlocker(id);
     if (blocker) throw new Error(blocker);
-    const target = this.mergeTarget(id)!;
-    if (!this.options.noGit) {
-      // a failed update leaves its merge of the base half done in the worktree: finish or abort it first
-      if (existsSync(s.worktree) && (await gitOps.mergeInProgress(s.worktree))) {
-        throw new Error(
-          `The worktree ${s.worktree} has an unfinished merge of ${s.baseBranch} (the update stopped at conflicts). ` +
-            `Resolve and commit it there, or abort it with git merge --abort, then m again; or u to let an agent try again`,
-        );
+    await this.withBusy(id, "a merge", async () => {
+      const s = run.state;
+      const target = this.mergeTarget(id)!;
+      if (!this.options.noGit) {
+        // a failed update leaves its merge of the base half done in the worktree: finish or abort it first
+        if (existsSync(s.worktree) && (await gitOps.mergeInProgress(s.worktree))) {
+          throw new Error(
+            `The worktree ${s.worktree} has an unfinished merge of ${s.baseBranch} (the update stopped at conflicts). ` +
+              `Resolve and commit it there, or abort it with git merge --abort, then m again; or u to let an agent try again`,
+          );
+        }
+        // without versions the whole branch is merged, so commit pending changes first
+        if (!s.versions?.length && existsSync(s.worktree)) await gitOps.commitAll(s.worktree, `agent-fab(${s.id}): final changes`);
+        const what = s.versions?.length ? `, ${target.label}` : "";
+        const message = `agent-fab: ${s.title} (${s.workflowName}, run ${s.id}${what})`;
+        // a base checked out in the repo is merged there, so the checkout follows; any other branch
+        // without a checkout (its worktree, if it has one elsewhere, refuses)
+        const head = await gitOps.currentBranch(this.repo).catch(() => undefined);
+        if (head === s.baseBranch) await gitOps.mergeRun(this.repo, target.ref, s.baseBranch, message);
+        else await gitOps.mergeIntoBranch(this.repo, target.ref, s.baseBranch, message);
+        await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true);
       }
-      // without versions the whole branch is merged, so commit pending changes first
-      if (!s.versions?.length && existsSync(s.worktree)) await gitOps.commitAll(s.worktree, `agent-fab(${s.id}): final changes`);
-      const what = s.versions?.length ? `, ${target.label}` : "";
-      const message = `agent-fab: ${s.title} (${s.workflowName}, run ${s.id}${what})`;
-      // a base checked out in the repo is merged there, so the checkout follows; any other branch
-      // without a checkout (its worktree, if it has one elsewhere, refuses)
-      const head = await gitOps.currentBranch(this.repo).catch(() => undefined);
-      if (head === s.baseBranch) await gitOps.mergeRun(this.repo, target.ref, s.baseBranch, message);
-      else await gitOps.mergeIntoBranch(this.repo, target.ref, s.baseBranch, message);
-      await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true);
-    }
-    s.merged = true;
-    s.closed = "merged";
-    this.persistNow(s);
-    this.runs.delete(id);
-    this.notify();
-    // the base moved: the other finished runs are now behind it, maybe in conflict
-    void this.refreshBaseStatus();
+      s.merged = true;
+      s.closed = "merged";
+      this.logFiles.get(id)?.close();
+      this.logFiles.delete(id);
+      this.persistNow(s);
+      this.runs.delete(id);
+      this.notify();
+      // the base moved: the other finished runs are now behind it, maybe in conflict
+      void this.refreshBaseStatus();
+    });
   }
 
   /**
@@ -881,17 +1059,25 @@ export class RunManager implements Board {
   async discard(id: string, as: "discarded" | "delivered" = "discarded"): Promise<void> {
     const run = this.runs.get(id);
     if (!run) return;
+    const busy = this.busyBlocker(id);
+    if (busy) throw new Error(busy);
     const s = run.state;
     if (s.status === "running" || s.status === "waiting") throw new Error("Cancel active runs first (x)");
-    if (!this.options.noGit) {
-      await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true);
-      await gitOps.deleteTags(this.repo, `run/${s.id}/`).catch(() => []);
-    }
-    s.merged = true; // no longer shown
-    s.closed = as;
-    this.persistNow(s);
-    this.runs.delete(id);
-    this.notify();
+    await this.withBusy(id, "a discard", async () => {
+      if (!this.options.noGit) {
+        await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true);
+        await gitOps.deleteTags(this.repo, `run/${s.id}/`).catch(() => []);
+      }
+      s.merged = true; // no longer shown
+      s.closed = as;
+      const logFile = this.logFiles.get(id);
+      if (as === "discarded") logFile?.remove();
+      else logFile?.close();
+      this.logFiles.delete(id);
+      this.persistNow(s);
+      this.runs.delete(id);
+      this.notify();
+    });
   }
 
   /** On quit: cancel active runs and save them as interrupted */
@@ -903,8 +1089,10 @@ export class RunManager implements Board {
     await Promise.all(active.map((r) => r.runner?.cancel()));
     for (const r of this.runs.values()) {
       if (active.includes(r)) markInterrupted(r.state);
+      this.logFiles.get(r.state.id)?.close();
       this.persistNow(r.state);
     }
+    this.logFiles.clear();
     this.unlock();
   }
 }

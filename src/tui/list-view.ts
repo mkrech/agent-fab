@@ -5,7 +5,7 @@
 
 import { type AutoPass, emptyPass, meanTicketTime, passStats } from "../board/auto.ts";
 import { isDone } from "../board/backlog.ts";
-import { deliveryStateBlocker, inDelivery, inUpdate, prUrlOf } from "../engine/state.ts";
+import { deliveryStateBlocker, errorWithResumeHint, inDelivery, inUpdate, prUrlOf, resumableStatus } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
 import { clock, passKeys } from "./autopilot-view.ts";
 import { c, fit, formatCost, formatDuration, formatRunCost, formatTokens, SELECTED_BG, STRIPE_BG, spread, visibleWidth, withBg } from "./draw.ts";
@@ -36,8 +36,10 @@ export function passSummary(p: AutoPass, now: number, usage = true): string {
   const used = (usage && tokens > 0 ? ` · ${formatTokens(tokens)} tok` : "") + (usage && cost > 0 ? ` · ${formatCost(cost)}` : "");
   const mean = (ms !== undefined ? ` · ⌀ ${formatDuration(ms)}` : "") + used;
   switch (p.status) {
-    case "running":
-      return c.cyan(`⟳ autopilot ${p.id} · ${n} of ${p.maxTickets} merged${mean} · ${timeLeft(p, now)}`);
+    case "running": {
+      const wait = p.retry ? c.orange(` · waiting after a model error: ${p.retry.error} · next try ${clock(p.retry.at)}`) : "";
+      return c.cyan(`⟳ autopilot ${p.id} · ${n} of ${p.maxTickets} merged${mean} · ${timeLeft(p, now)}`) + wait;
+    }
     case "finished":
       return c.green(`✓ autopilot ${p.id} · finished · ${n} merged${mean}`) + c.gray(n > 0 ? " · take it over" : " · start anew");
     default:
@@ -206,12 +208,13 @@ export function runKeys(run: RunState, delivered = false): string[] {
       return [`r resume ${id}`, ...(versions && !pr ? ["m merge"] : []), "⏎ run", `d discard ${id}`];
   }
   if (delivered) return ["⏎ run", `d done ${id}`];
-  if (run.status === "failed" && inDelivery(run)) return [...(pr ? [] : ["m merge"]), ...p, "⏎ run", `d discard ${id}`];
+  if (run.status === "failed" && inDelivery(run)) return [...(pr ? [] : ["m merge"]), ...p, ...(pr ? [] : ["R return"]), "⏎ run", `d discard ${id}`];
   if (pr) return ["⏎ run", `d discard ${id}`];
-  if (run.status === "failed" && inUpdate(run)) return ["u update", "m merge", "⏎ run", `d discard ${id}`];
-  if (run.status === "succeeded" && (run.baseStatus?.behind ?? 0) > 0) return ["u update", ...p, "D diff", `d discard ${id}`];
-  if (run.status === "succeeded") return ["m merge", ...p, "D diff", "⏎ run", `d discard ${id}`];
-  return [...(versions ? ["m merge"] : []), "⏎ run", "D diff", `d discard ${id}`];
+  if (run.status === "failed" && inUpdate(run)) return ["u update", "m merge", "R return", "⏎ run", `d discard ${id}`];
+  if (run.status === "failed" && resumableStatus(run)) return [`r resume ${id}`, ...(versions ? ["m merge"] : []), "R return", "⏎ run", "D diff", `d discard ${id}`];
+  if (run.status === "succeeded" && (run.baseStatus?.behind ?? 0) > 0) return ["u update", ...p, "R return", "D diff", `d discard ${id}`];
+  if (run.status === "succeeded") return ["m merge", ...p, "R return", "D diff", "⏎ run", `d discard ${id}`];
+  return [...(versions ? ["m merge"] : []), "R return", "⏎ run", "D diff", `d discard ${id}`];
 }
 
 /** The keys for a pass on its feature's head line; `runOnBoard`: its run is still on the list */
@@ -305,7 +308,7 @@ function runDetail(run: RunState, now: number): string[] {
   const stage = run.history.at(-1);
   const parts = [c.darkGray(`#${run.id}`), c.gray(run.workflowName)];
   if (run.status === "waiting" && run.pending) parts.push(c.orange(`? ${run.pending.title}${run.pending.message ? `: ${run.pending.message}` : ""}`));
-  else if (run.status === "failed" && run.error) parts.push(c.red(`✗ ${run.error}`));
+  else if (run.status === "failed" && run.error) parts.push(c.red(`✗ ${errorWithResumeHint(run.error, resumableStatus(run))}`));
   else if (stage) parts.push(c.white(`${stage.nodeId}${stage.visit > 1 ? ` (visit ${stage.visit})` : ""}`) + (stage.summary ? c.gray(` ${stage.summary}`) : ""));
   const delivery = deliveryBadge(run, now);
   if (delivery) parts.push(delivery);
@@ -325,7 +328,8 @@ export function rowDetail(row: ListRow | undefined, now = Date.now()): string {
       const p = row.pass;
       if (!p) return [c.white(row.feature), c.gray(`${row.open} open · ${row.done} done`), c.gray(`.scratch/${row.feature}/issues`)].join(dot);
       const only = p.only ? c.gray(`only ${p.only.map((id) => id.slice(id.lastIndexOf("/") + 1)).join(", ")}`) : "";
-      return [c.white(`pass ${p.id}`), c.gray(`${p.branch} ← ${p.from}`), c.gray(`started ${clock(p.startedAt)}`), p.status === "running" ? c.gray(`until ${clock(p.deadline)}`) : "", only, p.reason ? c.gray(p.reason) : ""].filter(Boolean).join(dot);
+      const wait = p.retry ? [c.orange(`waiting: ${p.retry.error}`), c.orange(`next try ${clock(p.retry.at)}`)] : [];
+      return [c.white(`pass ${p.id}`), c.gray(`${p.branch} ← ${p.from}`), c.gray(`started ${clock(p.startedAt)}`), p.status === "running" ? c.gray(`until ${clock(p.deadline)}`) : "", ...wait, only, p.reason ? c.gray(p.reason) : ""].filter(Boolean).join(dot);
     }
     case "done":
       return c.gray(`${row.count} done in ${row.feature}`);

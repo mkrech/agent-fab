@@ -41,4 +41,9 @@ describe("renderBesideRun", () => {
     assert.match(show(run({ status: "cancelled" })).text, /No output saved/);
     show(run({ status: "failed", error: "a reason that is a good deal longer than the line has room for", history: [stage("implement", "failed", { error: "boom" })] }), 48, 12);
   });
+
+  it("says a run that failed on a model error can be resumed with r", () => {
+    const { text } = show(run({ status: "failed", error: "Model call failed: 429 Too Many Requests", modelError: true, history: [stage("review", "failed", { error: "Model call failed: 429 Too Many Requests" })] }));
+    assert.match(text, /429 Too Many Requests[\s\S]*resume[\s\S]*with r/);
+  });
 });

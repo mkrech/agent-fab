@@ -9,7 +9,7 @@ import { createTestRenderer } from "@opentui/core/testing";
 import { writeFileSync } from "node:fs";
 import type { AutoPass } from "../../src/board/auto.ts";
 import type { Backlog, Ticket } from "../../src/board/backlog.ts";
-import type { Board } from "../../src/board/board.ts";
+import { type Board, splitCommandEntry } from "../../src/board/board.ts";
 import type { LogEntry, PendingQuestion, RunState } from "../../src/engine/types.ts";
 import { DiffPane } from "../../src/ui/diff-pane.ts";
 import { LogPane } from "../../src/ui/log-pane.ts";
@@ -325,6 +325,25 @@ describe("the live log", () => {
     assert.equal(children.filter((n) => !drawn.has(n)).length, 11, "ten lines and a heading are new");
     await t.renderOnce();
     assert.match(t.captureCharFrame(), /line 3009/);
+  });
+
+  it("draws split command entries like one: no extra heading, blank line or broken indent", async () => {
+    const t = await createTestRenderer({ width: 80, height: 24 });
+    open.push(() => t.renderer.destroy());
+    const pane = new LogPane(t.renderer, syntaxStyle(t.renderer));
+    t.renderer.root.add(pane.box);
+    const output = `$ npm test\n${Array.from({ length: 300 }, (_, i) => `  ${String(i).padStart(4, "0")} ${"x".repeat(70)}`).join("\n")}\n\n  LAST indented line\n`;
+    const chunks = splitCommandEntry(output);
+    assert.ok(chunks.length > 1, "the output is long enough to split");
+    pane.update([entry("command", output, 1, "checks")]);
+    await t.renderOnce();
+    const before = t.captureCharFrame();
+    pane.update(chunks.map((text) => entry("command", text, 1, "checks")));
+    await t.renderOnce();
+    const after = t.captureCharFrame();
+    assert.equal(after, before);
+    assert.equal(pane.box.content.getChildren().length, chunks.length + 1, "one stage heading and one renderable per entry");
+    assert.match(after, /  LAST indented line/);
   });
 
   it("shows a call with a whole script in it on one line", async () => {

@@ -21,7 +21,7 @@ import { DONE_STATUSES, runForTicket, type Ticket } from "../board/backlog.ts";
 import { columnFor, type Column } from "../board/columns.ts";
 import { mergeStateBlocker, prUrlOf } from "../engine/state.ts";
 import type { LogEntry, PendingQuestion, RunState, StageRecord } from "../engine/types.ts";
-import type { ModelCheckState } from "../board/manager.ts";
+import type { ModelCheckState, UnreadableRunFile } from "../board/manager.ts";
 import { fabEnv } from "../env.ts";
 
 export const PROTOCOL_VERSION = 2;
@@ -336,6 +336,9 @@ export const BOARD_CALLS = [
   "resumable",
   "resumeBlocker",
   "resume",
+  "returnBlocker",
+  "returnRun",
+  "return",
   "updateBlocker",
   "update",
   "deliverBlocker",
@@ -359,6 +362,8 @@ export interface BoardEvent {
   changed: RunState[];
   models: ModelCheckState;
   steerable: string[];
+  /** Run files under .board/runs that could not be read when the daemon loaded them */
+  unreadable?: UnreadableRunFile[];
   /** The autopilot's passes worth showing (since 0.10.0; only from a daemon) */
   auto?: AutoPass[];
 }

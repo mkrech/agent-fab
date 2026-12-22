@@ -20,7 +20,8 @@ pi update --extensions          # later, after a new agent-fab release (pi updat
 | tool `board_discard` | discard a finished run, like `d`: worktree and branch are deleted, nothing is merged; with `as=delivered` it finishes a run delivered as a pull/merge request that was merged; pi asks you to confirm first |
 | tool `board_cancel` | cancel a running or waiting run, like `x`; the worktree is kept, resume the run later with `board_resume`; pi asks you to confirm first |
 | tool `board_update` | bring a finished run up to date with its base branch, like `u`: the base is merged into the run's branch (an agent resolves conflicts), checks and review run again; pi asks you to confirm first |
-| tool `board_resume` | resume an interrupted or cancelled run where it stopped, like `r`; pi asks you to confirm first |
+| tool `board_resume` | resume an interrupted, cancelled or model-error run where it stopped, like `r`; pi asks you to confirm first |
+| tool `board_return` | send a finished run back with notes on what should be better, like `R`: the notes become a stage of their own, changes made in the worktree by hand are committed first, its agent continues the session at the first agent stage (or `return_to`), and checks and reviews run again; pi asks you to confirm first |
 | tool `board_steer` | send the agent of a running run a message, like the watch view: `mode=steer` (default) right away, `followUp` after its current turn; pi asks you to confirm first |
 | tool `board_deliver` | deliver a finished run as a pull/merge request, like `p`: push, open the request, wait for CI (an agent fixes a red one); pi asks you to confirm first |
 | tools `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_deliver`, `board_auto_discard` | the [autopilot](autopilot.md): work through a feature's tickets one after another on a collection branch, then merge it, deliver it as a PR/MR or drop it; pi asks you to confirm first |

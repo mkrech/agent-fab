@@ -211,12 +211,32 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     name: "board_resume",
     label: "Board resume",
     description:
-      "Resume an interrupted or cancelled agent-fab run where it stopped, as r on the board does: its agent works again in " +
-      "the run's worktree, with the workflow file as it is now. Asks the user first.",
-    snippet: "Resume an interrupted or cancelled agent-fab run (asks the user first)",
+      "Resume an interrupted or cancelled agent-fab run, or one that failed on a model error, where it stopped, as r on the " +
+      "board does: its agent works again in the run's worktree, with the workflow file as it is now. Asks the user first.",
+    snippet: "Resume an interrupted, cancelled or model-error agent-fab run (asks the user first)",
     guidelines: ["Use board_resume only when the user asks to resume or continue a run; never on your own."],
     parameters: Type.Object({
       run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      board: boardParam("needed when the run id exists on several boards"),
+    }),
+  },
+  {
+    name: "board_return",
+    label: "Board return",
+    description:
+      "Send a finished agent-fab run back with notes on what should be better, as R on the board does: the notes become a " +
+      "stage of their own, changes made in the worktree by hand are committed first, and the agent continues in the same " +
+      "worktree and session at the first agent stage (or return_to), with checks and reviews running again. Runs with " +
+      "versions get a fresh time budget and keep their versions. Active runs, runs delivered as a PR/MR and runs whose " +
+      "worktree is gone cannot be returned. Asks the user first.",
+    snippet: "Send a finished agent-fab run back with notes on what should be better (asks the user first)",
+    guidelines: [
+      "Use board_return only when the user asks to send a finished run back with what should be better; never on your own.",
+      "Pass the user's notes verbatim in notes: same wording, case and language, no rephrasing.",
+    ],
+    parameters: Type.Object({
+      run: Type.String({ description: "Run id, e.g. a3d7d8" }),
+      notes: Type.String({ description: "What should be better, verbatim from the user. Several lines are allowed." }),
       board: boardParam("needed when the run id exists on several boards"),
     }),
   },
@@ -259,7 +279,8 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     description:
       "Start the agent-fab autopilot over one feature (a folder under .scratch, e.g. calc): it runs the feature's ready " +
       "tickets one after another, each with its workflow (implement-ticket unless it names another), merges each that succeeds into a new collection branch " +
-      "auto/<feature>-<date> (the checked-out branch and the checkout stay as they are), halts at the first failure and " +
+      "auto/<feature>-<date> (the checked-out branch and the checkout stay as they are), retries a run that failed on a model error " +
+      "(after 5, 15, 30 and then every 60 minutes, until its deadline), halts at another failure and " +
       "ends after maxTickets tickets or hours. With tickets, it runs only those (by number), and the limit is their count. " +
       "Shows the user the planned order first and asks.",
     snippet: "Run a feature's agent-fab tickets one after another on a collection branch (asks the user first)",
@@ -284,7 +305,7 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     const about = {
       stop: ["Stop the running autopilot pass: its active run is cancelled and stays on the board; the pass can be resumed.", "Stop the agent-fab autopilot"],
       resume: [
-        "Resume an autopilot pass that halted, was stopped or interrupted: an interrupted or cancelled run continues; after a failed run was discarded, its ticket runs afresh.",
+        "Resume an autopilot pass that halted, was stopped or interrupted: a run that was interrupted, cancelled or failed on a model error continues where it stopped; after a failed run for another reason was discarded, its ticket runs afresh.",
         "Resume an agent-fab autopilot pass",
       ],
       merge: [

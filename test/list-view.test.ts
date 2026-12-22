@@ -398,6 +398,44 @@ describe("tokens and costs", () => {
   });
 });
 
+describe("a run that failed on a model error", () => {
+  it("offers r, and its line and details say it can be resumed", () => {
+    const failed = run("m1", "failed", { error: "Model call failed: 429 Too Many Requests", modelError: true });
+    const rows = buildRows(input({ runs: [failed] }));
+    const row = rows.find((r) => r.kind === "run")!;
+    const keys = listKeys(row, { hasAutopilot: false, daemon: false, onBoard: () => true });
+    assert.match(keys, /r resume #m1/);
+    const screen = plain(
+      renderList(
+        { runs: [failed], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: rows.indexOf(row), now: 10_000, keys },
+        110,
+        10,
+      ),
+    );
+    assert.match(screen, /r resume #m1/);
+    assert.match(plain([rowDetail(row)]), /429 Too Many Requests — resume with r/);
+  });
+});
+
+describe("an autopilot pass waiting after a model error", () => {
+  it("shows the error and the time of the next try on the pass line and in its details", () => {
+    const at = Date.parse("2026-12-14T20:05:00Z");
+    const p = pass({
+      deadline: Date.parse("2026-12-14T22:00:00Z"),
+      retry: { error: "Model call failed: 403 Forbidden", at, failures: 1, resumes: 0 },
+    });
+    const rows = buildRows(input({ tickets: [ticket("aoc", "01", "One")], passes: [p] }));
+    const screen = plain(
+      renderList({ runs: [], repoLabel: "r", demo: false, filter: "", filterActive: false, rows, selected: 0, now: at - 60_000, keys: "" }, 200, 12),
+    );
+    assert.match(screen, /waiting after a model error: Model call failed: 403 Forbidden · next try \d\d:\d\d/);
+    assert.match(
+      stripTerminalSequences(rowDetail(rows[0], at - 60_000)),
+      /waiting: Model call failed: 403 Forbidden · next try \d\d:\d\d/,
+    );
+  });
+});
+
 describe("the detail line and the ticker", () => {
   it("say what the selected line holds beyond its columns, and what happened last", () => {
     const t15 = ticket("aoc", "15", "Science for Hungry People", { blockedBy: ["14"], criteria: { done: 1, total: 3 } });
@@ -421,6 +459,20 @@ describe("the detail line and the ticker", () => {
 });
 
 describe("the list in the app", () => {
+  it("names unreadable run files when it opens", () => {
+    const manager = {
+      repo: "/tmp/r",
+      list: () => [],
+      get: () => undefined,
+      listWorkflows: () => [],
+      unreadableRuns: () => [{ file: "broken.json", error: "Unexpected end of JSON input" }],
+    } as unknown as Board;
+    const backlog = { all: () => [], get: () => undefined, refreshIfStale() {}, refresh: async () => {} } as unknown as Backlog;
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 30, columns: 120 }, demo: false, onQuit: () => {} });
+    const text = plain(app.render(120));
+    assert.match(text, /✗ Could not read run file: broken\.json \(Unexpected end of JSON input\)/);
+  });
+
   function setup(status: AutoPass["status"] = "stopped", more = 0) {
     const tickets = [ticket("aoc", "13", "Knights"), ticket("aoc", "14", "Reindeer"), ticket("calc", "01", "Add")];
     for (let i = 2; i < 2 + more; i++) tickets.push(ticket("calc", String(i).padStart(2, "0"), `Step ${i}`));
