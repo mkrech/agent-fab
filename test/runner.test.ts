@@ -309,10 +309,8 @@ describe("WorkflowRunner", () => {
     assert.match(prompts("implement")[1]!.text, /New since your last stage[\s\S]*review \(agent\): succeeded[\s\S]*Response from review:[\s\S]*add MR[\s\S]*Response from second_review:[\s\S]*crashes on an empty MR/);
     assert.ok(prompts("implement")[1]!.text.length < 12_000, "the long answer is cut in the middle");
     assert.match(prompts("fix")[0]!.text, /New since your last stage[\s\S]*checks \(command\): failed/);
-    // commands and sessions know run and base branch, under both names: AGENT_FAB_* and, for
-    // scripts written for pi-fab, PI_FAB_*
-    const vars = { RUN_ID: "t1", TITLE: "01: Memory", BRANCH: "run/t1", BASE_BRANCH: "main" };
-    const env = Object.fromEntries(Object.entries(vars).flatMap(([k, v]) => [[`AGENT_FAB_${k}`, v], [`PI_FAB_${k}`, v]]));
+    // commands and sessions know run and base branch under AGENT_FAB_* only
+    const env = { AGENT_FAB_RUN_ID: "t1", AGENT_FAB_TITLE: "01: Memory", AGENT_FAB_BRANCH: "run/t1", AGENT_FAB_BASE_BRANCH: "main" };
     assert.deepEqual(rec.envs[0], env);
     assert.deepEqual(prompts("review")[0]!.options.env, env);
   });
@@ -535,7 +533,7 @@ describe("WorkflowRunner", () => {
       assert.match(resumedPrompt.text, /New since your last stage[\s\S]*checks \(command\): failed/);
     });
 
-    it("reopens a thread saved by agent-fab 0.6.1 (sessionFile) and stores it as resume", async () => {
+    it("loads a thread saved with only sessionFile and starts a new session with the summary", async () => {
       const { runner, state } = setup(FEATURE, { commands: { "npm test": [1, 0] }, hang: ["fix"] }, { task: "x" });
       const done = runner.run();
       await waitFor(() => state.status === "waiting");
@@ -544,17 +542,17 @@ describe("WorkflowRunner", () => {
       await runner.cancel();
       await done;
       state.status = "interrupted";
-      // a run file written by 0.6.1 has only sessionFile
-      state.threads!.impl = { sessionFile: "/tmp/old.jsonl", lastIndex: state.threads!.impl!.lastIndex };
+      // a run file written by 0.6.1 has only sessionFile: unknown now, so it still loads
+      state.threads!.impl = { sessionFile: "/tmp/old.jsonl", lastIndex: state.threads!.impl!.lastIndex } as unknown as NonNullable<RunState["threads"]>[string];
 
       const { workflow } = loadWorkflowSource(FEATURE);
       const { executors, rec } = mockExecutors({ llm: { review: ['{"outcome": "succeeded"}'] } }, () => state.currentNode ?? "", { resumable: true });
       const final = await new WorkflowRunner(workflow!, state, executors).run();
       assert.equal(final.status, "succeeded", final.error);
-      assert.equal(rec.prompts[0]!.options.resume, "/tmp/old.jsonl");
-      assert.doesNotMatch(rec.prompts[0]!.text, /Context from the run so far/, "resumed session: no preamble");
-      assert.equal(final.threads?.impl?.resume, "/tmp/old.jsonl");
-      assert.equal(final.threads?.impl?.sessionFile, undefined);
+      assert.equal(rec.prompts[0]!.options.resume, undefined, "old sessionFile is not used as a resume token");
+      assert.match(rec.prompts[0]!.text, /Context from the run so far[\s\S]*Stages so far/);
+      assert.ok(final.threads?.impl?.resume?.startsWith("/tmp/sessions/"));
+      assert.equal((final.threads?.impl as Record<string, unknown> | undefined)?.sessionFile, undefined);
     });
 
     it("starts fresh with a detailed preamble without a saved session", async () => {

@@ -7,6 +7,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { AutoPilot } from "./board/auto.ts";
 import { fabEnv } from "./env.ts";
 import { Backlog } from "./board/backlog.ts";
+import { cleanupLogs } from "./board/log-file.ts";
 import { RunManager } from "./board/manager.ts";
 import { type ControlServer, startControlServer } from "./control/server.ts";
 import type { LockInfo } from "./board/lock.ts";
@@ -127,6 +128,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   try {
     manager.loadPersisted();
+    cleanupLogs(manager.boardDir);
     auto.load();
     manager.subscribe(() => auto.poke());
     const backlog = new Backlog(manager.repo);

@@ -6,8 +6,14 @@ import { remainingOf } from "../engine/runner.ts";
 import { deliveryStateBlocker, errorWithResumeHint, prUrlOf, resumableStatus } from "../engine/state.ts";
 import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
 import { box, c, fit, formatDuration, formatRunCost, formatTokens, sanitize, spread, visibleWidth, wrapText } from "./draw.ts";
+import { openPastDiff } from "./diff-view.ts";
+import type { BoardHost } from "./host.ts";
+import { matchesKey } from "./keys.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { SCROLL_HINT } from "./scroll.ts";
+import { handleCommonRunKeys } from "./run-keys.ts";
+import { SCROLL_HINT, scrollKey, scrollLines } from "./scroll.ts";
+import type { View } from "./view-types.ts";
+import { openSavedLog } from "./watch-view.ts";
 
 export interface DetailModel {
   run: RunState;
@@ -252,7 +258,55 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   const merge = `${prUrlOf(run) ? "" : "  m merge"}${deliveryStateBlocker(run) === undefined && run.diff?.files !== 0 ? "  p PR" : ""}`;
   const ticket = model.ticket ? "  i ticket" : "";
   const returning = !model.past && !prUrlOf(run) && (run.status === "succeeded" || run.status === "failed") ? "  R return" : "";
-  const act = model.past ? "  D diff" : `  w watch  s steer  a answer  D diff${merge}${returning}  r resume  f finish  b budget  x abort`;
+  const act = model.past ? "  w log  D diff" : `  w watch  s steer  a answer  D diff${merge}${returning}  r resume  f finish  b budget  x abort`;
   out.push(fit(c.gray(` ↑↓ stage  ${SCROLL_HINT} scroll${ticket}${act}  esc back`), width));
   return out.slice(0, height).map((l) => fit(l, width));
+}
+
+export function openDetail(host: BoardHost, runId: string | undefined): void {
+  const run = runId ? host.manager.get(runId)?.state : undefined;
+  if (!run) return;
+  host.view = { kind: "detail", runId: run.id, stageIndex: Math.max(0, run.history.length - 1), scroll: 0, follow: true };
+}
+
+/** ⏎ on a merged or done ticket: the path its run took, from the saved run */
+export function openPast(host: BoardHost, runId: string, ticketId: string): void {
+  const run = host.saved?.read(runId);
+  if (!run) {
+    host.notify(`The saved run ${runId} can no longer be read (.board/runs/${runId}.json)`, "error");
+    return;
+  }
+  host.view = { kind: "detail", runId, stageIndex: Math.max(0, run.history.length - 1), scroll: 0, follow: false, past: { run, ticketId } };
+}
+
+export function handleDetailInput(host: BoardHost, data: string, view: Extract<View, { kind: "detail" }>): void {
+  const run = view.past?.run ?? host.manager.get(view.runId)?.state;
+  if (!run) {
+    host.view = { kind: "board" };
+    return;
+  }
+  if (matchesKey(data, "escape") || data === "q" || matchesKey(data, "left")) {
+    host.view = { kind: "board" };
+    host.selectedId = view.past?.ticketId ?? view.runId;
+    return;
+  }
+  if (matchesKey(data, "up") || data === "k") {
+    view.stageIndex = Math.max(0, view.stageIndex - 1);
+    view.scroll = 0;
+    view.follow = false;
+  } else if (matchesKey(data, "down") || data === "j") {
+    view.stageIndex = Math.min(run.history.length - 1, view.stageIndex + 1);
+    view.scroll = 0;
+    view.follow = !view.past && view.stageIndex === run.history.length - 1;
+  } else if (data === "i") {
+    const ticket = host.ticketOf(run);
+    if (ticket) host.view = { kind: "ticket", ticketId: ticket.id, scroll: 0, back: view };
+  } else {
+    const step = scrollKey(data);
+    // the stage box is the window minus header, footer and its border
+    if (step) view.scroll = Math.max(0, view.scroll + scrollLines(step, host.terminal.rows - 6));
+    else if (!view.past) handleCommonRunKeys(host, data, view.runId);
+    else if (data === "w") openSavedLog(host, run.id, view, view.past.ticketId);
+    else if (data === "D") void openPastDiff(host, view, run);
+  }
 }

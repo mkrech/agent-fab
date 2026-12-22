@@ -25,7 +25,7 @@ function repo(files: Record<string, string>): string {
 function run(dir: string, stack: Stack, env: Record<string, string> = {}): number {
   writeFileSync(join(dir, "check.sh"), checkTemplate(stack));
   // NODE_TEST_CONTEXT of this test runner would make an inner node --test report to it
-  const { AGENT_FAB_ALLOW_NO_TESTS: _, NODE_TEST_CONTEXT: __, ...base } = process.env;
+  const { AGENT_FAB_ALLOW_NO_TESTS: _, PI_FAB_ALLOW_NO_TESTS: __, NODE_TEST_CONTEXT: ___, ...base } = process.env;
   return spawnSync("/bin/sh", ["check.sh"], { cwd: dir, env: { ...base, ...env }, encoding: "utf8" }).status ?? -1;
 }
 
@@ -61,6 +61,7 @@ describe("check.sh templates", () => {
     const empty = repo({ "package.json": pkg, "calc.js": "export const add = (a, b) => a + b;\n" });
     assert.equal(run(empty, "node"), 1, "node --test alone would be green here");
     assert.equal(run(empty, "node", { AGENT_FAB_ALLOW_NO_TESTS: "1" }), 0);
+    assert.equal(run(empty, "node", { PI_FAB_ALLOW_NO_TESTS: "1" }), 1, "the old PI_FAB name is ignored");
   });
 
   it("an unknown stack fails until the template is adapted", () => {
@@ -75,5 +76,6 @@ describe("check.sh templates", () => {
     const empty = repo({ "tests/__init__.py": "" });
     assert.equal(run(empty, "python"), 1);
     assert.equal(run(empty, "python", { AGENT_FAB_ALLOW_NO_TESTS: "1" }), 0);
+    assert.equal(run(empty, "python", { PI_FAB_ALLOW_NO_TESTS: "1" }), 1, "the old PI_FAB name is ignored");
   });
 });

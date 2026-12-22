@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { type AgentBackend, type CommandOptions, type CommandResult, type Executors, ModelError } from "../engine/types.ts";
 import { commitAll, headCommit, tagHead } from "./git.ts";
 import { KILL_GRACE_MS, signalProcessGroup } from "./process-group.ts";
-import { FAB_MARKER } from "../env.ts";
+import { FAB_MARKER, cleanEnv } from "../env.ts";
 
 export { KILL_GRACE_MS };
 
@@ -19,7 +19,7 @@ export function runShell(options: CommandOptions): Promise<CommandResult> {
     const child = spawn(cmd, args, {
       cwd: options.cwd,
       // the marker last: it cannot be overridden (same order as for pi in pi-rpc.ts)
-      env: { ...process.env, ...options.env, ...FAB_MARKER },
+      env: cleanEnv({ ...process.env, ...options.env, ...FAB_MARKER }),
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });

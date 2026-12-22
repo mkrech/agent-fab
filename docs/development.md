@@ -33,7 +33,7 @@ node scripts/e2e.ts         # a ticket with quick-ticket and real pi in a throwa
 | `plugin-shared/` | what a plugin needs, without anything from `src/` (a test sees to that): the names, descriptions and parameters of the board tools (`board-tools.ts`), and how to reach agent-fab through its command (`agent-fab.ts`): `agent-fab tool` for a tool, `agent-fab watch` for the status line, and which shell commands to ask about |
 | `src/exec/` | pi backend and its RPC client, shell, git (worktrees, merge with conflict and collision checks) |
 | `src/board/` | RunManager (worktrees, state, logs, base check, model check), where a run stands, lock, templates for `check.sh`, backlog (tickets, creating them) |
-| `src/tui/` | the board without a screen: state, keys, and every view as lines of text with colours (list, details, ticket, dialogs, Markdown); plain TypeScript, tested on Node |
+| `src/tui/` | the board without a screen: a small core (`app.ts`) and a module for each view, drawing lines of text with colours; plain TypeScript, tested on Node (layout below) |
 | `src/ui/` | the screen, drawn with [OpenTUI](https://opentui.com): shows what `src/tui/` draws, and the live log and diffs with OpenTUI's own elements; keys, mouse, pasted text. A process of its own on Node with `node:ffi`, which talks to the daemon through the control socket; tested in `test/ui/` |
 | `src/ui-process.ts` | starts the board's process (Node with FFI; OpenTUI's library for musl where there is no glibc), passes signals on and restores the terminal if that process dies |
 | `src/control/` | control socket: protocol, server (in the process with the runs), client; and what the board tools do (`board-tools.ts`), for the command line and for `agent-fab tool` (`tool-call.ts`) |
@@ -42,3 +42,20 @@ node scripts/e2e.ts         # a ticket with quick-ticket and real pi in a throwa
 | `scripts/new-repo.sh` | older script version of `agent-fab init --yes` for a checkout (`scripts/new-repo.sh ~/calc --python`) |
 | `examples/workflows/` | example workflows, `prompts/`, `scripts/` and the building blocks `lib/deliver-pr.dot` (delivery) and `lib/update.dot` (update with the base) |
 | `docs/` | the documentation (linked from the README), `decisions.md` (deviations from Fabro), `ideas.md` (ideas without order), `architecture.svg`, `implement-ticket.svg`, `thorough-ticket.svg` and `versions-ticket.svg` (drawings in the README: change them with the workflow) |
+
+### The board's TUI (`src/tui/`)
+
+`app.ts` is the core: it keeps the shared state (`view`, `dialog`, selection, messages), renders the screen, handles mouse and pasted text, and passes keys on to the view modules. The modules never import `app.ts`; what they need comes through the small `BoardHost` interface in `host.ts`, and `view-types.ts` holds the view union and the terminal, pane and screen types.
+
+| Module | What it holds |
+|---|---|
+| `list-view.ts`, `list-state.ts`, `list-input.ts` | the list's lines, state and keys: selection, folds, checks, filter, a new ticket and starting a ticket or pass |
+| `detail-view.ts` | the details of a run and their keys |
+| `watch-view.ts` | the live log and the saved log of a finished run, sharing their scrolling, with their keys |
+| `diff-view.ts` | the diff and its keys |
+| `ticket-view.ts` | the ticket view, its keys, and starting its run |
+| `autopilot-view.ts` | the autopilot overview, its keys and pass actions |
+| `run-actions.ts` | the questions several views share before merge, update, delivery, return with notes, discard and resume, and resume at start, quit and stop |
+| `run-keys.ts` | the run keys the list and the details share, passed on to the actions in `run-actions.ts` |
+| `dialogs.ts`, `draw.ts`, `markdown.ts`, `plan-view.ts`, `run-status.ts`, `scroll.ts`, `header.ts`, `terminal-text.ts`, `input.ts`, `keys.ts` | dialogs, drawing, Markdown, plans, status lines, scrolling, header, text and keys |
+| `board-status.ts` | the board's status and title for the terminal |

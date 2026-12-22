@@ -14,7 +14,7 @@ import { type AgentBackend, type LlmResult, type LlmSession, type LlmSessionOpti
 import type { ModelRef } from "../workflow/models.ts";
 import { VERSION } from "../version.ts";
 import { stopProcessGroup } from "./process-group.ts";
-import { FAB_MARKER, fabEnv } from "../env.ts";
+import { FAB_MARKER, cleanEnv, fabEnv } from "../env.ts";
 
 const PROTOCOL_VERSION = 1;
 
@@ -79,7 +79,7 @@ class AcpConnection {
     const child = spawn(this.agent.command, this.agent.args, {
       cwd: this.cwd,
       // the marker last: it cannot be overridden (as for pi and commands)
-      env: { ...process.env, ...this.env, ...FAB_MARKER },
+      env: cleanEnv({ ...process.env, ...this.env, ...FAB_MARKER }),
       stdio: ["pipe", "pipe", "pipe"],
       // own process group, so close() also ends what the agent's tools started
       detached: true,

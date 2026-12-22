@@ -25,8 +25,7 @@
   "author": "Michael Krech",
   "type": "module",
   "bin": {
-    "agent-fab": "./bin/agent-fab.js",
-    "pi-fab": "./bin/agent-fab.js"
+    "agent-fab": "./bin/agent-fab.js"
   },
   "exports": {
     ".": "./opencode-plugin/server.ts",
@@ -52,8 +51,8 @@
     "start": "node bin/agent-fab.ts",
     "demo": "node bin/agent-fab.ts --demo",
     "check": "node bin/agent-fab.ts check",
-    "test": "env -u AGENT_FAB -u PI_FAB node --experimental-ffi --disable-warning=ExperimentalWarning --test test/*.test.ts test/ui/*.test.ts",
-    "coverage": "node --experimental-ffi --disable-warning=ExperimentalWarning --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/*.ts\" --test-coverage-include=\"bin/node-version.js\" --test-coverage-include=\"extension/**\" --test-coverage-include=\"opencode-plugin/**\" --test-coverage-include=\"plugin-shared/**\" test/*.test.ts test/ui/*.test.ts",
+    "test": "env -u AGENT_FAB -u PI_FAB -u PI_FAB_RUN_ID -u PI_FAB_TITLE -u PI_FAB_BRANCH -u PI_FAB_BASE_BRANCH node --experimental-ffi --disable-warning=ExperimentalWarning --test test/*.test.ts test/ui/*.test.ts",
+    "coverage": "env -u AGENT_FAB -u PI_FAB -u PI_FAB_RUN_ID -u PI_FAB_TITLE -u PI_FAB_BRANCH -u PI_FAB_BASE_BRANCH node --experimental-ffi --disable-warning=ExperimentalWarning --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/*.ts\" --test-coverage-include=\"bin/node-version.js\" --test-coverage-include=\"extension/**\" --test-coverage-include=\"opencode-plugin/**\" --test-coverage-include=\"plugin-shared/**\" test/*.test.ts test/ui/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome lint",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",

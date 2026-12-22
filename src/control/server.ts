@@ -345,7 +345,13 @@ export async function startControlServer(manager: RunManager, options: ControlSe
         case "auto_deliver":
         case "auto_discard": {
           const auto = options.auto;
-          if (!auto) throw new Error("This board has no autopilot (only the daemon has one)");
+          if (!auto) {
+            throw new Error(
+              options.demo
+                ? "The demo board has no autopilot: it only runs in the repo's daemon"
+                : "This board has no autopilot (only the daemon has one)",
+            );
+          }
           const params = (msg.params ?? {}) as AutoParams;
           const method = msg.method;
           const run = (): Promise<AutoPass | AutoPreview> => {

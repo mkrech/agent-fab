@@ -11,12 +11,12 @@ import { DELIVERY_NODE_KEY, UPDATE_NODE_KEY, createRunState, deliveryStateBlocke
 import type { AgentBackend, Executors, LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import { writeFileAtomic } from "./atomic.ts";
-import { type Board, splitCommandEntry, trimLog } from "./board.ts";
+import { appendLogEntry, type Board, trimLog } from "./board.ts";
 import { RunLogFile, logFileOf, readLogFile } from "./log-file.ts";
 import { type LockInfo, acquireLock } from "./lock.ts";
 import { createLocalExecutors, pickBackend } from "../exec/local.ts";
 import { createBuiltinBackends } from "../exec/agents.ts";
-import { DELIVERY_UNAVAILABLE, type LoadResult, UPDATE_UNAVAILABLE, deliveryUnavailableReason, isFile, loadRunWorkflow, loadWorkflowFile, workflowFile } from "../workflow/load.ts";
+import { DELIVERY_UNAVAILABLE, type LoadResult, UPDATE_UNAVAILABLE, deliveryUnavailableReason, isFile, loadRunWorkflow, loadWorkflowFile } from "../workflow/load.ts";
 import { hasErrors, validateAgents } from "../workflow/validate.ts";
 import { placeholders } from "../workflow/template.ts";
 import { type Workflow, bool, parseDuration, returnTarget, str } from "../workflow/model.ts";
@@ -121,14 +121,26 @@ function shortId(): string {
 
 /** Update sub-workflow of a board dir: its own workflows/lib/update.dot, otherwise the bundled one */
 export function updatePathOf(boardDir: string): string {
-  const own = workflowFile(join(boardDir, "workflows", "lib", "update.dot"));
+  const own = join(boardDir, "workflows", "lib", "update.dot");
   return isFile(own) ? own : join(BUNDLED_WORKFLOWS, "lib", "update.dot");
 }
 
 /** Delivery sub-workflow of a board dir: its own workflows/lib/deliver-pr.dot, otherwise the bundled one */
 export function deliveryPathOf(boardDir: string): string {
-  const own = workflowFile(join(boardDir, "workflows", "lib", "deliver-pr.dot"));
+  const own = join(boardDir, "workflows", "lib", "deliver-pr.dot");
   return isFile(own) ? own : join(BUNDLED_WORKFLOWS, "lib", "deliver-pr.dot");
+}
+
+/** Workflow files ending in .fabro left in .board/workflows/ or its lib/: no longer loaded */
+export function legacyWorkflowFiles(boardDir: string): string[] {
+  const found: string[] = [];
+  for (const dir of [join(boardDir, "workflows"), join(boardDir, "workflows", "lib")]) {
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".fabro")) found.push(join(dir, entry.name));
+    }
+  }
+  return found.sort();
 }
 
 /** What m merges: for runs with versions the last published version, otherwise the run branch */
@@ -158,11 +170,11 @@ export function listWorkflowsOf(boardDir: string): WorkflowInfo[] {
   const result: WorkflowInfo[] = [];
   // File names without extension from the repo; examples with the same name are hidden
   const repoNames = new Set<string>();
-  const stem = (file: string) => file.replace(/\.(fabro|dot)$/, "");
+  const stem = (file: string) => file.replace(/\.dot$/, "");
   const scan = (dir: string, bundled: boolean) => {
     if (!existsSync(dir)) return;
     for (const file of readdirSync(dir).sort()) {
-      if (!file.endsWith(".dot") && !file.endsWith(".fabro")) continue;
+      if (!file.endsWith(".dot")) continue;
       if (bundled && repoNames.has(stem(file))) continue;
       if (!bundled) repoNames.add(stem(file));
       const path = join(dir, file);
@@ -896,20 +908,7 @@ export class RunManager implements Board {
 
   /** Add one entry to the run's in-memory log (also used to replay the saved log on a restart) */
   private addLogEntry(run: ManagedRun, entry: LogEntry): void {
-    const last = run.log.at(-1);
-    const append = entry.append && last !== undefined && last.kind === entry.kind && last.nodeId === entry.nodeId;
-    if (entry.kind === "command") {
-      // a command's output goes on in new entries: its entry stays bounded, and the watchers
-      // are not sent an ever growing last entry again
-      const chunks = splitCommandEntry(append ? last!.text + entry.text : entry.text);
-      if (append) last!.text = chunks[0]!;
-      else run.log.push({ ...entry, text: chunks[0]!, append: false });
-      for (let i = 1; i < chunks.length; i++) run.log.push({ ...entry, text: chunks[i]!, append: false });
-    } else if (append) {
-      last!.text += entry.text;
-    } else {
-      run.log.push({ ...entry, append: false });
-    }
+    appendLogEntry(run.log, entry);
     const dropped = trimLog(run.log);
     if (dropped > 0) run.logDropped = (run.logDropped ?? 0) + dropped;
   }

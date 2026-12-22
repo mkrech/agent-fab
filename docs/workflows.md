@@ -1,6 +1,6 @@
 # Workflows
 
-Workflows are `.dot` files in `.board/workflows/` (`.fabro`, the extension of earlier versions, is read too). agent-fab re-reads them on every `s` on a ticket; active runs keep their graph. The bundled ones appear in the dialog with "(example)", but only as long as the repo has no file with the same name; `agent-fab init` copies them along with `prompts/` and `scripts/` into the repo, where you can adapt them. Workflows are [Graphviz DOT](https://graphviz.org/doc/info/lang.html) graphs (`digraph`), so any DOT tool can draw them, e.g. `dot -Tsvg implement-ticket.dot -o implement-ticket.svg`. Node shapes and attributes follow [Fabro's conventions](https://docs.fabro.sh/reference/dot-language), with a few agent-fab extensions (marked "agent-fab" below):
+Workflows are `.dot` files in `.board/workflows/`. `.fabro` files from earlier versions are no longer loaded: the board and `agent-fab check` name them and say to rename them to `.dot`. agent-fab re-reads them on every `s` on a ticket; active runs keep their graph. The bundled ones appear in the dialog with "(example)", but only as long as the repo has no file with the same name; `agent-fab init` copies them along with `prompts/` and `scripts/` into the repo, where you can adapt them. Workflows are [Graphviz DOT](https://graphviz.org/doc/info/lang.html) graphs (`digraph`), so any DOT tool can draw them, e.g. `dot -Tsvg implement-ticket.dot -o implement-ticket.svg`. Node shapes and attributes follow [Fabro's conventions](https://docs.fabro.sh/reference/dot-language), with a few agent-fab extensions (marked "agent-fab" below):
 
 ```dot
 digraph QuickTicket {
@@ -45,7 +45,7 @@ digraph QuickTicket {
 | `update=true` on the graph (agent-fab) | marks `lib/update.dot`, the building block for `u`; see [Updating a run](board.md#updating-a-run) |
 | `return_to="node"` on the graph (agent-fab) | the agent stage `R` returns a finished run to; without it the first agent stage of the workflow. `agent-fab check` reports a `return_to` that names no agent stage; see [Returning a run with notes](board.md#returning-a-run-with-notes) |
 
-Command nodes and pi see the environment variables `PI_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`. Checkpoints, version tags and the final commit before a merge run no git hook, neither from `.git/hooks` nor from `core.hooksPath`; the merge into the checked-out branch runs them as usual, as does a commit the person or the agent makes.
+Command nodes and pi see the environment variables `AGENT_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`. Checkpoints, version tags and the final commit before a merge run no git hook, neither from `.git/hooks` nor from `core.hooksPath`; the merge into the checked-out branch runs them as usual, as does a commit the person or the agent makes.
 
 Bundled in `examples/workflows/`:
 

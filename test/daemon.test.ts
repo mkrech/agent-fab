@@ -242,7 +242,7 @@ describe("daemon and RemoteBoard", () => {
     }
   });
 
-  it("refuses unknown calls, other versions and boards that are no daemon", async () => {
+  it("refuses unknown calls, other versions and servers that are not a daemon", async () => {
     const { path } = await daemon();
     const client = await BoardClient.connect(path);
     try {
@@ -256,7 +256,7 @@ describe("daemon and RemoteBoard", () => {
     const repo = tempDir("agent-fab-tui-");
     const server = await startControlServer(new RunManager({ repo, noGit: true, executors }), { path: socketPath(repo, tempDir("agent-fab-sock-")) });
     try {
-      await assert.rejects(RemoteBoard.connect(server.path), /open in a agent-fab board without a daemon/);
+      await assert.rejects(RemoteBoard.connect(server.path), /subscribe_board is only served by agent-fab serve/);
       const raw = await BoardClient.connect(server.path);
       await assert.rejects(raw.request("subscribe_board"), /only served by agent-fab serve/);
       raw.close();

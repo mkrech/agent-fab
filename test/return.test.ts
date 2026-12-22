@@ -581,6 +581,71 @@ describe("the R dialog and the board's keys", () => {
     assert.deepEqual(calls[0], { id: run.id, notes: "First line\nSecond line" });
   });
 
+  it("shows the notes and the reason again when a return is refused after sending", async () => {
+    const ticket: Ticket = {
+      id: "aoc/01",
+      feature: "aoc",
+      number: "01",
+      title: "One",
+      status: "ready-for-agent",
+      blockedBy: [],
+      openBlockers: [],
+      state: "ready",
+      criteria: { done: 0, total: 0 },
+      path: ".scratch/aoc/issues/01-x.md",
+      text: "",
+      uncommitted: false,
+      warnings: [],
+    };
+    const calls: string[] = [];
+    const run = {
+      id: "r1",
+      title: "run r1",
+      status: "succeeded",
+      repoName: "r",
+      workflowName: "implement-ticket",
+      workflowPath: "",
+      worktree: "/tmp/wt-r1",
+      branch: "run-r1",
+      baseBranch: "main",
+      inputs: { ticket: ticket.path },
+      history: [],
+      visits: {},
+      context: {},
+      stats: { tokens: 0, cost: 0 },
+      createdAt: 0,
+      updatedAt: 0,
+      finishedAt: 1,
+    } as unknown as RunState;
+    const manager = {
+      repo: "/tmp/r",
+      models: { state: "unchecked" },
+      list: () => [run],
+      get: (id: string) => (id === run.id ? { state: run, log: [] } : undefined),
+      listWorkflows: () => [],
+      returnBlocker: () => undefined,
+      returnRun: async (_id: string, notes: string) => {
+        calls.push(notes);
+        if (calls.length === 1) throw new Error("The run is busy with a return; wait until that is done and try again");
+      },
+    } as unknown as Board;
+    const backlog = { all: () => [ticket], get: () => undefined, refreshIfStale() {}, refresh: async () => {} } as unknown as Backlog;
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 40, columns: 120 }, demo: false, onQuit: () => {} });
+    (app as unknown as { selectedId?: string }).selectedId = ticket.id;
+    app.handleInput("R");
+    await waitFor(() => /Return run/.test(strip(app.render(120).join("\n"))));
+    app.paste("First line\nSecond line");
+    app.handleInput("\x13");
+    await waitFor(() => /busy with a return/.test(strip(app.render(120).join("\n"))));
+    const screen = strip(app.render(120).join("\n"));
+    assert.match(screen, /Return run/);
+    assert.match(screen, /First line[\s\S]*Second line/, "the notes are back");
+    assert.match(screen, /busy with a return/, "the reason is shown");
+    app.handleInput("\x13");
+    await waitFor(() => calls.length === 2);
+    assert.deepEqual(calls, ["First line\nSecond line", "First line\nSecond line"]);
+  });
+
   it("pastes several lines into the notes dialog and keeps them", () => {
     let got = "";
     const dialog = new NotesDialog("Return run", "Message", (notes) => (got = notes), () => {});
@@ -591,6 +656,65 @@ describe("the R dialog and the board's keys", () => {
     empty.handleInput(" ");
     empty.handleInput("\x13");
     assert.match(strip(empty.render(80).join("\n")), /Please write what should be better\./);
+  });
+
+  it("fits long notes into the screen, scrolls with the cursor, and always shows the cursor and keys", () => {
+    const dialog = new NotesDialog("Return run", "Send the run back with what should be better.", () => {}, () => {});
+    const many = Array.from({ length: 40 }, (_, i) => `note line ${i + 1}`).join("\n");
+    dialog.paste(many);
+    const cursorLine = (lines: string[]) => strip(lines.find((l) => l.includes("\x1b[7m")) ?? "");
+    let lines = dialog.render(80, 24);
+    assert.ok(lines.length <= 24, `${lines.length} rows on a 24 row screen`);
+    assert.match(strip(lines.join("\n")), /ctrl\+s return/);
+    assert.match(cursorLine(lines), /note line 40/);
+
+    // the terminal gets smaller with the cursor at the end
+    lines = dialog.render(80, 10);
+    assert.ok(lines.length <= 10, `${lines.length} rows on a 10 row screen`);
+    assert.match(strip(lines.join("\n")), /ctrl\+s return/);
+    assert.match(cursorLine(lines), /note line 40/);
+
+    // move the cursor to the top: the view follows it, also when the terminal is small
+    for (let i = 0; i < 39; i++) dialog.handleInput("\x1b[A");
+    for (const height of [24, 12]) {
+      lines = dialog.render(80, height);
+      assert.ok(lines.length <= height, `${lines.length} rows on a ${height} row screen`);
+      assert.match(strip(lines.join("\n")), /ctrl\+s return/);
+      assert.match(cursorLine(lines), /note line 1/);
+    }
+  });
+
+  it("pastes more than 120000 characters without overflowing the stack", () => {
+    let got = "";
+    const dialog = new NotesDialog("Return run", "Message", (notes) => (got = notes), () => {});
+    const large = "x".repeat(130_000);
+    assert.doesNotThrow(() => dialog.paste(large));
+    const lines = dialog.render(80, 24);
+    assert.ok(lines.length <= 24, `${lines.length} rows on a 24 row screen`);
+    assert.match(strip(lines.join("\n")), /ctrl\+s return/);
+    dialog.handleInput("\x13");
+    assert.equal(got.length, 130_000);
+  });
+
+  it("wraps long lines and keeps the cursor visible at the end and on a space", () => {
+    const dialog = new NotesDialog("Return run", "Send the run back with what should be better.", () => {}, () => {});
+    const long = Array.from({ length: 20 }, (_, i) => `word${String(i + 1).padStart(2, "0")}`).join(" ");
+    const cursorOf = (lines: string[]) => lines.find((l) => /\u001b\[7m(?!\u001b\[0m)/.test(l)) ?? "";
+    dialog.paste(long);
+    let lines = dialog.render(30, 10);
+    assert.ok(lines.length <= 10, `${lines.length} rows on a 10 row screen`);
+    assert.match(strip(lines.join("\n")), /ctrl\+s return/);
+    assert.match(strip(cursorOf(lines)), /word20/, "the cursor at the end is visible and scrolled to");
+
+    dialog.handleInput("\x1b[H");
+    lines = dialog.render(30, 10);
+    assert.match(strip(cursorOf(lines)), /word01/, "moving to the top brings the first line back");
+
+    // onto a space before a word that wraps to the next line
+    for (let i = 0; i < 20; i++) dialog.handleInput("\x1b[C");
+    lines = dialog.render(30, 10);
+    assert.ok(cursorOf(lines).includes("\u001b[7m \u001b[0m"), "a cursor on a space survives the wrap");
+    assert.match(strip(lines.join("\n")), /ctrl\+s return/);
   });
 
   it("keeps the cursor at the top line and ignores other escape sequences", () => {

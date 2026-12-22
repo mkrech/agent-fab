@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, afterEach, describe, it } from "node:test";
 import { promisify } from "node:util";
@@ -227,14 +227,79 @@ describe("agent-fab tickets, start and auto", () => {
     assert.equal((JSON.parse(out) as TicketSummary[]).length, 396);
   });
 
-  it("starts no daemon when the daemon is switched off", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
-    roots.push(root);
-    git(root, "init", "-q");
-    const bin = resolve(import.meta.dirname, "../bin/agent-fab.ts");
-    const result = spawnSync(process.execPath, [bin, "tickets"], { cwd: root, encoding: "utf8", env: { ...process.env, AGENT_FAB_DAEMON: "0", AGENT_FAB_SOCKET_DIR: join(root, "s") } });
-    assert.equal(result.status, EXIT.failed);
-    assert.match(result.stderr, /none is started/);
+  it("refuses --no-daemon, saying the mode was removed", () => {
+    const result = spawnSync(process.execPath, [BIN, "--no-daemon"], { encoding: "utf8" });
+    assert.equal(result.status, EXIT.usage);
+    assert.match(result.stderr, /--no-daemon mode was removed/);
+    assert.match(result.stderr, /agent-fab starts the daemon by itself/);
+  });
+
+  it("says once that AGENT_FAB_DAEMON=0 and AGENT_FAB_CONTROL=0 have no effect, and uses the daemon", { timeout: 30_000 }, () => {
+    const base = { ...process.env };
+    for (const key of Object.keys(base)) if (key === "PI_FAB" || key.startsWith("PI_FAB_")) delete base[key];
+    delete base.AGENT_FAB_DAEMON;
+    delete base.AGENT_FAB_CONTROL;
+    for (const name of ["AGENT_FAB_DAEMON", "AGENT_FAB_CONTROL"]) {
+      const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
+      roots.push(root);
+      git(root, "init", "-q");
+      const sockDir = join(root, "s");
+      const env = { ...base, AGENT_FAB_SOCKET_DIR: sockDir, [name]: "0" };
+      const result = spawnSync(process.execPath, [BIN, "tickets"], { cwd: root, encoding: "utf8", env });
+      assert.equal(result.status, EXIT.ok, result.stderr);
+      assert.match(result.stderr, new RegExp(`${name} no longer has an effect`));
+      assert.equal(result.stderr.match(/no longer ha(?:s|ve) an effect/g)?.length, 1, `${name}: says it once`);
+      assert.ok(existsSync(socketPath(root, sockDir)), `the daemon is running for ${name}`);
+      const stopped = spawnSync(process.execPath, [BIN, "stop", root], { cwd: root, encoding: "utf8", env: { ...base, AGENT_FAB_SOCKET_DIR: sockDir } });
+      assert.equal(stopped.status, EXIT.ok, stopped.stderr);
+    }
+  });
+
+  it("names the new PI_FAB variable once at start on stderr, and keeps --json output valid", () => {
+    const base: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(base)) if (key === "PI_FAB" || key.startsWith("PI_FAB_")) delete base[key];
+    delete base.AGENT_FAB_DAEMON;
+    delete base.AGENT_FAB_CONTROL;
+    const sockets = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
+    roots.push(sockets);
+    const env = {
+      ...base,
+      AGENT_FAB_SOCKET_DIR: sockets,
+      PI_FAB: "1",
+      PI_FAB_RUN_ID: "r1",
+      PI_FAB_TITLE: "Title",
+      PI_FAB_BRANCH: "run/r1",
+      PI_FAB_BASE_BRANCH: "main",
+    };
+    const result = spawnSync(process.execPath, [BIN, "status", "--all", "--json"], { encoding: "utf8", env });
+    assert.doesNotThrow(() => JSON.parse(result.stdout), "the warning is not on stdout");
+    assert.equal(result.stderr.match(/PI_FAB_RUN_ID/g)?.length, 1, result.stderr);
+    assert.equal(result.stderr.match(/AGENT_FAB_RUN_ID/g)?.length, 1, result.stderr);
+    for (const [oldName, newName] of [
+      ["PI_FAB", "AGENT_FAB"],
+      ["PI_FAB_RUN_ID", "AGENT_FAB_RUN_ID"],
+      ["PI_FAB_TITLE", "AGENT_FAB_TITLE"],
+      ["PI_FAB_BRANCH", "AGENT_FAB_BRANCH"],
+      ["PI_FAB_BASE_BRANCH", "AGENT_FAB_BASE_BRANCH"],
+    ]) assert.match(result.stderr, new RegExp(`${oldName} is now ${newName}\\b`), result.stderr);
+  });
+
+  it("says that PI_FAB_DAEMON and PI_FAB_CONTROL have no replacement", () => {
+    const base: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(base)) if (key === "PI_FAB" || key.startsWith("PI_FAB_")) delete base[key];
+    delete base.AGENT_FAB_DAEMON;
+    delete base.AGENT_FAB_CONTROL;
+    const sockets = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
+    roots.push(sockets);
+    const result = spawnSync(process.execPath, [BIN, "status", "--all", "--json"], {
+      encoding: "utf8",
+      env: { ...base, AGENT_FAB_SOCKET_DIR: sockets, PI_FAB_DAEMON: "0", PI_FAB_CONTROL: "0" },
+    });
+    assert.doesNotThrow(() => JSON.parse(result.stdout));
+    assert.match(result.stderr, /PI_FAB_DAEMON/);
+    assert.match(result.stderr, /PI_FAB_CONTROL/);
+    assert.match(result.stderr, /no replacement/);
+    assert.doesNotMatch(result.stderr, /AGENT_FAB_DAEMON|AGENT_FAB_CONTROL/);
   });
 
   it("refuses wrong arguments with 2, before it starts anything", () => {
@@ -288,14 +353,36 @@ describe("agent-fab status, log, diff and watch", () => {
     const { run, root } = await board();
     const other = join(root, "other", "app");
     mkdirSync(other, { recursive: true });
-    const server = await startControlServer(new RunManager({ repo: other, noGit: true }), { path: socketPath(other, join(root, "s")) });
+    const server = await startControlServer(new RunManager({ repo: other, noGit: true }), { demo: true, path: socketPath(other, join(root, "s")) });
     try {
       const { boards } = JSON.parse((await run("status", "--all", "--json")).out) as Shown;
       assert.equal(boards.length, 2);
       assert.equal(new Set(boards.map((b) => b.name)).size, 2);
-      // this one has no daemon: it is shown all the same
-      assert.match((await run("status", "--all")).out, new RegExp(`board without a daemon for ${other}`));
+      // the demo board is shown all the same, named as the demo
+      assert.match((await run("status", "--all")).out, /demo board for demo/);
     } finally {
+      await server.close();
+    }
+  });
+
+  it("tells that the demo board has no git when asked for a diff", async () => {
+    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
+    roots.push(root);
+    const repo = join(root, "demo-repo");
+    mkdirSync(repo, { recursive: true });
+    const workflow = join(root, "mini.dot");
+    writeFileSync(workflow, "digraph Mini {\n  start [shape=Mdiamond]\n  exit [shape=Msquare]\n  start -> exit\n}\n");
+    const manager = new RunManager({ repo, noGit: true });
+    const server = await startControlServer(manager, { demo: true, path: socketPath(repo, join(root, "s")) });
+    try {
+      const state = await manager.createRun(workflow, "demo", {});
+      const command = parseCli(["diff", state.id, "--repo", repo]) as never;
+      await assert.rejects(
+        runCli(command, { connect: () => BoardClient.connect(server.path), io: { out: () => {}, err: () => {} } }),
+        /The demo board has no git: look at the diff on the board itself/,
+      );
+    } finally {
+      await manager.shutdown();
       await server.close();
     }
   });

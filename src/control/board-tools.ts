@@ -389,13 +389,13 @@ export async function writeTicket(params: NewTicket, here: Here | undefined, con
 
 const isActive = (r: RunSummary) => r.status === "running" || r.status === "waiting";
 
-/** A board action through the board's daemon; a board without one says so in the person's terms */
+/** A board action through the board's daemon; the demo has none and says so in the person's terms */
 async function boardCall<T>(board: LabelledBoard, name: BoardCall, ...args: unknown[]): Promise<T> {
   try {
     return await withClient(board, (c) => c.call<T>(name, ...args));
   } catch (err) {
     if (/only served by agent-fab serve/.test((err as Error).message)) {
-      throw new Error(`The board ${board.label} runs without a daemon (agent-fab --no-daemon): do this on the board itself`);
+      throw new Error(`The demo board cannot do this from a plugin or the command line: it has no daemon or git; do it on the board itself`);
     }
     throw err;
   }

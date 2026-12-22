@@ -83,13 +83,18 @@ async function load(env: Record<string, string> = {}, options?: Record<string, u
       },
     },
   };
-  const saved = process.env.PI_FAB;
+  const saved = { agent: process.env.AGENT_FAB, old: process.env.PI_FAB };
+  if (env.AGENT_FAB) process.env.AGENT_FAB = env.AGENT_FAB;
+  else delete process.env.AGENT_FAB;
   if (env.PI_FAB) process.env.PI_FAB = env.PI_FAB;
+  else delete process.env.PI_FAB;
   try {
     await plugin.setup(ctx);
   } finally {
-    if (saved === undefined) delete process.env.PI_FAB;
-    else process.env.PI_FAB = saved;
+    if (saved.agent === undefined) delete process.env.AGENT_FAB;
+    else process.env.AGENT_FAB = saved.agent;
+    if (saved.old === undefined) delete process.env.PI_FAB;
+    else process.env.PI_FAB = saved.old;
   }
   return loaded;
 }
@@ -195,9 +200,14 @@ describe("opencode plugin", () => {
   });
 
   it("registers nothing in opencode sessions that agent-fab started itself", async () => {
-    const { tools, evaluate, before } = await load({ PI_FAB: "1" }); // the old marker still counts
+    const { tools, evaluate, before } = await load({ AGENT_FAB: "1" });
     assert.equal(before, undefined);
     assert.deepEqual(tools, {});
     assert.equal(evaluate, undefined);
+  });
+
+  it("no longer treats the old PI_FAB=1 marker as agent-fab's", async () => {
+    const { tools } = await load({ PI_FAB: "1" });
+    assert.ok(tools.board_status, "tools are registered");
   });
 });

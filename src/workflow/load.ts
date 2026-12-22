@@ -2,30 +2,15 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { type DotGraph, DotParseError, parseDot } from "../dot/parse.ts";
 import { parseCondition } from "./condition.ts";
 import { type Workflow, type WorkflowNode, bool, buildWorkflow, str } from "./model.ts";
 import { IMPORT_ATTRS, importWorkflow, inlineSubflow } from "./subflow.ts";
 import { type Diagnostic, hasErrors, validateWorkflow } from "./validate.ts";
 
-/** Extensions of workflow files: .dot, and .fabro from earlier versions of agent-fab */
-export const WORKFLOW_EXTENSIONS = [".dot", ".fabro"] as const;
-
-/**
- * The workflow file at path, or the same name with the other extension when only that exists:
- * a repo set up with .fabro files keeps its lib/deliver-pr.fabro and lib/update.fabro.
- */
-export function workflowFile(path: string): string {
-  if (existsSync(path)) return path;
-  const ext = WORKFLOW_EXTENSIONS.find((e) => path.endsWith(e));
-  if (!ext) return path;
-  for (const other of WORKFLOW_EXTENSIONS) {
-    const candidate = path.slice(0, -ext.length) + other;
-    if (other !== ext && existsSync(candidate)) return candidate;
-  }
-  return path;
-}
+/** Extensions of workflow files: .dot */
+export const WORKFLOW_EXTENSIONS = [".dot"] as const;
 
 export interface LoadResult {
   workflow?: Workflow;
@@ -81,6 +66,11 @@ export function loadWorkflowSource(source: string, sourcePath?: string, chain: s
 
 export function loadWorkflowFile(path: string, chain: string[] = []): LoadResult {
   const absolute = resolve(path);
+  if (absolute.endsWith(".fabro")) {
+    const name = basename(absolute);
+    const renamed = `${name.slice(0, -".fabro".length)}.dot`;
+    return { diagnostics: [{ level: "error", message: `${name}: workflow files ending in .fabro are no longer loaded; rename it to ${renamed}` }] };
+  }
   return loadWorkflowSource(readFileSync(absolute, "utf8"), absolute, chain);
 }
 
@@ -100,7 +90,7 @@ function expandImports(workflow: Workflow, baseDir: string, chain: string[]): Di
       fail(`${extra.join(", ")} not allowed on an import (allowed: ${[...IMPORT_ATTRS].filter((k) => k !== "import").join(", ")})`);
       continue;
     }
-    const path = workflowFile(resolveRef(ref.startsWith("@") ? ref : `@${ref}`, baseDir));
+    const path = resolveRef(ref.startsWith("@") ? ref : `@${ref}`, baseDir);
     if (!isFile(path)) {
       fail(`file ${ref} not found`);
       continue;

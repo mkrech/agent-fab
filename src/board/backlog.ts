@@ -97,7 +97,7 @@ export function parseTicket(text: string, fileNumber: string, fallbackTitle: str
         .map((p) => p.trim().replace(/^#/, ""))
         .filter(Boolean);
 
-  const workflow = (field(text, "Workflow") ?? "").replace(/`/g, "").replace(/\.(dot|fabro)$/, "").trim();
+  const workflow = (field(text, "Workflow") ?? "").replace(/`/g, "").replace(/\.dot$/, "").trim();
 
   const done = (text.match(/^[ \t]*[-*+][ \t]+\[[xX]\]/gm) ?? []).length;
   const open = (text.match(/^[ \t]*[-*+][ \t]+\[ \]/gm) ?? []).length;

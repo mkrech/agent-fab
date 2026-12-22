@@ -5,8 +5,10 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { workedMs } from "../engine/runner.ts";
-import type { RunState, RunStats } from "../engine/types.ts";
+import type { LogEntry, RunState, RunStats } from "../engine/types.ts";
 import type { AutoPass } from "./auto.ts";
+import { joinLogEntries } from "./board.ts";
+import { logFileOf, readLogFile } from "./log-file.ts";
 import { BOARD_DIR } from "./manager.ts";
 
 /** How often a directory of runs is read again at most */
@@ -86,6 +88,11 @@ export class SavedRuns {
 
   read(id: string): RunState | undefined {
     return readSavedRun(this.repo, id);
+  }
+
+  /** The saved log of a run, joined like the live log and bounded after joining; empty if there is none */
+  log(id: string): LogEntry[] {
+    return joinLogEntries(readLogFile(logFileOf(join(this.repo, BOARD_DIR), id)));
   }
 
   private refresh(): void {

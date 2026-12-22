@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { type LlmResult, type LlmSession, type LlmSessionOptions, ModelError, type RunStats, type UiRequest } from "../engine/types.ts";
 import { stopProcessGroup } from "./process-group.ts";
-import { FAB_MARKER, fabEnv } from "../env.ts";
+import { FAB_MARKER, cleanEnv, fabEnv } from "../env.ts";
 
 export interface PiRpcOptions {
   /** pi command, default "pi" (override with AGENT_FAB_PI) */
@@ -62,7 +62,7 @@ export class PiRpcProcess {
     const child = spawn(command, ["--mode", "rpc", ...this.options.args], {
       cwd: this.options.cwd,
       // the marker last: it cannot be overridden (same order as for commands in local.ts)
-      env: { ...process.env, ...this.options.env, ...FAB_MARKER },
+      env: cleanEnv({ ...process.env, ...this.options.env, ...FAB_MARKER }),
       stdio: ["pipe", "pipe", "pipe"],
       // own process group, so stop() also ends what pi's tools started (dev servers, watchers)
       detached: true,

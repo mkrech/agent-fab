@@ -412,6 +412,42 @@ describe("run logs on disk", () => {
     }
   });
 
+  it("deletes old logs of merged and delivered runs and logs without a run file when the daemon starts, but keeps run files and logs of runs on the board", async () => {
+    const repo = tempDir("agent-fab-log-cleanup-");
+    const runs = join(repo, ".board", "runs");
+    mkdirSync(runs, { recursive: true });
+    const DAY = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const writeRun = (id: string, extra: Record<string, unknown> = {}) =>
+      writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, title: id, status: "succeeded", history: [], stats: { tokens: 0, cost: 0 }, ...extra }));
+    const writeLog = (id: string) =>
+      writeFileSync(join(runs, `${id}.log.jsonl`), `${JSON.stringify({ t: 1, nodeId: "work", kind: "info", text: id })}\n`);
+
+    writeRun("old-merged", { merged: true, closed: "merged", finishedAt: now - 31 * DAY });
+    writeRun("old-delivered", { merged: true, closed: "delivered", finishedAt: now - 40 * DAY });
+    writeRun("old-legacy", { merged: true, finishedAt: now - 31 * DAY });
+    writeRun("new-merged", { merged: true, closed: "merged", finishedAt: now - 29 * DAY });
+    writeRun("old-on-board", { status: "succeeded", finishedAt: now - 100 * DAY });
+    writeRun("old-interrupted", { status: "interrupted", finishedAt: now - 100 * DAY });
+    for (const id of ["old-merged", "old-delivered", "old-legacy", "new-merged", "old-on-board", "old-interrupted", "orphan"]) writeLog(id);
+
+    const manager = new RunManager({ repo, noGit: true });
+    const d = await startDaemon({ repo, manager, socket: socketPath(repo, tempDir("agent-fab-sock-")), idleMs: 0, log: () => {} });
+    daemons.push(d);
+    try {
+      for (const id of ["old-merged", "old-delivered", "old-legacy", "orphan"]) {
+        assert.ok(!existsSync(join(runs, `${id}.log.jsonl`)), `${id} log is deleted`);
+        if (id !== "orphan") assert.ok(existsSync(join(runs, `${id}.json`)), `${id} run file stays`);
+      }
+      for (const id of ["new-merged", "old-on-board", "old-interrupted"]) {
+        assert.ok(existsSync(join(runs, `${id}.log.jsonl`)), `${id} log is kept`);
+        assert.ok(existsSync(join(runs, `${id}.json`)), `${id} run file stays`);
+      }
+    } finally {
+      await d.stop("test end").catch(() => {});
+    }
+  });
+
   it("writes the demo's log files only inside its temporary directory", async () => {
     const { createDemoManager } = await import("../src/demo.ts");
     const isolated = tempDir("agent-fab-demo-isolated-");

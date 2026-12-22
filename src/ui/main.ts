@@ -1,6 +1,6 @@
 // The board's process: OpenTUI on Node's FFI (src/ui-process.ts starts it so), and it gets everything from the process
-// that has the runs (the repo's daemon, or agent-fab itself for --demo and --no-daemon) through its
-// control socket. bin/agent-fab.ts starts it (src/ui-process.ts).
+// that has the runs (the repo's daemon, or agent-fab itself for --demo) through its control socket.
+// bin/agent-fab.ts starts it (src/ui-process.ts).
 
 import { createCliRenderer } from "@opentui/core";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ if (!setup.socket) {
   process.exit(2);
 }
 
-// the autopilot lives in a daemon: a board of --demo or --no-daemon has none
+// the autopilot lives in a daemon: the demo board has none
 const remote = await RemoteBoard.connect(setup.socket, { autopilot: setup.daemon === true }).catch((err: Error) => {
   console.error(`agent-fab: ${err.message}`);
   process.exit(1);

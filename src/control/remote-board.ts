@@ -48,13 +48,12 @@ export class RemoteBoard implements Board {
   /**
    * Connect to the daemon on a socket and wait for the first board. With version, refuses a
    * daemon of another agent-fab version (it would serve other code than this TUI expects).
-   * autopilot: false for a server that has none (--demo, --no-daemon).
+   * autopilot: false for a server that has none (the demo).
    */
   static async connect(path: string, options: { version?: string; timeoutMs?: number; autopilot?: boolean } = {}): Promise<RemoteBoard> {
     const client = await BoardClient.connect(path, options.timeoutMs);
     try {
       const info = await client.hello();
-      if (!info.daemon) throw new Error(`${info.repo} is open in a agent-fab board without a daemon (PID ${info.pid}); quit that board first`);
       if (options.version && info.version !== options.version) {
         throw new DaemonVersionError(
           `The daemon for ${info.repo} runs agent-fab ${info.version ?? "(older)"}, this is ${options.version}. ` +

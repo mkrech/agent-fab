@@ -7,6 +7,6 @@ if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.j
 fi
 npm run typecheck
 npm run lint
-# npm test takes AGENT_FAB and PI_FAB out itself: with them the tests take themselves for the agent of a run
+# npm test takes the run's environment variables out itself: with them the tests take themselves for the agent of a run
 npm test
 npm run build

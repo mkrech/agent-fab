@@ -12,9 +12,9 @@ import type { AutoPass } from "../src/board/auto.ts";
 import { Backlog } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
 import { SavedRuns } from "../src/board/saved-runs.ts";
-import type { RunState } from "../src/engine/types.ts";
+import type { LogEntry, RunState } from "../src/engine/types.ts";
 import { mergedRunDiff } from "../src/exec/git.ts";
-import { BoardApp } from "../src/tui/app.ts";
+import { BoardApp, type Pane } from "../src/tui/app.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-saved-")));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -46,7 +46,7 @@ function save(repo: string, id: string, number: string, over: Partial<RunState> 
     repo,
     repoName: "r",
     workflowName: "ImplementTicket",
-    workflowPath: join(repo, "gone.fabro"),
+    workflowPath: join(repo, "gone.dot"),
     worktree: `${repo}-run-${id}`,
     branch: `run/${id}`,
     baseBranch: "auto/aoc",
@@ -141,7 +141,7 @@ describe("mergedRunDiff", () => {
 });
 
 describe("a merged or done ticket in the list", () => {
-  async function setup(name: string) {
+  async function setup(name: string, pane?: Pane) {
     const repo = makeRepo(name, { "01": "ready-for-agent", "02": "resolved", "03": "resolved" });
     save(repo, "abc123", "01");
     save(repo, "def456", "02", { closed: "delivered", baseBranch: "main", context: { pr_url: "https://example.test/pr/7" } });
@@ -150,13 +150,13 @@ describe("a merged or done ticket in the list", () => {
     const manager = { repo, list: () => [], get: () => undefined, autopilot: { passes: () => [pass] }, diff: () => assert.fail("not on the board"), discard: () => assert.fail("only looked at") } as unknown as Board;
     const backlog = new Backlog(repo);
     await backlog.refresh();
-    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 30, columns: 140 }, demo: false, onQuit: () => {} });
+    const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 30, columns: 140 }, demo: false, onQuit: () => {}, ...(pane ? { pane } : {}) });
     const screen = () => app.render(140).map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
     const until = async (what: RegExp) => {
       for (let i = 0; i < 200 && !what.test(screen()); i++) await new Promise((r) => setTimeout(r, 10));
       assert.match(screen(), what);
     };
-    return { app, screen, until };
+    return { app, screen, until, repo };
   }
 
   it("opens the path of its run with ⏎, from there the ticket with i and the changes with D; esc goes back step by step", async () => {
@@ -219,7 +219,118 @@ describe("a merged or done ticket in the list", () => {
     app.handleInput("j");
     assert.match(screen(), /▶ ✓ .*03 {2}Day 03/);
     assert.match(screen(), /⏎ ticket/);
+    app.handleInput("w");
+    assert.match(screen(), /Ticket 03 has no saved log/);
     app.handleInput("\r");
     assert.match(screen(), /What to build on day 03/);
+  });
+
+  it("joins append entries of a saved log before limiting, so the first stage stays with more than 3000 fragments", async () => {
+    const { app, repo } = await setup("app-log-appends");
+    const entries: LogEntry[] = [{ t: 1, nodeId: "implement", kind: "text", text: "first stage sentence: " }];
+    let t = 2;
+    for (let i = 0; i < 3500; i++) entries.push({ t: t++, nodeId: "implement", kind: "text", text: `word${i} `, append: true });
+    entries.push({ t: t++, nodeId: "checks", kind: "command", text: "$ npm test\n" });
+    entries.push({ t: t++, nodeId: "checks", kind: "command", text: "ok 1", append: true });
+    writeFileSync(join(repo, ".board/runs/abc123.log.jsonl"), `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
+
+    const saved = new SavedRuns(repo);
+    const log = saved.log("abc123");
+    assert.equal(log.length, 2, "all fragments joined before the limit");
+    assert.equal(log[0]!.nodeId, "implement");
+    assert.ok(log[0]!.text.startsWith("first stage sentence: word0 word1 "), "the beginning of the stage survived");
+    assert.ok(log[0]!.text.endsWith("word3499 "));
+    assert.equal(log[1]!.nodeId, "checks");
+    assert.equal(log[1]!.text, "$ npm test\nok 1");
+
+    app.handleInput("j");
+    app.handleInput("w");
+    const content = app.screen(140).body?.content;
+    assert.equal(content?.kind, "log");
+    if (content?.kind === "log") {
+      assert.deepEqual(content.log, log);
+      assert.equal(content.log[0]!.nodeId, "implement", "the first stage is still in the log shown");
+    }
+  });
+
+  it("shows the saved log of a merged ticket with w, read-only and with the scroll keys, and goes back", async () => {
+    const calls: string[] = [];
+    let scrolledTo: string | undefined;
+    const pane: Pane = {
+      scrollBy: (lines) => calls.push(`by ${lines}`),
+      scrollTo: (edge) => {
+        scrolledTo = edge;
+      },
+      page: 10,
+      below: 0,
+      toFile() {},
+      toggleSplit() {},
+    };
+    const { app, screen, repo, until } = await setup("app-log", pane);
+    const entries = [
+      { t: 1, nodeId: "implement", kind: "text" as const, text: "What **abc123** said", append: false },
+      { t: 2, nodeId: "checks", kind: "command" as const, text: "$ npm test\nok", append: false },
+    ];
+    writeFileSync(join(repo, ".board/runs/abc123.log.jsonl"), `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
+    app.handleInput("j");
+    assert.match(screen(), /▶ ◆ .*01 {2}Day 01/);
+    assert.match(screen(), /w log/);
+    app.handleInput("w");
+    const shown = screen();
+    assert.match(shown, /✓ merged into auto\/aoc/);
+    assert.match(shown, /↑↓ ⇧↑↓ PgUp\/PgDn scroll  esc back/);
+    assert.doesNotMatch(shown, /steer|follow-up|⏎ send/, "no field for messages");
+    const content = app.screen(140).body?.content;
+    assert.equal(content?.kind, "log");
+    if (content?.kind === "log") {
+      assert.equal(content.run.id, "abc123");
+      assert.deepEqual(content.log, entries);
+    }
+
+    app.handleInput("\x1b[B");
+    app.handleInput("\x1b[6~");
+    app.handleInput("\x15");
+    assert.deepEqual(calls, ["by 1", "by 10", "by -5"]);
+    app.handleInput("\x1b[H");
+    assert.equal(scrolledTo, "start");
+    app.handleInput("\x1b[F");
+    assert.equal(scrolledTo, "end");
+    app.handleInput("\x1b");
+    assert.match(screen(), /▶ ◆ .*01 {2}Day 01/, "esc goes back to the ticket's line");
+
+    // also in the view of its run: w shows the same saved log, esc returns to that view
+    app.handleInput("\r");
+    await until(/w log {2}D diff/);
+    app.handleInput("w");
+    assert.match(screen(), /✓ merged into auto\/aoc/);
+    assert.doesNotMatch(screen(), /steer|follow-up|⏎ send/);
+    app.handleInput("\x1b");
+    assert.match(screen(), /w log {2}D diff/);
+  });
+
+  it("shows the saved log of a done ticket with w", async () => {
+    const { app, screen, repo } = await setup("app-log-done");
+    const entries = [{ t: 1, nodeId: "implement", kind: "text" as const, text: "Done ticket log", append: false }];
+    writeFileSync(join(repo, ".board/runs/def456.log.jsonl"), `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
+    app.handleInput("t");
+    for (let i = 0; i < 3; i++) app.handleInput("j");
+    assert.match(screen(), /▶ ✓ .*02 {2}Day 02/);
+    assert.match(screen(), /w log/);
+    app.handleInput("w");
+    assert.match(screen(), /✓ delivered as https:\/\/example\.test\/pr\/7/);
+    assert.match(screen(), /esc back/);
+    const content = app.screen(140).body?.content;
+    assert.equal(content?.kind, "log");
+    if (content?.kind === "log") assert.deepEqual(content.log, entries);
+  });
+
+  it("says so instead of showing an empty view when a ticket has no saved log", async () => {
+    const { app, screen } = await setup("app-log-missing");
+    app.handleInput("j");
+    assert.match(screen(), /▶ ◆ .*01 {2}Day 01/);
+    app.handleInput("w");
+    assert.match(screen(), /Run abc123 has no saved log/);
+    assert.equal(app.screen(140).body, undefined, "no empty log view");
+    assert.equal((app as unknown as { view: { kind: string } }).view.kind, "board");
   });
 });

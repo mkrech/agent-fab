@@ -5,16 +5,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Backlog } from "../src/board/backlog.ts";
 import { type BoardConfig, agentMismatch, chooseAgent, readBoardConfig } from "../src/board/config.ts";
 import { LockError } from "../src/board/lock.ts";
-import { RunManager } from "../src/board/manager.ts";
+import { BOARD_DIR, legacyWorkflowFiles, RunManager } from "../src/board/manager.ts";
 import { PROJECT_STACKS, type ProjectStack, type Prompter, setupRepo } from "../src/board/setup.ts";
 import { BoardClient, notListening } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
-import { type StartOptions, boardRunning, startDaemonProcess } from "../src/control/start.ts";
+import { type StartOptions, startDaemonProcess } from "../src/control/start.ts";
 import { toolCall } from "../src/control/tool-call.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
@@ -96,9 +96,6 @@ Options:
                              runs as opencode acp (command: AGENT_FAB_OPENCODE)
   --worktrees <dir>          directory for the worktrees of new runs, absolute or relative to the
                              repo (default: next to the repo, or AGENT_FAB_WORKTREES)
-  --no-daemon                runs live in the board's process and end when it quits (as before
-                             0.6; also AGENT_FAB_DAEMON=0). AGENT_FAB_CONTROL=0 implies it and turns
-                             the control socket off
   -h, --help                 this help
 
 AGENT_FAB_MOUSE=0 leaves the mouse to the terminal.
@@ -122,13 +119,26 @@ function takeOption(args: string[], name: string): string | undefined {
   }
 }
 
+/** The .board directory of a workflow file under .board/workflows/, if it is there */
+function boardDirOf(file: string): string | undefined {
+  let dir = dirname(resolve(file));
+  for (;;) {
+    if (basename(dir) === "workflows" && basename(dirname(dir)) === BOARD_DIR) return dirname(dir);
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
 function check(files: string[]): number {
   if (files.length === 0) {
     console.error("Please specify at least one workflow file.");
     return 2;
   }
   let failed = false;
-  for (const file of files) {
+  const checked = new Set<string>();
+  const checkOne = (file: string) => {
+    checked.add(resolve(file));
     const { workflow, diagnostics } = loadWorkflowFile(file);
     // checked against the agents agent-fab brings (a board checks against its own again)
     if (workflow) diagnostics.push(...validateAgents(workflow, BUILTIN_AGENTS));
@@ -138,6 +148,11 @@ function check(files: string[]): number {
     console.log(`${status} ${file} (${summary})`);
     for (const d of diagnostics) console.log(`  ${d.level === "error" ? "error" : "warning"}${d.line ? ` line ${d.line}` : ""}: ${d.message}`);
     if (errors.length > 0) failed = true;
+  };
+  for (const file of files) checkOne(file);
+  // a repo set up before .dot still has .fabro files in .board/workflows/ or its lib/: name them too
+  for (const boardDir of new Set(files.map(boardDirOf).filter((dir): dir is string => dir !== undefined))) {
+    for (const file of legacyWorkflowFiles(boardDir)) if (!checked.has(resolve(file))) checkOne(file);
   }
   return failed ? 1 : 0;
 }
@@ -210,11 +225,41 @@ async function init(args: string[], agent: string | undefined): Promise<number> 
 /** AGENT_FAB_MOUSE=0 leaves the mouse to the terminal */
 const MOUSE = fabEnv("MOUSE") !== "0";
 
-/** Serve the board on its control socket; the board works without it, so failures only warn */
-async function startControl(manager: RunManager, demo: boolean, backlog: Backlog): Promise<ControlServer | undefined> {
-  if (fabEnv("CONTROL") === "0") return undefined;
+/** The variable that still switches off the daemon or the control socket, if one does */
+function removedEnv(suffix: "DAEMON" | "CONTROL"): string | undefined {
+  return process.env[`AGENT_FAB_${suffix}`] === "0" ? `AGENT_FAB_${suffix}` : undefined;
+}
+
+/** The variables of the removed mode without a daemon have no effect any more: say so once */
+function warnRemovedEnv(): void {
+  const removed = [removedEnv("DAEMON"), removedEnv("CONTROL")].filter((name): name is string => name !== undefined);
+  if (removed.length === 0) return;
+  console.error(`Note: ${removed.join(" and ")} ${removed.length === 1 ? "no longer has" : "no longer have"} an effect: agent-fab starts the daemon by itself.`);
+}
+
+/** Variables from pi-fab times: say once at the start what to use instead, on stderr */
+function warnOldEnv(): void {
+  const old = Object.keys(process.env).filter((key) => key === "PI_FAB" || key.startsWith("PI_FAB_")).sort();
+  if (old.length === 0) return;
+  const renamed: string[] = [];
+  const gone: string[] = [];
+  for (const key of old) {
+    const suffix = key.slice("PI_FAB".length).replace(/^_/, "");
+    if (suffix === "DAEMON" || suffix === "CONTROL") gone.push(key);
+    else renamed.push(`${key} is now ${suffix ? `AGENT_FAB_${suffix}` : "AGENT_FAB"}`);
+  }
+  const notes: string[] = [];
+  if (renamed.length > 0) notes.push(renamed.join("; "));
+  if (gone.length > 0) {
+    notes.push(`${gone.join(" and ")} ${gone.length === 1 ? "is no longer read and has" : "are no longer read and have"} no new name (no replacement): agent-fab starts the daemon by itself`);
+  }
+  console.error(`Note: ${notes.join(". ")}.`);
+}
+
+/** Serve the demo board's public control socket; failures only warn */
+async function startControl(manager: RunManager, backlog: Backlog): Promise<ControlServer | undefined> {
   try {
-    return await startControlServer(manager, { demo, backlog });
+    return await startControlServer(manager, { demo: true, backlog });
   } catch (err) {
     console.error(`Note: control socket not available: ${(err as Error).message}`);
     return undefined;
@@ -222,20 +267,21 @@ async function startControl(manager: RunManager, demo: boolean, backlog: Backlog
 }
 
 /**
- * The board over runs that live in this process and end with it (demo, --no-daemon). The board is
- * a process of its own, so it gets a socket nobody else knows; the repo's is for control from outside.
+ * The demo board: runs live in this process and end with it. The board is a process of its own, so
+ * it gets a private socket nobody else knows; the demo's public socket (startControl) is for plugins.
  */
-async function runLocalBoard(manager: RunManager, demo: boolean): Promise<number> {
+async function runLocalBoard(): Promise<number> {
+  const manager = createDemoManager();
   // one backlog for both sockets
-  const backlog = new Backlog(manager.repo, { noGit: demo });
+  const backlog = new Backlog(manager.repo, { noGit: true });
   const dir = mkdtempSync(join(tmpdir(), "agent-fab-ui-"));
   const path = join(dir, "s");
   let control: Awaited<ReturnType<typeof startControl>>;
   let own: Awaited<ReturnType<typeof startControlServer>> | undefined;
   try {
-    control = await startControl(manager, demo, backlog);
-    own = await startControlServer(manager, { path, demo, backlog, daemon: { onShutdown: () => {} } });
-    return await runUi({ socket: path, daemon: false, demo, mouse: MOUSE });
+    control = await startControl(manager, backlog);
+    own = await startControlServer(manager, { path, demo: true, backlog, daemon: { onShutdown: () => {} } });
+    return await runUi({ socket: path, daemon: false, demo: true, mouse: MOUSE });
   } finally {
     await manager.shutdown().catch(() => {});
     await control?.close().catch(() => {});
@@ -285,11 +331,8 @@ async function serve(repo: string, options: { piCommand?: string; agent?: string
 async function daemonClient(repo: string): Promise<BoardClient | undefined> {
   try {
     const client = await BoardClient.connect(socketPath(repo));
-    const info = await client.hello();
-    if (info.daemon) return client;
-    client.close();
-    console.error(`${repo} is open in a agent-fab board without a daemon (pid ${info.pid}); quit it there.`);
-    return undefined;
+    await client.hello();
+    return client;
   } catch (err) {
     if (!notListening(err)) throw err;
     console.error(`No agent-fab daemon runs for ${repo}.`);
@@ -328,9 +371,15 @@ async function findRepo(arg: string | undefined): Promise<string | undefined> {
 
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
+  warnRemovedEnv();
+  warnOldEnv();
   if (args.includes("-h") || args.includes("--help")) {
     console.log(HELP);
     return 0;
+  }
+  if (args.includes("--no-daemon")) {
+    console.error("The --no-daemon mode was removed: agent-fab starts the daemon by itself. Use agent-fab (or agent-fab --demo for the demo).");
+    return 2;
   }
   if (args[0] === "tool") {
     const { output, code } = await toolCall(args.slice(1), await text(process.stdin));
@@ -368,10 +417,9 @@ async function main(): Promise<number> {
     }
   }
 
-  const noDaemon = args.includes("--no-daemon") || fabEnv("DAEMON") === "0" || fabEnv("CONTROL") === "0";
-  const rest = args.filter((a) => a !== "--no-daemon");
+  const rest = args;
   if (rest.includes("--demo")) {
-    return runLocalBoard(createDemoManager(), true);
+    return runLocalBoard();
   }
 
   const io: CliIo = {
@@ -419,9 +467,6 @@ async function main(): Promise<number> {
   if (cli) {
     return runCli(cli, {
       connect: async () => {
-        if (noDaemon && !(await boardRunning(repo))) {
-          throw new Error(`No agent-fab runs for ${repo}, and none is started: AGENT_FAB_DAEMON or AGENT_FAB_CONTROL is 0`);
-        }
         await startDaemonProcess(repo, options);
         return BoardClient.connect(socketPath(repo));
       },
@@ -435,38 +480,10 @@ async function main(): Promise<number> {
   if (command === "serve") return serve(repo, options);
   if (command === "stop") return stopCommand(repo);
 
-  if (!noDaemon) {
-    const board = await connectDaemon(repo, options);
-    const warning = agentMismatch(board.info.agent, agent ?? "pi", agentFrom);
-    board.close();
-    return runUi({ socket: socketPath(repo), daemon: true, demo: false, mouse: MOUSE, ...(warning ? { warning } : {}) });
-  }
-
-  const manager = new RunManager({
-    repo,
-    ...(piCommand ? { piCommand } : {}),
-    ...(agent ? { defaultAgent: agent } : {}),
-    ...(worktreeDir ? { worktreeDir } : {}),
-  });
-  try {
-    const tookOver = manager.lock();
-    if (tookOver) console.error(`Note: took over orphaned lock from PID ${tookOver.pid}.`);
-  } catch (err) {
-    if (err instanceof LockError) {
-      console.error(err.message);
-      return 1;
-    }
-    throw err;
-  }
-  // release the lock on unexpected exit too (crash, process.exit)
-  process.on("exit", () => manager.unlock());
-  manager.loadPersisted();
-  // finished runs: is the base branch ahead of them, would they conflict? (the list shows it)
-  void manager.refreshBaseStatus();
-  // the models of all workflows, once in the background: the header shows a failure, and runs are
-  // refused while it lasts (c checks again)
-  void manager.checkAllModels();
-  return runLocalBoard(manager, false);
+  const board = await connectDaemon(repo, options);
+  const warning = agentMismatch(board.info.agent, agent ?? "pi", agentFrom);
+  board.close();
+  return runUi({ socket: socketPath(repo), daemon: true, demo: false, mouse: MOUSE, ...(warning ? { warning } : {}) });
 }
 
 /** process.exit drops what a pipe has not taken yet (from 64 KB on, e.g. tickets --json) */

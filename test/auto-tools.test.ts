@@ -291,7 +291,7 @@ describe("the autopilot on the board", () => {
     assert.deepEqual([...held], [["a/02", "p2"], ["a/01", "p2"], ["b/01", "p1"]], "taken over: not held");
   });
 
-  it("x stops a running pass, r resumes it; a board without a daemon has no autopilot", async () => {
+  it("x stops a running pass, r resumes it; the demo has no autopilot", async () => {
     const running = { id: "p1", feature: "calc", branch: "auto/calc-x", from: "main", workflowPath: "", maxTickets: 10, deadline: Date.now() + 3600_000, startedAt: 0, status: "running", current: "abc", tickets: [{ id: "calc/01", number: "01", title: "Add", path: "", result: "running", run: "abc" }] } as AutoPass;
     let passes: AutoPass[] = [running];
     const acted: string[] = [];
@@ -310,7 +310,7 @@ describe("the autopilot on the board", () => {
     const bare = make(undefined);
     assert.doesNotMatch(screen(bare), /autopilot over calc/);
     bare.handleInput("A");
-    assert.match(screen(bare), /The autopilot runs in the repo's daemon; this board has none/);
+    assert.match(screen(bare), /The demo board has no autopilot: it only runs in the repo's daemon/);
 
     const app = make({
       passes: () => passes,

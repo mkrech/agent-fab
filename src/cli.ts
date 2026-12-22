@@ -362,9 +362,9 @@ async function showStatus(command: ViewCommand, options: ViewOptions): Promise<n
     io.err(command.all ? "No agent-fab is running." : `No agent-fab daemon runs for ${options.repo}.`);
     return EXIT.failed;
   }
-  if (!command.json) for (const { info, runs, autopilot } of boards) {
+  if (!command.json) for (const { name, info, runs, autopilot } of boards) {
     const since = new Date(info.startedAt).toLocaleString();
-    io.out(`agent-fab ${info.version ?? "?"} ${info.daemon ? "daemon" : "board without a daemon"} for ${info.repo}, PID ${info.pid}, since ${since}${info.agent ? `, agent ${info.agent}` : ""}`);
+    io.out(`agent-fab ${info.version ?? "?"} ${info.daemon ? "daemon" : "demo board"} for ${info.demo ? name : info.repo}, PID ${info.pid}, since ${since}${info.agent ? `, agent ${info.agent}` : ""}`);
     if (info.version !== VERSION) io.out(`  this agent-fab is ${VERSION}: agent-fab stop, then agent-fab, to run it`);
     if (runs.length === 0) io.out("  no runs");
     for (const r of runs) io.out(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.question ? `  (waits: ${r.question.title})` : ""}`);
@@ -447,7 +447,7 @@ export async function runCli(
       const run = (await client.list()).find((r) => r.id === command.run);
       if (!run) throw new Error(`Run ${command.run} not found`);
       if (run.worktreeGone) throw new Error(`The worktree of run ${run.id} is gone, and its changes with it`);
-      if (!info.daemon) throw new Error("This board runs without a daemon (agent-fab --no-daemon): look at the diff on the board itself");
+      if (info.demo) throw new Error("The demo board has no git: look at the diff on the board itself");
       // counted from the diff itself: run.diff is counted on the side and may be behind
       const { size, patch } = splitPatch(await client.call<string>("diff", run.id, !command.stat));
       if (command.json) json({ run, size, ...(command.stat ? {} : { diff: patch }) });

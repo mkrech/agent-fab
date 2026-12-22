@@ -129,7 +129,7 @@ describe("RunManager with git", () => {
   it("checks the models of all workflows once, refuses runs only after a failure, and checks again then", async () => {
     const repo = makeRepo();
     writeFileSync(
-      join(repo, ".board", "workflows", "models.fabro"),
+      join(repo, ".board", "workflows", "models.dot"),
       `digraph Models {
         graph [goal="{{ inputs.task }}", model_stylesheet="* { provider: kiro; model: claude-sonnet-5-5; } #review { model: claude-opus-5-5; }"]
         start [shape=Mdiamond] exit [shape=Msquare]
@@ -400,6 +400,25 @@ describe("RunManager with git", () => {
     assert.match(manager.unreadableRuns()[0]!.error, /Unexpected end of JSON input|JSON/);
     assert.match(logs.join("\n"), /broken\.json.*Unexpected end of JSON input|broken\.json.*JSON/);
     assert.equal(readFileSync(brokenPath, "utf8"), broken, "the broken file is left as it is");
+  });
+
+  it("loads a run file whose thread only has the old sessionFile field", () => {
+    const repo = makeRepo();
+    const runs = join(repo, ".board", "runs");
+    mkdirSync(runs, { recursive: true });
+    const saved = {
+      id: "old",
+      status: "interrupted",
+      history: [{ status: "cancelled" }],
+      threads: { impl: { sessionFile: "/tmp/old.jsonl", lastIndex: 1 } },
+      stats: { tokens: 0, cost: 0 },
+    };
+    writeFileSync(join(runs, "old.json"), JSON.stringify(saved));
+    const manager = new RunManager({ repo });
+    manager.loadPersisted();
+    assert.deepEqual(manager.unreadableRuns(), []);
+    assert.equal(manager.get("old")?.state.threads?.impl?.resume, undefined);
+    assert.equal((manager.get("old")?.state.threads?.impl as Record<string, unknown> | undefined)?.sessionFile, "/tmp/old.jsonl");
   });
 
   it("logs a failed save once per run until a save succeeds again", async () => {
