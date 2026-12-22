@@ -43,8 +43,9 @@ digraph QuickTicket {
 | `phase="plan"`, `"work"`, `"verify"` (agent-fab) | where `board_status` says the run stands while the node runs: `plan` and `work` are Working, `verify` is Verify; from the first `verify` the run stays in Verify, except for `plan`. Without it: command nodes are `verify`, all others `work` |
 | `pull_request=true` on the graph (agent-fab) | after a successful run, deliver it as a pull/merge request automatically; see [Pull requests](pull-requests.md) |
 | `update=true` on the graph (agent-fab) | marks `lib/update.dot`, the building block for `u`; see [Updating a run](board.md#updating-a-run) |
+| `return_to="node"` on the graph (agent-fab) | the agent stage `R` returns a finished run to; without it the first agent stage of the workflow. `agent-fab check` reports a `return_to` that names no agent stage; see [Returning a run with notes](board.md#returning-a-run-with-notes) |
 
-Command nodes and pi see the environment variables `PI_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`.
+Command nodes and pi see the environment variables `PI_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`. Checkpoints, version tags and the final commit before a merge run no git hook, neither from `.git/hooks` nor from `core.hooksPath`; the merge into the checked-out branch runs them as usual, as does a commit the person or the agent makes.
 
 Bundled in `examples/workflows/`:
 
@@ -58,6 +59,8 @@ Bundled in `examples/workflows/`:
 | `audit-ticket` | spec → inspect → points ⇄ fix → review → again → resolve: compares the finished feature with its `spec.md` and writes `audit.md` and a ticket for each gap, changes no code. `spec` fails the run if there is no spec; `points` (`scripts/ticket/check-audit.sh`) checks that no point is left out and each gap has a ticket; `review` tries to prove the verdicts wrong; `again` writes the ticket for the next audit if something was missing; see [Backlog](backlog.md#which-workflow-a-ticket-runs) |
 
 Every run belongs to a ticket, so a workflow of your own needs two things: it reads the ticket (`{{ inputs.ticket }}` somewhere in a prompt or script), which is how the board recognises it, and its last stage sets the ticket's `Status:` (`script="@scripts/ticket/resolve.sh"`). A `.dot` file without `inputs.ticket` can still be a building block for [imports](#imports).
+
+Returning a finished run with notes (`R`, `agent-fab return`, `board_return`) works with the bundled ticket workflows unchanged: without `return_to` it goes back to their first agent stage (`implement`, `research`, `inspect`; `next` in `versions-ticket`), and their reviews, which have sessions of their own, see the notes and that the run was returned in their context. A workflow with several agent stages can name another with `return_to="node"`; see [Returning a run with notes](board.md#returning-a-run-with-notes).
 
 You can validate a workflow with `agent-fab check <file>`; errors are also shown in the dialog of `s`, which then refuses to start. Known gaps (e.g. parallel nodes) and design decisions are in [docs/decisions.md](decisions.md).
 

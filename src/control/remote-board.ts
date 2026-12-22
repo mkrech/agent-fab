@@ -5,8 +5,8 @@
 
 import type { AutoPass } from "../board/auto.ts";
 import { join } from "node:path";
-import { type Autopilot, type Board, type BoardRun, MAX_LOG } from "../board/board.ts";
-import { BOARD_DIR, type ModelCheckState, type WorkflowInfo, listWorkflowsOf, mergeTargetOf } from "../board/manager.ts";
+import { type Autopilot, type Board, type BoardRun, trimLog } from "../board/board.ts";
+import { BOARD_DIR, type ModelCheckState, type UnreadableRunFile, type WorkflowInfo, listWorkflowsOf, mergeTargetOf } from "../board/manager.ts";
 import type { LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import { BoardClient } from "./client.ts";
 import type { BoardCall, BoardEvent, BoardInfo, LogEvent } from "./protocol.ts";
@@ -24,6 +24,7 @@ export class RemoteBoard implements Board {
   private order: string[] = [];
   private modelState: ModelCheckState = { state: "unchecked" };
   private steerable = new Set<string>();
+  private unreadable: UnreadableRunFile[] = [];
   private passes: AutoPass[] = [];
   /** The daemon's autopilot, through the socket (a daemon before 0.10.0 sends no passes) */
   readonly autopilot?: Autopilot;
@@ -85,6 +86,7 @@ export class RemoteBoard implements Board {
     this.order = e.ids;
     this.modelState = e.models;
     this.steerable = new Set(e.steerable);
+    if (e.unreadable) this.unreadable = e.unreadable;
     this.passes = e.auto ?? [];
     this.notify();
   }
@@ -92,16 +94,14 @@ export class RemoteBoard implements Board {
   private applyLog(e: LogEvent): void {
     const log = this.logs.get(e.run);
     if (!log) return;
-    if (e.start < log.base) {
+    // the event starts before what is kept or past its end (a first watch after the daemon
+    // dropped entries starts at logDropped): keep nothing and start at its index
+    if (e.start < log.base || e.start > log.base + log.entries.length) {
       log.base = e.start;
       log.entries = [];
     }
     log.entries.splice(e.start - log.base, Infinity, ...e.entries);
-    if (log.entries.length > MAX_LOG) {
-      const drop = log.entries.length - MAX_LOG;
-      log.entries.splice(0, drop);
-      log.base += drop;
-    }
+    log.base += trimLog(log.entries);
     this.notify();
   }
 
@@ -147,6 +147,10 @@ export class RemoteBoard implements Board {
   get(id: string): BoardRun | undefined {
     const state = this.runs.get(id);
     return state ? { state, log: this.logs.get(id)?.entries ?? [] } : undefined;
+  }
+
+  unreadableRuns(): UnreadableRunFile[] {
+    return this.unreadable;
   }
 
   subscribe(listener: () => void): () => void {
@@ -223,6 +227,14 @@ export class RemoteBoard implements Board {
 
   async resume(id: string): Promise<void> {
     await this.call("resume", id);
+  }
+
+  async returnBlocker(id: string): Promise<string | undefined> {
+    return (await this.call<string | null>("returnBlocker", id)) ?? undefined;
+  }
+
+  async returnRun(id: string, notes: string): Promise<void> {
+    await this.call("returnRun", id, notes);
   }
 
   async updateBlocker(id: string): Promise<string | undefined> {

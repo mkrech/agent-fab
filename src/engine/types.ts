@@ -28,6 +28,8 @@ export interface StageRecord {
   next?: string;
   error?: string;
   attempts?: number;
+  /** Notes the person sent the run back with (stage type "note") */
+  notes?: string;
 }
 
 export interface QuestionOption {
@@ -105,6 +107,8 @@ export interface RunState {
   model?: string;
   /** Agent backend of the last LLM stage */
   agent?: string;
+  /** The run failed because a model call failed (quota, rate limit, expired login, network), not the work of a stage */
+  modelError?: boolean;
   error?: string;
   createdAt: number;
   updatedAt: number;
@@ -115,10 +119,12 @@ export interface RunState {
   closed?: "merged" | "discarded" | "delivered";
   /** Thread sessions (thread_id + fidelity=full), so a run can continue after a restart */
   threads?: Record<string, ThreadInfo>;
-  /** Number of resumes after interruption or cancellation */
+  /** Number of resumes after interruption, cancellation or a model error */
   resumes?: number;
   /** Time budget in ms (graph attribute budget, changeable while running) */
   budgetMs?: number;
+  /** Net runtime in ms at which the current budget began (fresh budget after returning a run with versions) */
+  budgetBaseMs?: number;
   /** Net runtime so far in ms, excluding pauses between interruption and resume */
   activeMs?: number;
   /** Start of the current running phase (not meaningful when persisted, set on start) */

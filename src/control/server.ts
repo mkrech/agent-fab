@@ -223,7 +223,15 @@ export async function startControlServer(manager: RunManager, options: ControlSe
   const fullBoard = (): BoardEvent => {
     const states = manager.list();
     for (const s of states) lastBoard.set(s.id, JSON.stringify(s));
-    return { event: "board", ids: states.map((s) => s.id), changed: states, models: manager.models, steerable: steerable(), ...autoPart() };
+    return {
+      event: "board",
+      ids: states.map((s) => s.id),
+      changed: states,
+      models: manager.models,
+      steerable: steerable(),
+      unreadable: manager.unreadableRuns(),
+      ...autoPart(),
+    };
   };
   const pushBoard = () => {
     if (boardSubscribers.size === 0) return;
@@ -237,7 +245,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
       changed.push(json);
     }
     for (const id of [...lastBoard.keys()]) if (!ids.includes(id)) lastBoard.delete(id);
-    const meta = JSON.stringify({ ids, models: manager.models, steerable: steerable(), ...autoPart() });
+    const meta = JSON.stringify({ ids, models: manager.models, steerable: steerable(), unreadable: manager.unreadableRuns(), ...autoPart() });
     if (changed.length === 0 && meta === lastBoardMeta) return;
     lastBoardMeta = meta;
     // the states are JSON already: splice them in instead of stringifying them again

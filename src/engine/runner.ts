@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import { buildGate, edgeMatchesLabel, matchOption } from "../workflow/human.ts";
-import { type Workflow, type WorkflowEdge, type WorkflowNode, agentOf, bool, graphAttrs, int, outgoing, parseDuration, startNode, str } from "../workflow/model.ts";
+import { type Workflow, type WorkflowEdge, type WorkflowNode, agentOf, bool, graphAttrs, int, outgoing, parseDuration, returnTarget, startNode, str } from "../workflow/model.ts";
 import { type Outcome, type RoutingDirective, extractDirective } from "../workflow/routing.ts";
 import { type StageOutcome, retryTarget, selectNext } from "../workflow/select.ts";
 import { innermostHouse } from "../workflow/subflow.ts";
@@ -25,7 +25,7 @@ import type {
   UiResponse,
 } from "./types.ts";
 import { ModelError, PHASES, type Phase } from "./types.ts";
-import { DELIVERY_KEY, DELIVERY_NODE_KEY, UPDATE_BASE_KEY, UPDATE_NODE_KEY, inDelivery, inUpdate, prUrlOf } from "./state.ts";
+import { DELIVERY_KEY, DELIVERY_NODE_KEY, UPDATE_BASE_KEY, UPDATE_NODE_KEY, errorWithResumeHint, inDelivery, inUpdate, prUrlOf, resumableModelError, resumableStatus } from "./state.ts";
 import { fabVars } from "../env.ts";
 
 export interface RunnerOptions {
@@ -48,6 +48,11 @@ export interface RunnerOptions {
    * (Workflow.update, see loadRunWorkflow) instead of resuming or starting.
    */
   update?: boolean;
+  /**
+   * Return a finished run with notes (key R): record the notes as a stage of their own and go on
+   * at the workflow's return_to agent stage, or its first agent stage, with fresh visit counters.
+   */
+  returnNotes?: string;
   /**
    * Does the run have changes a pull/merge request would contain? pull_request=true skips runs
    * without, as Fabro does (pr-create.sh refuses them too). Without this option: assumed yes.
@@ -73,7 +78,9 @@ export function workedMs(state: RunState, now: number): number {
 
 /** Remaining budget in ms, undefined without a budget */
 export function remainingOf(state: RunState, now: number): number | undefined {
-  return state.budgetMs === undefined ? undefined : Math.max(0, state.budgetMs - elapsedOf(state, now));
+  if (state.budgetMs === undefined) return undefined;
+  const used = Math.max(0, elapsedOf(state, now) - (state.budgetBaseMs ?? 0));
+  return Math.max(0, state.budgetMs - used);
 }
 
 /** First line of the form "FAIL: …", "ERROR: …" or "Fehler: …" without the prefix, at most 200 characters */
@@ -150,12 +157,15 @@ export class WorkflowRunner {
       this.earlierStats.tokens -= stats.tokens;
       this.earlierStats.cost -= stats.cost;
     }
-    // An interrupted or cancelled run with a current node is resumed
-    this.resuming = !options.deliver && !options.update && (state.status === "interrupted" || state.status === "cancelled") && state.currentNode !== undefined;
+    // An interrupted or cancelled run, or one that failed on a model error, with a current node is resumed
+    this.returning = options.returnNotes !== undefined;
+    this.resuming = !options.deliver && !options.update && !this.returning && resumableStatus(state) && state.currentNode !== undefined;
   }
 
-  /** Is this runner resuming an interrupted run? */
+  /** Is this runner resuming a stopped run? */
   readonly resuming: boolean;
+  /** Is this runner returning a finished run with notes? */
+  readonly returning: boolean;
 
   // ---------------------------------------------------------------- External control
 
@@ -236,6 +246,8 @@ export class WorkflowRunner {
         currentId = this.prepareDelivery("manual");
       } else if (this.options.update) {
         currentId = this.prepareUpdate();
+      } else if (this.returning) {
+        currentId = this.prepareReturn();
       } else if (this.resuming) {
         if (!this.workflow.nodes.has(currentId)) throw new Error(`Cannot resume: node "${currentId}" no longer exists in the workflow`);
         this.prepareResume(currentId);
@@ -333,8 +345,12 @@ export class WorkflowRunner {
         this.markRunningStage("cancelled");
         this.finish("cancelled");
       } else {
-        this.markRunningStage("failed", (err as Error).message);
-        this.state.error = (err as Error).message;
+        const modelError = err instanceof ModelError;
+        if (modelError) this.state.modelError = true;
+        else delete this.state.modelError;
+        const message = errorWithResumeHint((err as Error).message, resumableModelError(this.state));
+        this.markRunningStage("failed", message);
+        this.state.error = message;
         this.finish("failed");
       }
       return this.state;
@@ -354,6 +370,7 @@ export class WorkflowRunner {
     this.state.versions ??= [];
     this.state.activeMs ??= 0;
     this.state.activeSince = this.now();
+    delete this.state.modelError;
     // not when resuming in the delivery or update, which run without the budget (see prepareDelivery)
     if (this.state.budgetMs === undefined && !inDelivery(this.state) && !inUpdate(this.state)) {
       const budget = parseDuration(str(this.workflow.attrs, "budget"));
@@ -440,12 +457,14 @@ export class WorkflowRunner {
     if (exit) delete this.state.visits[exit.id];
     delete this.state.stopRequested;
     delete this.state.budgetMs;
+    delete this.state.budgetBaseMs;
     if (this.budgetTimer) clearInterval(this.budgetTimer);
     this.budgetTimer = undefined;
     this.updateBudgetContext();
     delete this.state.error;
     delete this.state.finishedAt;
     delete this.state.pending;
+    delete this.state.modelError;
     this.incoming = undefined;
     this.log({ kind: "info", text: message });
     this.changed();
@@ -453,8 +472,60 @@ export class WorkflowRunner {
   }
 
   /**
-   * Preparation for resuming: the interrupted node is executed again, its visit does not count
-   * twice. The incoming edge (for fidelity/thread_id) is reconstructed from the history.
+   * Return a finished run with the person's notes: the notes become a stage of their own in the
+   * history (stage type "note"), the visit counters start over and the run goes on at return_to,
+   * or the first agent stage. A run with versions gets a fresh budget as long as its first one;
+   * its versions stay. Returns the node to go to.
+   */
+  private prepareReturn(): string {
+    const notes = this.options.returnNotes!;
+    const target = returnTarget(this.workflow);
+    if (!target) throw new Error("The workflow has no agent stage to return to");
+    const now = this.now();
+    // elapsed before the run starts again: the time it waited for the person does not count
+    const elapsed = elapsedOf(this.state, now);
+    const returns = this.state.history.filter((s) => s.type === "note").length;
+    const stage: StageRecord = {
+      nodeId: "return",
+      type: "note",
+      label: "Returned with notes",
+      visit: returns + 1,
+      status: "succeeded",
+      startedAt: now,
+      endedAt: now,
+      summary: `returned to ${target.id}`,
+      notes,
+    };
+    this.state.history.push(stage);
+    // the visits of the first round must not stop the second
+    this.state.visits = {};
+    this.state.verifyStarted = false;
+    delete this.state.stopRequested;
+    delete this.state.error;
+    delete this.state.pending;
+    delete this.state.modelError;
+    delete this.state.finishedAt;
+    // a run with versions gets a new time budget as long as its first one and keeps its versions
+    if ((this.state.versions?.length ?? 0) > 0) {
+      const graphBudget = parseDuration(str(this.workflow.attrs, "budget"));
+      if (graphBudget !== undefined) this.state.budgetMs = graphBudget;
+      if (this.state.budgetMs !== undefined) this.state.budgetBaseMs = elapsed;
+    }
+    // back in the workflow proper: an unfinished delivery or update is not continued from here
+    delete this.state.context[DELIVERY_KEY];
+    delete this.state.context[DELIVERY_NODE_KEY];
+    delete this.state.context[UPDATE_NODE_KEY];
+    delete this.state.context[UPDATE_BASE_KEY];
+    this.updateBudgetContext();
+    this.incoming = undefined;
+    this.log({ kind: "info", text: `↩ returned to ${target.id} with notes from the person` });
+    this.changed();
+    return target.id;
+  }
+
+  /**
+   * Preparation for resuming: the interrupted or failed node is executed again, its visit does
+   * not count twice. The incoming edge (for fidelity/thread_id) is reconstructed from the history.
    */
   private prepareResume(nodeId: string): void {
     const visits = this.state.visits[nodeId] ?? 0;
@@ -462,16 +533,20 @@ export class WorkflowRunner {
     const previous = [...this.state.history].reverse().find((s) => s.next === nodeId);
     if (previous) this.incoming = outgoing(this.workflow, previous.nodeId).find((e) => e.to === nodeId);
 
-    // If a thread points at the cancelled stage, reset it to its last one that ended: the delta
-    // block then repeats what has happened since (pi may lose a cancelled message)
+    // If a thread points at the cancelled or failed stage, reset it to its last one that ended:
+    // the delta block then repeats what has happened since (pi may lose a cancelled message)
     const lastIndex = this.state.history.length - 1;
     for (const [key, info] of Object.entries(this.state.threads ?? {})) {
       if (info.lastIndex !== lastIndex) continue;
       let before = -1;
       for (let i = lastIndex - 1; i >= 0; i--) {
         const earlier = this.state.history[i]!;
+        // an attempt repeated after a resume (same node and visit as the stage after it, no next)
+        // says nothing new: skip it like a cancelled one, so the delta keeps what came before
+        const next = this.state.history[i + 1];
+        const repeated = next !== undefined && earlier.nodeId === next.nodeId && earlier.visit === next.visit && earlier.next === undefined;
         const n = this.workflow.nodes.get(earlier.nodeId);
-        if (n && earlier.status !== "cancelled" && this.threadKeyOf(n) === key) {
+        if (n && earlier.status !== "cancelled" && !repeated && this.threadKeyOf(n) === key) {
           before = i;
           break;
         }
@@ -644,6 +719,7 @@ export class WorkflowRunner {
     this.state.status = status;
     this.state.finishedAt = Date.now();
     delete this.state.pending;
+    if (status !== "failed") delete this.state.modelError;
     this.changed();
   }
 

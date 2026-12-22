@@ -59,7 +59,8 @@ From a checkout, give its path instead: `"plugins": ["/path/to/agent-fab"]`.
 | tool `board_diff` | a run's changes against its base branch, or with `stat=true` only their size |
 | tool `board_log` | a run's stages, time and cost, the last agent response and the last command output |
 | tool `board_update` | bring a finished run up to date with its base branch; opencode asks for permission first |
-| tool `board_resume` | resume an interrupted or cancelled run; opencode asks for permission first |
+| tool `board_return` | send a finished run back with notes on what should be better, like `R`: commits changes made in the worktree by hand first, continues the agent session at the first agent stage (or `return_to`), and runs checks and reviews again; opencode asks for permission first |
+| tool `board_resume` | resume an interrupted, cancelled or model-error run; opencode asks for permission first |
 | tool `board_steer` | send a running agent a message, now or as a follow-up; opencode asks for permission first |
 | tool `board_deliver` | deliver a finished run as a pull/merge request; opencode asks for permission first |
 | tools `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_deliver`, `board_auto_discard` | the [autopilot](autopilot.md); opencode asks for permission first |

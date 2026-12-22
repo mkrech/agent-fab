@@ -231,6 +231,36 @@ export function startNode(workflow: Workflow): WorkflowNode | undefined {
 }
 
 /**
+ * The agent stage a returned run goes on at: the graph attribute return_to names it, else the
+ * first agent stage of the workflow from the start (not counting the attached delivery and update).
+ */
+export function returnTarget(workflow: Workflow): WorkflowNode | undefined {
+  const named = str(workflow.attrs, "return_to");
+  if (named !== undefined) {
+    const node = workflow.nodes.get(named);
+    return node && node.type === "agent" && !node.scope ? node : undefined;
+  }
+  const start = startNode(workflow);
+  if (start) {
+    const seen = new Set<string>();
+    const queue = [start.id];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const node = workflow.nodes.get(id);
+      if (!node || node.scope) continue;
+      if (node.type === "agent") return node;
+      for (const edge of outgoing(workflow, id)) {
+        const next = workflow.nodes.get(edge.to);
+        if (next && !next.scope && !seen.has(edge.to)) queue.push(edge.to);
+      }
+    }
+  }
+  return [...workflow.nodes.values()].find((n) => n.type === "agent" && !n.scope);
+}
+
+/**
  * The agent backend of an LLM node: its agent attribute, otherwise the graph's (agent="opencode").
  * undefined: the board's default agent.
  */

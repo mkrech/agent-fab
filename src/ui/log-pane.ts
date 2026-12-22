@@ -58,7 +58,13 @@ export class LogPane extends ScrollPane {
   private static empty: readonly LogEntry[] = [{ t: 0, nodeId: "", kind: "info", text: "No output yet. It appears as soon as the agent is working." }];
 
   private textOf(entry: Line): string {
-    const text = sanitize(entry.text).trim();
+    const raw = sanitize(entry.text);
+    if (entry.kind === "command") {
+      // a split entry starts with the line break that ended the one above it, which is already
+      // drawn as the break between them; keep indentation and blank lines otherwise
+      return raw.replace(/^\n/, "").replace(/\n+$/, "");
+    }
+    const text = raw.trim();
     // a call may have a whole script in it: one line says which
     const line = text.replace(/\s*\n\s*/g, " ⏎ ");
     if (entry.kind === "thinking") {

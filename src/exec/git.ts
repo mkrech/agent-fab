@@ -8,6 +8,9 @@ import type { DiffStat } from "../engine/types.ts";
 
 const execFileAsync = promisify(execFile);
 
+/** agent-fab's own commits and tags run no hook, not from .git/hooks nor from core.hooksPath */
+const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
+
 export class GitError extends Error {
   constructor(message: string) {
     super(message);
@@ -99,7 +102,7 @@ export async function commitAll(cwd: string, message: string): Promise<boolean> 
   if (await mergeInProgress(cwd)) return false;
   await git(cwd, ["add", "-A"]);
   if ((await git(cwd, ["diff", "--cached", "--name-only"])).trim() === "") return false;
-  await git(cwd, ["-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "commit", "-q", "--no-verify", "-m", message]);
+  await git(cwd, [...NO_HOOKS, "-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "commit", "-q", "-m", message]);
   return true;
 }
 
@@ -107,6 +110,16 @@ export async function commitAll(cwd: string, message: string): Promise<boolean> 
 export async function mergeInProgress(cwd: string): Promise<boolean> {
   try {
     await git(cwd, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** mergeInProgress synchronously (for checks the board makes before acting) */
+export function mergeInProgressSync(cwd: string): boolean {
+  try {
+    execFileSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     return true;
   } catch {
     return false;
@@ -337,7 +350,7 @@ export async function headCommit(cwd: string): Promise<string> {
 
 /** Set an annotated tag on HEAD (does not overwrite); returns the commit */
 export async function tagHead(cwd: string, name: string, message: string): Promise<string> {
-  await git(cwd, ["-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "tag", "-a", name, "-m", message]);
+  await git(cwd, [...NO_HOOKS, "-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "tag", "-a", name, "-m", message]);
   return headCommit(cwd);
 }
 

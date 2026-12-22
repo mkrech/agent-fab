@@ -126,6 +126,16 @@ describe("agent-fab check", () => {
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /error line 1: "a": unknown agent "kiro" \(available: pi, opencode\)/);
   });
+
+  it("reports a return_to that is no agent stage", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-fab-check-"));
+    const file = join(dir, "w.dot");
+    writeFileSync(file, `digraph W { graph [return_to=checks] start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a"] checks [script="true"] start -> a -> checks -> exit }`);
+    const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
+    const result = spawnSync(process.execPath, [bin, "check", file], { encoding: "utf8" });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /error: Graph return_to "checks" is not an agent stage/);
+  });
 });
 
 describe("built-in backends", () => {

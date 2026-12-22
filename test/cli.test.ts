@@ -584,6 +584,23 @@ describe("agent-fab merge, discard, answer and the rest that acts", () => {
     assert.match(dry.out, /^Open pull request\?\n[\s\S]*to origin and open a pull\/merge request against main/);
   });
 
+  it("returns a finished run with notes after a yes, and refuses empty notes", async () => {
+    const { run, says, asked, id, daemon } = await withRun();
+    const nobody = await run("return", id, "make it clearer");
+    assert.equal(nobody.code, EXIT.usage);
+    assert.match(nobody.err, /^Return run\?\napp: #\w+ .*\nSend it back with these notes:\nmake it clearer[\s\S]*--yes does it without asking/);
+    const dry = await says(true)("return", id, "line one\nline two", "--dry-run", "--json");
+    const preview = JSON.parse(dry.out) as Acted;
+    assert.deepEqual([dry.code, preview.done, preview.question?.title], [EXIT.ok, false, "Return run?"]);
+    assert.match(preview.question!.message, /Send it back with these notes:\nline one\nline two/);
+    assert.equal(daemon.manager.get(id)!.state.history.some((s) => s.type === "note"), false);
+    assert.match((await says(true)("return", id, "make it clearer")).out, /Returned #/);
+    await until(() => daemon.manager.get(id)?.state.history.some((s) => s.type === "note" && s.notes === "make it clearer") ?? false);
+    await until(() => daemon.manager.get(id)!.state.status === "succeeded");
+    await assert.rejects(run("return", id, "  ", "--yes"), /takes|notes/);
+    assert.equal(asked.length, 1);
+  });
+
   it("is not for the agent of a run, also with --yes", async () => {
     const { run, id } = await withRun();
     const before = process.env.AGENT_FAB;
@@ -600,6 +617,7 @@ describe("agent-fab merge, discard, answer and the rest that acts", () => {
     const wrong = [
       ["merge"], ["merge", "a", "b"], ["merge", "a", "--yes", "--dry-run"], ["merge", "a", "--delivered"], ["discard", "a", "--text", "x"],
       ["answer", "a"], ["answer", "a", "b", "c"], ["steer", "a"], ["steer", "a", " "], ["steer", "a", "two", "words"], ["new"], ["new", "two", "words"], ["auto-stop", "a", "b"],
+      ["return"], ["return", "a"], ["return", "a", " "], ["return", "a", "two", "words"],
     ];
     for (const args of wrong) assert.throws(() => parseCli(args), args.join(" "));
     assert.equal((parseCli(["answer", "#a", "--text", "free"]) as { run: string }).run, "a");

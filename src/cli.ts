@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "./board/auto.ts";
 import {
   BOARD_TOOL_NAMES, type Confirm, type LabelledBoard, type NewTicket, answerRun, cancelRun, deliverRun, diffSize, discardRun, formatBoardCompact, formatRunLog, formatTicket,
-  mergeRun, passAction, resumeRun, steerRun, updateRun, withClient, writeTicket,
+  mergeRun, passAction, resumeRun, returnRun, steerRun, updateRun, withClient, writeTicket,
 } from "./control/board-tools.ts";
 import { watchBoards } from "./control/board-watch.ts";
 import { BoardClient, type FoundBoard, NoAnswerError, findBoards, notListening } from "./control/client.ts";
@@ -22,7 +22,7 @@ import { startedByFab } from "./env.ts";
 import { splitPatch } from "./exec/git.ts";
 import { VERSION } from "./version.ts";
 
-const RUN_ACTIONS = ["merge", "deliver", "discard", "cancel", "update", "resume"] as const;
+const RUN_ACTIONS = ["merge", "deliver", "discard", "cancel", "update", "resume", "return"] as const;
 const PASS_ACTIONS = ["auto-stop", "auto-resume", "auto-merge", "auto-deliver", "auto-discard"] as const;
 const ACTIONS = [...RUN_ACTIONS, "answer", "steer", "new", ...PASS_ACTIONS] as const;
 
@@ -57,7 +57,8 @@ export type DaemonCommand = Common & (
 /** Acts on a run, a pass or the backlog, once the person agreed: in the terminal, or with --yes */
 type ActCommand = { yes: boolean; dryRun: boolean } & (
   | { name: "discard"; run: string; delivered: boolean }
-  | { name: Exclude<(typeof RUN_ACTIONS)[number], "discard">; run: string }
+  | { name: "return"; run: string; notes: string }
+  | { name: Exclude<(typeof RUN_ACTIONS)[number], "discard" | "return">; run: string }
   | { name: "answer"; run: string; choice?: string; text?: string; question?: string }
   | { name: "steer"; run: string; text: string; followUp: boolean }
   | { name: "new"; ticket: NewTicket }
@@ -192,6 +193,11 @@ function parseAct(name: (typeof ACTIONS)[number], args: string[]): CliCommand {
     case "discard":
       take(1, 1, "one run (its id, see agent-fab status)");
       return { ...base, name, run, delivered: values.delivered === true };
+    case "return":
+      take(2, 2, "a run and the notes (in quotes), and the notes must not be empty");
+      if (!run) throw new Error("return needs the run (its id, see agent-fab status)");
+      if (!words[1]) throw new Error("return needs the notes: what should be better");
+      return { ...base, name, run, notes: words[1] };
     default:
       take(1, 1, "one run (its id, see agent-fab status)");
       return { ...base, name, run };
@@ -225,6 +231,8 @@ async function carryOut(command: ActCommand, board: LabelledBoard, confirm: Conf
       return { text: await steerRun({ run: command.run, text: command.text, mode: command.followUp ? "followUp" : "steer", board }, confirm) };
     case "discard":
       return { text: await discardRun({ run: command.run, as: command.delivered ? "delivered" : "discarded", board }, confirm) };
+    case "return":
+      return { text: await returnRun({ run: command.run, notes: command.notes, board }, confirm) };
     case "auto-stop": case "auto-resume": case "auto-merge": case "auto-deliver": case "auto-discard": {
       const action = command.name.slice("auto-".length) as Parameters<typeof passAction>[0];
       return { text: await passAction(action, { board, ...(command.pass ? { pass: command.pass } : {}) }, confirm) };

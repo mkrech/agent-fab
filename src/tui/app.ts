@@ -20,7 +20,7 @@ import { renderTicket } from "./ticket-view.ts";
 import { heldByPass, passKeys, renderAutopilot } from "./autopilot-view.ts";
 import { type AutoAction, type AutoPass, type AutoStartOptions, choiceBlocker, emptyPass, heldTickets, plannedTickets } from "../board/auto.ts";
 import { BoardStatusReporter, type StatusTerminal } from "./board-status.ts";
-import { AutopilotDialog, ConfirmDialog, type Dialog, InputDialog, StartTicketDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
+import { AutopilotDialog, ConfirmDialog, type Dialog, InputDialog, NotesDialog, StartTicketDialog, NewTicketDialog, QuestionDialog } from "./dialogs.ts";
 import { c, fit, overlay, spread } from "./draw.ts";
 import { Input } from "./input.ts";
 import { matchesKey } from "./keys.ts";
@@ -151,6 +151,11 @@ export class BoardApp {
       setProgramStatus: (s) => this.terminal.setProgramStatus?.(s),
       setTitle: (t) => this.terminal.setTitle?.(t),
     });
+    const unreadable = this.manager.unreadableRuns?.() ?? [];
+    if (unreadable.length > 0) {
+      const list = unreadable.map((u) => `${u.file} (${u.error})`).join("; ");
+      this.warn(`Could not read run file${unreadable.length === 1 ? "" : "s"}: ${list}`);
+    }
   }
 
   /** A warning from outside the board (e.g. at start), shown like an error message */
@@ -574,6 +579,30 @@ export class BoardApp {
     );
   }
 
+  /** R on a finished run: ask what should be better, then send it back to its agent */
+  private confirmReturn(runId: string | undefined): void {
+    const run = runId ? this.manager.get(runId)?.state : undefined;
+    if (!run) return;
+    this.unlessBlocked(this.manager.returnBlocker(run.id), () => this.askReturn(run.id));
+  }
+
+  private askReturn(runId: string): void {
+    const run = this.manager.get(runId)?.state;
+    if (!run) return;
+    this.dialog = new NotesDialog(
+      "Return run",
+      `Send run ${run.id} (${run.title}) back with what should be better. Changes made in the worktree by hand are committed first; its agent continues its session, and checks and review run again.`,
+      (notes) => {
+        this.dialog = undefined;
+        if (this.view.kind !== "board") this.view = { kind: "board" };
+        void this.attempt(() => this.manager.returnRun(run.id, notes), `Run ${run.id}: returned with notes`);
+      },
+      () => {
+        this.dialog = undefined;
+      },
+    );
+  }
+
   private confirmAbort(runId: string | undefined): void {
     const run = runId ? this.manager.get(runId)?.state : undefined;
     if (!run || (run.status !== "running" && run.status !== "waiting")) return;
@@ -802,6 +831,9 @@ export class BoardApp {
       case "r":
         this.resumeRun(runId);
         return true;
+      case "R":
+        this.confirmReturn(runId);
+        return true;
       case "f":
         this.finishAfterVersion(runId);
         return true;
@@ -929,13 +961,13 @@ export class BoardApp {
     this.tui.requestRender();
   }
 
-  /** Pasted text: for a text field only, never as keys */
+  /** Pasted text: for a text field only, never as keys; lines stay in the notes dialog */
   paste(text: string): void {
-    const line = text.replace(/[\r\n\t]+/g, " ").replace(/\p{Control}/gu, "").trimEnd();
-    if (!line) return;
-    if (this.dialog) this.dialog.paste?.(line);
-    else if (this.view.kind === "watch") this.steerInput.handleInput(line);
-    else if (this.view.kind === "board" && this.filterActive) this.filter += line;
+    const cleaned = text.replace(/\p{Control}/gu, (ch) => ("\r\n\t".includes(ch) ? ch : ""));
+    if (!cleaned.trim()) return;
+    if (this.dialog) this.dialog.paste?.(cleaned);
+    else if (this.view.kind === "watch") this.steerInput.handleInput(cleaned.trimEnd());
+    else if (this.view.kind === "board" && this.filterActive) this.filter += cleaned.replace(/[\r\n\t]+/g, " ").trimEnd();
     this.tui.requestRender();
   }
 

@@ -20,7 +20,8 @@ What acts on a run, a pass or the backlog asks first:
 | `agent-fab update <run>` | bring a finished run up to date with its base, like `u` |
 | `agent-fab deliver <run>` | push it and open a pull or merge request, like `p` |
 | `agent-fab discard <run>` | delete its worktree and branch, like `d`; with `--delivered`, finish a run whose request was merged |
-| `agent-fab cancel <run>`, `agent-fab resume <run>` | stop an active run, continue it where it stopped, like `x` and `r` |
+| `agent-fab cancel <run>`, `agent-fab resume <run>` | stop an active run, continue an interrupted, cancelled or model-error run where it stopped, like `x` and `r` |
+| `agent-fab return <run> "<notes>"` | send a finished run back with notes on what should be better, like `R`: commits changes made in the worktree by hand first, keeps its worktree and session, and runs checks and reviews again from the first agent stage (or `return_to`). Notes may span several lines and must not be empty |
 | `agent-fab answer <run> <option>` | answer its question with the key or text of an option. `--text` adds a note, or is the answer where free text is asked for |
 | `agent-fab steer <run> "<message>"` | tell its agent something now, with `--follow-up` after its current turn |
 | `agent-fab new "<title>"` | write a ticket and commit it, like `n`: `--feature`, `--what`, `--criterion` (once for each), `--blocked-by 02,03`, `--workflow` |

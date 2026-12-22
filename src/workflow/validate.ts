@@ -161,6 +161,12 @@ export function validateWorkflow(workflow: Workflow): Diagnostic[] {
     const target = str(workflow.attrs, key);
     if (target !== undefined && !workflow.nodes.has(target)) error(`Graph ${key} "${target}" does not exist`);
   }
+  const returnTo = str(workflow.attrs, "return_to");
+  if (returnTo !== undefined) {
+    const target = workflow.nodes.get(returnTo);
+    if (!target) error(`Graph return_to "${returnTo}" does not exist`);
+    else if (target.type !== "agent" || target.scope) error(`Graph return_to "${returnTo}" is not an agent stage`);
+  }
   const fidelity = str(workflow.attrs, "default_fidelity");
   if (fidelity !== undefined && !FIDELITIES.has(fidelity)) error(`Unknown default_fidelity "${fidelity}"`);
   if (str(workflow.attrs, "pi.mcp") !== undefined && bool(workflow.attrs, "pi.mcp") === undefined) {

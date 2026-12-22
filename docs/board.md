@@ -32,7 +32,7 @@ The board shows one block per feature, with a line per ticket, and the ticket's 
   - Without: `○` ready, `⊘` waiting for another ticket, `◌` not ready-for-agent, `◆` merged in the open pass but not taken over yet (with when its run started, how long it took, what it used and its id), `›` and `·` what a running pass takes next.
   - The open pass's merged tickets come first, in the order it merged them, then the others by number.
 - **Done tickets** are one line per feature, `✓ n done`, with their mean time and the tokens and cost they used together (`✓ 36 done · ⌀ 4m 10s · 21.4M tok`). `t` (or `⏎` on that line) lists them below it, each with the start, time, tokens, cost and id of its run. They come from the run's file in `.board/runs`; a ticket without one, for example done by hand, has none and does not count in the sums.
-- **Looking back:** `⏎` on a merged (`◆`) or done (`✓`) ticket shows the path its run took, with the agent's answers, from the run's file in `.board/runs`: the run a pass merged, else the last one that was merged or delivered (those of a discarded pass do not count). There `i` shows the ticket, `D` what the run changed (from its merge commit, so not for one delivered as a pull request), and `esc` goes back. The live log (`w`) is not kept. A ticket without such a file on this machine shows its text, as before.
+- **Looking back:** `⏎` on a merged (`◆`) or done (`✓`) ticket shows the path its run took, with the agent's answers, from the run's file in `.board/runs`: the run a pass merged, else the last one that was merged or delivered (those of a discarded pass do not count). There `i` shows the ticket, `D` what the run changed (from its merge commit, so not for one delivered as a pull request), and `esc` goes back. Its log file in `.board/runs/<id>.log.jsonl` stays for a merged or delivered run (with one entry per line, and it can contain command output); a discarded run's log is removed. A ticket without such a file on this machine shows its text, as before.
 - **Runs without a ticket**, which earlier versions could start, are in a block of their own at the end.
 
 **Checking tickets for the autopilot.** `space` on a ticket's line checks it (`☑`); once one is checked, the others its feature could run show a box (`☐`), and the head line counts them (`· 3 checked`). `s` (or `A`) then shows the plan of a pass over just the checked tickets, by number, with their count as the limit; `esc` clears the checks. Only a ticket a pass could run can be checked: ready-for-agent, committed, without a run of its own, not merged in an open pass and not taken by a running one; `space` on another one says why. A checked ticket that waits for one that is neither done nor checked says so, as the pass would skip it. The checks are in one feature, as a pass goes over one, and they last while the board is open.
@@ -76,7 +76,8 @@ Up to 0.14 `v` showed a kanban board instead. The list replaced it: parallel run
 | `t` | show each feature's done tickets, or fold them again |
 | `x` | cancel a running run (worktree is kept) |
 | `/` | filter tickets and runs |
-| `r` | resume an interrupted or cancelled run at the current node |
+| `r` | resume an interrupted or cancelled run at the current node, or a run that failed on a model error at the failed stage |
+| `R` | return a run that succeeded or failed with notes on what should be better: opens a dialog for the notes (several lines; `ctrl+s` sends, empty notes are refused), commits changes made in the worktree by hand first, and continues at the first agent stage (or the one `return_to` names) in the same worktree and agent session. The notes become a stage of their own; checks and reviews run again, and the run waits for the merge as before. Runs with versions keep them and get a fresh time budget as long as their first one. Not for active runs, runs delivered as a PR/MR, or runs whose worktree is gone (the message says why and what to do instead) |
 | `f` | finish: stop after the running version (soft stop; `x` cancels immediately) |
 | `b` | change the time budget, absolute (`45m`) or relative (`+15m`) |
 | `A` | the [autopilot](autopilot.md): with no open pass, start one over the selected feature (or the only feature with ready tickets) after showing its plan; otherwise its overview, where `x` stops a pass, `r` resumes it, `m` merges its collection branch, `p` delivers it as a PR/MR, `d` discards it (with its run, if that is still there), `⏎` shows its current run and `s` starts a new one. The same keys work on the feature's head line |
@@ -90,9 +91,13 @@ With tickets checked, the line above the keys shows what the autopilot would run
 
 In the answer dialog, details, diff and ticket view: `⇧↑↓` and `ctrl+u/d` scroll half a page (`ctrl+u/d` not while typing a note), `PgUp`/`PgDn` a page; diff and ticket view also `space`/`b` and `g`/`G` (top/bottom). Agent responses (plans, reviews) show as Markdown; command output stays plain text.
 
+**Live log:** a run keeps the newest 2 MB of its live log in memory; when a command's entry grows past about 16 KB its output continues in a new entry at a line break, and the oldest entries go first. The log looks the same on the board: no extra stage headings, blank lines or broken lines, and the agent's text stays whole so its Markdown renders. The output later stages and `agent-fab log` get (`command.output`) is unchanged.
+
+The log is also written to `.board/runs/<id>.log.jsonl`, one entry per line, in batches while the run works (a crash loses at most the last 2 seconds). After a restart the log view shows the saved log, and a resumed run continues it; a cut-off last line does not keep the rest from being read. The file stays below about 10 MB, dropping its oldest part when it is full. A merged or delivered run keeps its log file, a discarded one has it deleted. The daemon log names a failed log write once, and the run goes on.
+
 If a command node fails and its output contains a line `FAIL: …`, `ERROR: …` or `Fehler: …`, the run's line shows it instead of just `exit 1`.
 
-When the board starts, it sends one tiny prompt to each model its workflows use (repo and bundled ones, each model once, in the background), so an expired login, a quota or an unknown model ID shows in the header (`✗ kiro/…: 403 Forbidden  c check again`). While a model failed, a new run checks again first and is refused if it still fails, before a worktree is created; `c` checks again by hand, e.g. after renewing a login. Runs themselves start without a check. If a model call fails during a run (e.g. `403 Forbidden` from the provider), the stage fails after its retries and the run stops with the provider's error, instead of the empty answer counting as done and the checks failing until a visit limit.
+When the board starts, it sends one tiny prompt to each model its workflows use (repo and bundled ones, each model once, in the background), so an expired login, a quota or an unknown model ID shows in the header (`✗ kiro/…: 403 Forbidden  c check again`). While a model failed, a new run checks again first and is refused if it still fails, before a worktree is created; `c` checks again by hand, e.g. after renewing a login. Runs themselves start without a check. If a model call fails during a run (e.g. `403 Forbidden` from the provider), the stage fails after its retries and the run stops with the provider's error, instead of the empty answer counting as done and the checks failing until a visit limit. The run is saved as failed with its state recording that a model error caused it; its line, details and error say it can be resumed with `r`. A model error inside a delivery or update is retried with `p` or `u` as before.
 
 ## Updating a run
 
@@ -104,6 +109,12 @@ Runs started from the same base branch may change the same files, e.g. tickets 0
 | `⚠ conflicts with main: calc/cli.py` | merging now would conflict in these files |
 
 `u` (or `m` on such a run, which asks first) runs `lib/update.dot` in the run's worktree: merge the base in (a merge, not a rebase, so checkpoints and version tags stay), on conflicts an agent resolves them keeping both sides' behaviour (it reads the run's task and the commits that landed), a script checks that no conflict markers are left and commits the merge, then the checks with fix loop and a review that the run's change still works and nothing from the base was lost. When it is done, `D` shows the diff including the merge, `m` merges it. If the update fails (e.g. the conflict could not be resolved in three rounds), the run fails with the merge left in its worktree: resolve it there by hand and `m`, or `u` again, which starts afresh. Runs with versions merge their last version as it was and are not updated; delivered runs are updated on the forge. The repo's `.board/workflows/lib/update.dot` overrides the bundled one.
+
+## Returning a run with notes
+
+When a finished run is close but not right, send it back instead of changing the worktree by hand or starting the ticket again. `R` on a run that succeeded or failed (or `agent-fab return <run> "<notes>"`, `board_return`) asks for the notes, several lines allowed; empty notes are refused. The notes become a stage of their own in the run's history (type `note`), so the agent finds them in its "New since your last stage" block and new sessions such as the reviews find them in their context. The run goes on at the first agent stage of its workflow, or at the agent stage named by the graph attribute `return_to`; `agent-fab check` reports a `return_to` that is not an agent stage.
+
+The worktree and the agent's session are kept: a thread session continues with the notes in full, and if the session is gone a new one gets them with the summary. Changes made in the worktree by hand are committed first and are not lost. The visit counters start over, so the visits of the first round do not stop the second; the checks and reviews run again before the run can be merged. A run can be returned more than once, also after another failure: the details show each return with its notes, and the commits of the earlier rounds stay. A run with versions keeps its versions and gets a new time budget as long as its first one. The run's time, tokens and costs go on counting, without the time it waited for you. An active run, a run delivered as a PR/MR, or a run whose worktree is gone cannot be returned; the message says why and what to do instead. In the autopilot, a pass halted at a failed run can continue once that run is returned and succeeds: resuming the pass merges it and goes on.
 
 ## Runs in the background
 
@@ -118,9 +129,11 @@ The runs of a repo live in its daemon, not in the board. `agent-fab` starts the 
 
 The daemon logs to `.board/daemon.log` and stops by itself after 10 minutes without an active run and without an open board (`AGENT_FAB_IDLE_MINUTES`, `0` = never). After an update of agent-fab the board refuses a daemon of the old version: `agent-fab stop`, then `agent-fab`. The status for Herdr (below) comes from the board, so it shows only while a board is open.
 
+Run and autopilot pass files are written to a temporary file next to them and renamed, so a crash while saving keeps the previous file rather than a half-written one, and a leftover `.tmp` file is never read. A run file that cannot be read stays on disk unchanged; the daemon logs its name and the error, and the board names it when it opens. A failed save is logged once per run until a save succeeds again.
+
 ## Resuming after a restart
 
-If the daemon is stopped or crashes while runs are active, it offers to resume them on the next start; individually, use `r` on its line (also for runs cancelled with `x`). It continues at the interrupted node, in the same worktree, with stored visits and context:
+If the daemon is stopped or crashes while runs are active, it offers to resume them on the next start; individually, use `r` on its line (also for runs cancelled with `x`, and for a run that failed on a model error such as a quota, rate limit, expired login or network failure). It continues at the interrupted or failed node, in the same worktree, with stored visits and context:
 
 | Node | Resume |
 |---|---|
@@ -129,7 +142,7 @@ If the daemon is stopped or crashes while runs are active, it offers to resume t
 | Agent without thread, prompt | starts fresh with preamble |
 | Agent in thread (`thread_id` + `fidelity="full"`) | stored pi session is reopened (`pi --session`) and gets "New since your last stage"; if missing, a new session with a detailed summary |
 
-The interrupted visit does not count twice against `max_visits`. The workflow is reloaded on resume; if the current node no longer exists, the run fails with a message.
+The interrupted or failed visit does not count twice against `max_visits`. A run that failed on a model error keeps its status `failed` and records the cause in its state; `r` resumes it at the failed stage, keeping the work of the earlier stages, and its thread session continues as after an interruption. Runs that failed for another reason (a visit limit, no matching edge, an unmet goal gate) cannot be resumed, and the message says why. The workflow is reloaded on resume; if the current node no longer exists, the run fails with a message.
 
 Costs are shown as pi reports them. If a provider supplies no prices (e.g. Kiro or a custom gateway without prices in `models.json`), it shows "cost ?" or `+?` in the total.
 

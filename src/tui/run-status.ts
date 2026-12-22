@@ -2,7 +2,7 @@
 
 import type { Column } from "../board/columns.ts";
 import { remainingOf, workedMs } from "../engine/runner.ts";
-import { prUrlOf } from "../engine/state.ts";
+import { errorWithResumeHint, prUrlOf, resumableStatus } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
 import { c, formatDuration, formatRunCost, formatTokens } from "./draw.ts";
 
@@ -72,13 +72,15 @@ export function statusLine(state: RunState, now: number): string {
     }
     case "failed": {
       const last = state.versions?.at(-1);
-      if (last) return c.red("✗ failed") + c.gray(` · v${last.n} mergeable`);
+      const resumable = resumableStatus(state);
+      const hint = resumable && !/resume with r/i.test(state.error ?? "") ? c.gray(" · resume with r") : "";
+      if (last) return c.red("✗ failed") + c.gray(` · v${last.n} mergeable`) + hint;
       // If the run failed at a command with a FAIL line, that line is shown (details with ⏎)
       const stage = state.history.at(-1);
       if (stage?.type === "command" && stage.status === "failed" && stage.summary && !/^exit \d+$/.test(stage.summary)) {
-        return c.red(`✗ ${stage.summary}`);
+        return c.red(`✗ ${stage.summary}`) + hint;
       }
-      return c.red(`✗ ${state.error ?? "failed"}`);
+      return c.red(`✗ ${errorWithResumeHint(state.error, resumable)}`);
     }
     case "cancelled":
       return c.gray("■ cancelled") + (state.versions?.length ? c.gray(` · v${state.versions.at(-1)!.n} mergeable`) : "");
