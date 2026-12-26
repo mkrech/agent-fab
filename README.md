@@ -13,7 +13,8 @@ agent-fab is a board in the terminal that runs your tickets through workflows po
 - **A backlog that starts work.** The board reads Markdown tickets from `.scratch/<feature>/issues/`. One key starts a run for a ticket.
 - **Workflows as graphs.** You describe each process as a Graphviz DOT graph: agent stages, shell checks, branches, loops, imports of other workflows and human gates. Every stage can use its own model.
 - **Isolated, parallel runs.** Each run works in its own worktree, so several tickets can be in progress at once without getting in each other's way.
-- **You stay in control.** You can watch any run live, steer it, answer its questions, look at the diff, and merge, discard or cancel it.
+- **Runs in a sandbox, if you want.** On macOS, `"sandbox": "srt"` in `.board/config.json` runs pi, opencode and the checks under Anthropic's [Sandbox Runtime](https://github.com/anthropic-experimental/sandbox-runtime): a run writes only to its own worktree and private folders, reads nothing from your home but your agent's settings and login, the tools it runs and what you name, and reaches only your model and the hosts you name (opencode also the servers on your machine). Off by default. See [Sandbox](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md).
+- **You stay in control.** You can watch any run live, steer it, answer its questions, look at the diff, and merge, discard or cancel it, or send it back with notes.
 - **From run to PR.** Finished runs are merged with `--no-ff` or delivered as GitHub PRs or GitLab MRs. The board waits for CI and fixes failures.
 - **Built for unattended operation.** Runs live in a daemon per repo and keep going when you close the board or the terminal. They have time budgets, can be resumed after a restart and are versioned (`v1`, `v2`, …). Status goes to herdr.
 - **Control from pi.** The pi extension lets you check boards, read a run's diff and log, answer gates, start tickets, steer runs and update, resume, deliver, merge, discard or cancel them from inside a pi chat, also while no board is open; it starts the daemon of the repo pi runs in when needed.
@@ -28,7 +29,7 @@ Workflows are Graphviz DOT graphs whose node shapes and attributes follow the co
 
 ## Quick start
 
-You need macOS or Linux, Node ≥ 26.4, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or [opencode](https://opencode.ai) instead, or [Claude Code](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md) (see [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) too).
+You need macOS or Linux, Node ≥ 26.4, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or instead of pi [opencode](https://opencode.ai) ([setup](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md)) or [Claude Code](https://claude.com/claude-code) ([setup](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md)).
 
 ```bash
 npm install -g agent-fab           # the agent-fab command
@@ -72,6 +73,7 @@ The runs live in a daemon per repo, which `agent-fab` starts on demand. The boar
 | `m` / `p` | merge / deliver as PR or MR |
 | `u` | update a finished run with its base branch |
 | `A` | [autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md): work through a feature's tickets unattended |
+| `R` | send a finished run back with notes on what should be better |
 | `d` / `x` / `r` | discard / cancel / resume a run |
 | `q` / `Q` | close the board, the runs keep going / stop the daemon and its runs |
 
@@ -118,10 +120,10 @@ The default, the one for work where a mistake is expensive, the one for larger w
 | [Command line](https://github.com/mkrech/agent-fab/blob/main/docs/command-line.md) | the board from the shell, for scripts and cron: start tickets, look at runs, merge, answer and more, with exit codes and JSON |
 | [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets, merging, discarding and cancelling runs from a pi chat |
 | [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) | running stages with opencode, and the opencode plugin: board tools, status line and `/board` in opencode |
-| [Claude Code](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md) | running stages with Claude Code: installation, login, models, permissions, limits and cost; controlling the board from Claude Code through `CLAUDE.md` and permission rules |
+| [Claude Code](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md) | running stages with Claude Code: installation, login, models, permissions, limits and cost (new, and not yet in a sandbox); controlling the board from Claude Code through `CLAUDE.md` and permission rules |
 | [Development](https://github.com/mkrech/agent-fab/blob/main/docs/development.md) | architecture, tests, source layout |
 | [Decisions](https://github.com/mkrech/agent-fab/blob/main/docs/decisions.md) | where agent-fab differs from Fabro, and why |
 
 ## Security
 
-pi runs with your normal permissions in the worktree; command nodes execute shell commands from the workflow. Both can read and write outside the worktree, e.g. in the home directory. Only start workflows you trust. The daemon's control socket (`~/.agent-fab/boards`, readable only by your user) can start and merge runs: whoever can use it can run your workflows. The delivery as PR/MR pushes to `origin` and opens requests with your `gh`/`glab` login: after `p` and its confirmation, or automatically in workflows with `pull_request=true`. Isolation (own VM, microVM per run) is described in [docs/ideas.md](https://github.com/mkrech/agent-fab/blob/main/docs/ideas.md).
+Without a sandbox, which is the default, the agent runs with your normal permissions in the worktree, and command nodes execute shell commands from the workflow. Both can then read and write outside the worktree, e.g. in the home directory. On macOS a [sandbox](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md) limits that; it is a set of rules on the same system, not a virtual machine. Only start workflows you trust. The daemon's control socket (`~/.agent-fab/boards`, readable only by your user) can start and merge runs: whoever can use it can run your workflows. The delivery as PR/MR pushes to `origin` and opens requests with your `gh`/`glab` login: after `p` and its confirmation, or automatically in workflows with `pull_request=true`. Isolation (own VM, microVM per run) is described in [docs/ideas.md](https://github.com/mkrech/agent-fab/blob/main/docs/ideas.md).
