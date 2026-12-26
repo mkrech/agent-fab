@@ -17,6 +17,7 @@ import type {
   LlmSession,
   LogEntry,
   PendingQuestion,
+  PersonMessage,
   QuestionAnswer,
   RunState,
   RunStats,
@@ -25,7 +26,7 @@ import type {
   UiResponse,
 } from "./types.ts";
 import { ModelError, PHASES, type Phase } from "./types.ts";
-import { DELIVERY_KEY, DELIVERY_NODE_KEY, UPDATE_BASE_KEY, UPDATE_NODE_KEY, errorWithResumeHint, inDelivery, inUpdate, prUrlOf, resumableModelError, resumableStatus } from "./state.ts";
+import { DELIVERY_KEY, DELIVERY_NODE_KEY, UPDATE_BASE_KEY, UPDATE_NODE_KEY, errorWithResumeHint, inDelivery, inUpdate, prUrlOf, resumableModelError, resumableStatus, sandboxOf, sandboxPullRequestRefused } from "./state.ts";
 import { fabVars } from "../env.ts";
 
 export interface RunnerOptions {
@@ -65,6 +66,8 @@ const runThread = (node: WorkflowNode) => (node.scope ? `${node.scope.at(-1)}/__
 
 const RETRY_PRESETS: Record<string, number> = { none: 1, standard: 5, aggressive: 5, linear: 3, patient: 3 };
 const MAX_CONTEXT_OUTPUT = 20_000;
+/** How long a timed-out stage waits for a forced session close (enough for SIGTERM grace + SIGKILL) */
+const FORCED_CLOSE_WAIT_MS = 8_000;
 
 /** Net runtime of a run (also for display, without a runner) */
 export function elapsedOf(state: RunState, now: number): number {
@@ -132,13 +135,26 @@ export class WorkflowRunner {
   private readonly sessionStats = new Map<string, RunStats>();
   private readonly earlierStats: RunStats;
   private activeSession: LlmSession | undefined;
+  private activeCommand: Promise<unknown> | undefined;
   private commandAbort: AbortController | undefined;
   private pendingAnswer: Deferred<QuestionAnswer> | undefined;
   private cancelled = false;
+  private cancelling: Promise<void> | undefined;
+  /** Sessions being opened (or opened while cancelled), so cancel waits for them and closes them */
+  private readonly pendingOpens = new Set<Promise<LlmSession>>();
+  /** Pending close of each session; every caller waits for the same promise */
+  private readonly closingSessions = new WeakMap<LlmSession, Promise<void>>();
+  /** Every session close in progress, so cancel waits for it too */
+  private readonly pendingCloses = new Set<Promise<void>>();
   private stylesheet: ReturnType<typeof parseStylesheet> = [];
   private incoming: WorkflowEdge | undefined;
   private budgetTimer: NodeJS.Timeout | undefined;
   private budgetSteered = false;
+  /** Hosts already named in the log during the current stage, so each is named once per stage */
+  private readonly refusedHosts = new Set<string>();
+  /** Order in which the person sent messages to each stage, so concurrent sends stay in order */
+  private readonly messageOrder = new WeakMap<StageRecord, number[]>();
+  private messageSeq = 0;
 
   private now(): number {
     return (this.options.now ?? Date.now)();
@@ -179,16 +195,35 @@ export class WorkflowRunner {
   }
 
   async steer(text: string): Promise<boolean> {
-    if (!this.activeSession) return false;
-    this.log({ kind: "user", text: `steer › ${text}` });
-    await this.activeSession.steer(text);
-    return true;
+    return this.messageActiveStage("steer", text);
   }
 
   async followUp(text: string): Promise<boolean> {
-    if (!this.activeSession) return false;
-    this.log({ kind: "user", text: `follow-up › ${text}` });
-    await this.activeSession.followUp(text);
+    return this.messageActiveStage("followUp", text);
+  }
+
+  /**
+   * Send a message from the person to the running agent. Kept with the stage that got it only
+   * once the agent received it; agent-fab's own steers (budget, stop) do not come through here.
+   */
+  private async messageActiveStage(mode: PersonMessage["mode"], text: string): Promise<boolean> {
+    const session = this.activeSession;
+    if (!session) return false;
+    const stage = this.state.history.at(-1);
+    const seq = ++this.messageSeq;
+    this.log({ kind: "user", text: `${mode === "steer" ? "steer" : "follow-up"} › ${text}` });
+    if (mode === "steer") await session.steer(text);
+    else await session.followUp(text);
+    if (stage) {
+      const messages = (stage.messages ??= []);
+      const order = this.messageOrder.get(stage) ?? messages.map(() => Number.NEGATIVE_INFINITY);
+      let at = order.findIndex((s) => s > seq);
+      if (at < 0) at = messages.length;
+      messages.splice(at, 0, { mode, text });
+      order.splice(at, 0, seq);
+      this.messageOrder.set(stage, order);
+      this.changed();
+    }
     return true;
   }
 
@@ -223,7 +258,12 @@ export class WorkflowRunner {
     return elapsedOf(this.state, this.now());
   }
 
-  async cancel(): Promise<void> {
+  cancel(): Promise<void> {
+    this.cancelling ??= this.cancelNow();
+    return this.cancelling;
+  }
+
+  private async cancelNow(): Promise<void> {
     if (this.cancelled) return;
     this.cancelled = true;
     this.commandAbort?.abort();
@@ -232,7 +272,74 @@ export class WorkflowRunner {
       this.pendingAnswer = undefined;
       d.reject(new CancelledError());
     }
-    await this.activeSession?.abort().catch(() => {});
+    const sessions = new Set<LlmSession>();
+    if (this.activeSession) sessions.add(this.activeSession);
+    for (const session of this.threads.values()) sessions.add(session);
+    this.threads.clear();
+    const pendingOpens = [...this.pendingOpens];
+    const pendingCloses = [...this.pendingCloses];
+    const command = this.activeCommand;
+    const stopSession = async (session: LlmSession) => {
+      // give a cooperative agent a moment to cancel its turn; an agent that does not answer
+      // is stopped by closing its session (which ends its process group)
+      const abort = Promise.resolve().then(() => session.abort()).catch(() => {});
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([abort, new Promise<void>((resolve) => (timer = setTimeout(resolve, 250)))]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      await this.closeSession(session);
+    };
+    const waitPendingOpens = Promise.all(
+      pendingOpens.map((opening) =>
+        opening.then(
+          async (session) => {
+            await this.closeSession(session);
+          },
+          () => {},
+        ),
+      ),
+    );
+    // a custom executor may return an openSession promise that never settles; a sandbox process
+    // in flight is stopped by the manager's sandbox.stopAll and rejects it, then this waits
+    let openTimer: NodeJS.Timeout | undefined;
+    const boundedPendingOpens = pendingOpens.length
+      ? Promise.race([waitPendingOpens, new Promise<void>((resolve) => (openTimer = setTimeout(resolve, 1000)))])
+      : Promise.resolve();
+    try {
+      await Promise.all([
+        ...(command ? [command.then(() => {}, () => {})] : []),
+        ...[...sessions].map((session) => stopSession(session)),
+        ...pendingCloses,
+        boundedPendingOpens,
+      ]);
+    } finally {
+      if (openTimer) clearTimeout(openTimer);
+      // keep the pending open work handled if it settles after the bounded wait
+      void waitPendingOpens;
+    }
+  }
+
+  /** Close a session once; every caller gets the same pending promise */
+  private closeSession(session: LlmSession): Promise<void> {
+    const existing = this.closingSessions.get(session);
+    if (existing) return existing;
+    const closing = Promise.resolve()
+      .then(() => session.close())
+      .catch(() => {});
+    this.closingSessions.set(session, closing);
+    this.pendingCloses.add(closing);
+    const cleanup = () => {
+      this.pendingCloses.delete(closing);
+    };
+    void closing.then(cleanup, cleanup);
+    return closing;
+  }
+
+  /** Wait for every session close still in progress (daemon shutdown; also after a timeout) */
+  async waitForCloses(): Promise<void> {
+    await Promise.all([...this.pendingCloses]);
   }
 
   // ---------------------------------------------------------------- Execution
@@ -286,8 +393,11 @@ export class WorkflowRunner {
           this.enterNode(node);
           stage = this.beginStage(node);
           const before = await this.headOf(node);
+          if (this.cancelled) throw new CancelledError();
           result = await this.executeWithRetries(node, stage);
+          if (this.cancelled) throw new CancelledError();
           const after = await this.headOf(node);
+          if (this.cancelled) throw new CancelledError();
           // lets a review's edge send the run back to the checks when the review changed files
           this.state.context["internal.stage_changed"] = before !== undefined && after !== undefined && before !== after;
         } catch (err) {
@@ -402,6 +512,7 @@ export class WorkflowRunner {
    */
   private async autoDelivery(): Promise<boolean> {
     if (!bool(this.workflow.attrs, "pull_request") || !this.workflow.delivery) return false;
+    if (sandboxOf(this.state) !== "none") throw new Error(sandboxPullRequestRefused(sandboxOf(this.state)));
     if (this.state.context[DELIVERY_KEY] !== undefined || prUrlOf(this.state)) return false;
     const skip = (why: string) => {
       this.log({ kind: "info", text: `pull_request=true: not delivered, ${why}` });
@@ -604,7 +715,9 @@ export class WorkflowRunner {
     const limit = int(node.attrs, "max_visits") ?? int(graphAttrs(this.workflow, node), "max_node_visits") ?? 0;
     if (limit <= 0 || visits <= limit) return undefined;
     const source = int(node.attrs, "max_visits") !== undefined ? "node" : "graph";
-    return `Node "${node.id}" visited ${visits - 1}× (${source} limit ${limit}); the run is stuck in a loop`;
+    const last = [...this.state.history].reverse().find((stage) => stage.nodeId === node.id);
+    const failed = last?.status === "failed" && last.error ? `; the last visit failed: ${last.error}` : "";
+    return `Node "${node.id}" visited ${visits - 1}× (${source} limit ${limit}); the run is stuck in a loop${failed}`;
   }
 
   private enterNode(node: WorkflowNode): void {
@@ -625,6 +738,7 @@ export class WorkflowRunner {
   }
 
   private beginStage(node: WorkflowNode): StageRecord {
+    this.refusedHosts.clear();
     const stage: StageRecord = {
       nodeId: node.id,
       type: node.type,
@@ -796,12 +910,13 @@ export class WorkflowRunner {
   // ---------------------------------------------------------------- Command
 
   private async executeCommand(node: WorkflowNode): Promise<NodeResult> {
+    if (this.cancelled) throw new CancelledError();
     const language = str(node.attrs, "language") === "python" ? "python" : "shell";
     const script = render(str(node.attrs, "script") ?? "", this.templateScope(true, node), language === "python" ? pythonQuote : shellQuote);
     this.log({ kind: "command", text: `$ ${script}` });
     this.commandAbort = new AbortController();
     const timeoutMs = parseDuration(str(node.attrs, "timeout"));
-    const result = await this.executors.runCommand({
+    const pending = this.executors.runCommand({
       cwd: this.state.worktree,
       script,
       language,
@@ -809,13 +924,22 @@ export class WorkflowRunner {
       env: this.runEnv(),
       signal: this.commandAbort.signal,
       onOutput: (chunk) => this.log({ kind: "command", text: chunk, append: true }),
+      onRefusedHost: (host, port) => this.reportRefusedHost(host, port),
     });
+    this.activeCommand = pending;
+    let result: Awaited<typeof pending>;
+    try {
+      result = await pending;
+    } finally {
+      if (this.activeCommand === pending) this.activeCommand = undefined;
+    }
     this.commandAbort = undefined;
     if (this.cancelled) throw new CancelledError();
 
     const output = result.output.length > MAX_CONTEXT_OUTPUT ? result.output.slice(-MAX_CONTEXT_OUTPUT) : result.output;
     const context: Record<string, unknown> = { "command.output": output, last_stage: node.id };
     await this.checkpoint(node);
+    if (this.cancelled) throw new CancelledError();
 
     if (result.timedOut) {
       return { outcome: { status: "failed", failureReason: "Timeout" }, summary: "Timeout", context };
@@ -999,6 +1123,7 @@ export class WorkflowRunner {
   }
 
   private async executeLlm(node: WorkflowNode, stage: StageRecord): Promise<NodeResult> {
+    if (this.cancelled) throw new CancelledError();
     const kind = node.type === "prompt" ? "prompt" : "agent";
     const graph = graphAttrs(this.workflow, node);
     const fidelity = this.incoming?.fidelity ?? str(node.attrs, "fidelity") ?? str(graph, "default_fidelity") ?? "compact";
@@ -1019,84 +1144,152 @@ export class WorkflowRunner {
     const savedResume = saved?.resume;
     const resumeToken = !existing && savedResume ? savedResume : undefined;
     const statsKey = threadKey ?? `${node.id}#${stage.visit}`;
-    const session = existing ?? (await this.executors.openSession({
-      runId: this.state.id,
-      nodeId: node.id,
-      kind,
-      ...(agent ? { agent } : {}),
-      attrs: { node: node.attrs, graph },
-      cwd: this.state.worktree,
-      ...modelInfo,
-      ...(resumeToken ? { resume: resumeToken, ...(saved?.stats ? { used: saved.stats } : {}) } : {}),
-      env: this.runEnv(),
-      sessionName: `agent-fab · ${this.state.title} · ${threadKey ?? node.id}`,
-      onLog: (entry) => this.log(entry),
-      onStats: (stats) => this.updateStats(statsKey, stats),
-      onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request, agent),
-    }));
-    const continued = existing !== undefined || (resumeToken !== undefined && session.resumed === true);
-    if (resumeToken) {
-      this.log({ kind: "info", text: continued ? `Session of thread ${threadKey} resumed` : `Session of thread ${threadKey} not found, new session with summary` });
-    }
-    // a new session under a key used before (a retry, a thread that starts over): it counts from 0
-    if (!continued) this.retireStats(statsKey);
-    if (threadKey && !existing) {
-      this.threads.set(threadKey, session);
-      this.state.threads ??= {};
-      this.state.threads[threadKey] = {
-        ...(session.resume ? { resume: session.resume } : {}),
-        lastIndex: saved?.lastIndex ?? stageIndex,
-        ...(continued && saved?.stats ? { stats: saved.stats } : {}),
-      };
-    }
+    let session: LlmSession | undefined;
+    let limit: ReturnType<WorkflowRunner["limitStage"]> | undefined;
+    let model: string | undefined;
 
-    let promptText = render(str(node.attrs, "prompt") ?? "", this.templateScope(true, node));
-    const usesVersions = [...this.workflow.nodes.values()].some((n) => bool(n.attrs, "version"));
-    const status = budgetStatus(this.state, this.elapsedMs(), usesVersions);
-    const head: string[] = [];
-    if (!continued) {
-      // new session; after a lost thread session, as in Fabro, with a detailed summary
-      const house = innermostHouse(node);
-      const sub = house ? { name: this.workflow.subflows?.get(house)?.name ?? house, goal: this.templateScope(true, node).goal ?? this.state.goal } : undefined;
-      const since = saved && saved.lastIndex >= 0 ? saved.lastIndex + 1 : undefined;
-      head.push(buildPreamble(this.state, resumeToken ? "summary:high" : fidelity, sub, since));
-    } else {
-      // everything since this thread's last stage (also across a restart)
-      const delta = buildDelta(this.state, (saved?.lastIndex ?? stageIndex) + 1, stageIndex);
-      if (delta) head.push(delta);
-    }
-    if (status) head.push(status);
-    promptText = `${head.length ? `${head.join("\n\n")}\n\n---\n\n` : ""}## Task: ${node.label}\n${promptText}`;
-    if (threadKey && this.state.threads?.[threadKey]) this.state.threads[threadKey]!.lastIndex = stageIndex;
-    const wantsRouting = str(node.attrs, "output_schema") === "routing";
-    if (wantsRouting) {
-      const edges = outgoing(this.workflow, node.id);
-      promptText += `\n\n${routingContract(edges.map((e) => e.label).filter((l): l is string => !!l), [...new Set(edges.map((e) => e.to))])}`;
-    }
-
-    this.activeSession = session;
-    if (modelInfo.model) this.state.model = modelInfo.model;
-    if (agent) this.state.agent = agent;
-    // In a thread, the settings of the node that opened the session apply
-    const resourceText = existing ? "" : (session.settings ?? "");
-    this.log({
-      kind: "info",
-      text: `▶ ${node.id} (${kind}${agent && agent !== this.executors.defaultAgent ? ` · ${agent}` : ""}${modelInfo.model ? ` · ${modelInfo.model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,
-    });
-    const limit = this.limitStage(node, session);
-    const timedOut = async (): Promise<NodeResult> => {
-      // an agent that does not stop would block its thread: the next stage of it opens a new session
-      if (limit.hangs && threadKey) {
-        this.threads.delete(threadKey);
-        void session.close().catch(() => {});
+    // The model the agent really uses: its report as provider/model, else the workflow's model
+    // (an agent that does not tell its model keeps the old behavior). Never feed a recorded model
+    // back into the session: a default stays the agent's choice on resume, return and retry.
+    const syncModel = (): string | undefined => {
+      if (!session) return undefined;
+      const actual = session.model ?? modelInfo.model;
+      if (actual === undefined) return undefined;
+      let changed = false;
+      if (stage.model !== actual) {
+        stage.model = actual;
+        changed = true;
       }
-      // what it did so far stays, for the checks or the next stage
-      if (kind === "agent") await this.checkpoint(node);
-      return { outcome: { status: "failed", failureReason: "Timeout" }, summary: "Timeout", context: { last_stage: node.id } };
+      if (this.state.model !== actual) {
+        this.state.model = actual;
+        changed = true;
+      }
+      if (changed) this.changed();
+      return actual;
     };
+
     try {
-      let result = await limit.prompt(promptText);
-      if (limit.expired && !this.cancelled) return await timedOut();
+      let opened: LlmSession;
+      if (existing) {
+        opened = existing;
+      } else {
+        const raw = Promise.resolve().then(() =>
+          this.executors.openSession({
+            runId: this.state.id,
+            nodeId: node.id,
+            kind,
+            ...(agent ? { agent } : {}),
+            attrs: { node: node.attrs, graph },
+            cwd: this.state.worktree,
+            ...modelInfo,
+            ...(resumeToken ? { resume: resumeToken, ...(saved?.stats ? { used: saved.stats } : {}) } : {}),
+            env: this.runEnv(),
+            sessionName: `agent-fab · ${this.state.title} · ${threadKey ?? node.id}`,
+            onRefusedHost: (host, port) => this.reportRefusedHost(host, port),
+            onLog: (entry) => this.log(entry),
+            onStats: (stats) => this.updateStats(statsKey, stats),
+            onUiRequest: (request) => this.handleUiRequest(this.state.currentNode ?? node.id, this.state.history.at(-1) ?? stage, request, agent),
+          }),
+        );
+        const tracked = raw.then(async (session) => {
+          if (this.cancelled) {
+            await this.closeSession(session);
+            throw new CancelledError();
+          }
+          return session;
+        });
+        this.pendingOpens.add(tracked);
+        try {
+          opened = await tracked;
+        } finally {
+          this.pendingOpens.delete(tracked);
+        }
+      }
+      session = opened;
+      this.activeSession = opened;
+      if (this.cancelled) throw new CancelledError();
+      const continued = existing !== undefined || (resumeToken !== undefined && opened.resumed === true);
+      if (resumeToken) {
+        this.log({ kind: "info", text: continued ? `Session of thread ${threadKey} resumed` : `Session of thread ${threadKey} not found, new session with summary` });
+      }
+      // a new session under a key used before (a retry, a thread that starts over): it counts from 0
+      if (!continued) this.retireStats(statsKey);
+      if (threadKey && !existing) {
+        this.threads.set(threadKey, opened);
+        this.state.threads ??= {};
+        this.state.threads[threadKey] = {
+          ...(opened.resume ? { resume: opened.resume } : {}),
+          lastIndex: saved?.lastIndex ?? stageIndex,
+          ...(continued && saved?.stats ? { stats: saved.stats } : {}),
+        };
+      }
+
+      try {
+        await opened.refreshModel?.();
+      } catch {
+        // an agent that cannot report its model keeps what it had; the workflow's model still applies
+      }
+      if (this.cancelled) throw new CancelledError();
+      model = syncModel();
+
+      let promptText = render(str(node.attrs, "prompt") ?? "", this.templateScope(true, node));
+      const usesVersions = [...this.workflow.nodes.values()].some((n) => bool(n.attrs, "version"));
+      const status = budgetStatus(this.state, this.elapsedMs(), usesVersions);
+      const head: string[] = [];
+      if (!continued) {
+        // new session; after a lost thread session, as in Fabro, with a detailed summary
+        const house = innermostHouse(node);
+        const sub = house ? { name: this.workflow.subflows?.get(house)?.name ?? house, goal: this.templateScope(true, node).goal ?? this.state.goal } : undefined;
+        const since = saved && saved.lastIndex >= 0 ? saved.lastIndex + 1 : undefined;
+        head.push(buildPreamble(this.state, resumeToken ? "summary:high" : fidelity, sub, since));
+      } else {
+        // everything since this thread's last stage (also across a restart)
+        const delta = buildDelta(this.state, (saved?.lastIndex ?? stageIndex) + 1, stageIndex);
+        if (delta) head.push(delta);
+      }
+      if (status) head.push(status);
+      promptText = `${head.length ? `${head.join("\n\n")}\n\n---\n\n` : ""}## Task: ${node.label}\n${promptText}`;
+      if (threadKey && this.state.threads?.[threadKey]) this.state.threads[threadKey]!.lastIndex = stageIndex;
+      const wantsRouting = str(node.attrs, "output_schema") === "routing";
+      if (wantsRouting) {
+        const edges = outgoing(this.workflow, node.id);
+        promptText += `\n\n${routingContract(edges.map((e) => e.label).filter((l): l is string => !!l), [...new Set(edges.map((e) => e.to))])}`;
+      }
+
+      this.activeSession = opened;
+      if (agent) this.state.agent = agent;
+      // In a thread, the settings of the node that opened the session apply
+      const resourceText = existing ? "" : (opened.settings ?? "");
+      this.log({
+        kind: "info",
+        text: `▶ ${node.id} (${kind}${agent && agent !== this.executors.defaultAgent ? ` · ${agent}` : ""}${model ? ` · ${model}` : ""}${threadKey ? ` · thread ${threadKey}` : ""}${resourceText ? ` · ${resourceText}` : ""})`,
+      });
+      const stageLimit = this.limitStage(node, opened);
+      limit = stageLimit;
+      const timedOut = async (): Promise<NodeResult> => {
+        if (stageLimit.hangs) {
+          // an agent that does not stop would block its thread: the next stage of it opens a new session
+          if (threadKey) this.threads.delete(threadKey);
+          const closing = this.closeSession(opened);
+          let timer: NodeJS.Timeout | undefined;
+          try {
+            // wait for the forced stop long enough to escalate to SIGKILL; a close that never
+            // resolves must not keep the stage from ending forever
+            await Promise.race([closing, new Promise<void>((resolve) => (timer = setTimeout(resolve, FORCED_CLOSE_WAIT_MS)))]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+        if (this.cancelled) throw new CancelledError();
+        // what it did so far stays, for the checks or the next stage
+        if (kind === "agent") await this.checkpoint(node);
+        if (this.cancelled) throw new CancelledError();
+        model = syncModel();
+        return { outcome: { status: "failed", failureReason: "Timeout" }, summary: "Timeout", context: { last_stage: node.id }, ...(model ? { model } : {}) };
+      };
+      let result = await stageLimit.prompt(promptText);
+      model = syncModel();
+      if (stageLimit.expired && !this.cancelled) return await timedOut();
       if (result.aborted || this.cancelled) throw new CancelledError();
 
       let { directive, error, invalid } = extractDirective(result.text);
@@ -1104,10 +1297,11 @@ export class WorkflowRunner {
       for (let k = 0; wantsRouting && (!directive || error) && k < retries; k++) {
         const why = error ?? invalid;
         this.log({ kind: "info", text: `Routing JSON missing or invalid${why ? ` (${why})` : ""}, correction ${k + 1}/${retries}` });
-        result = await limit.prompt(
+        result = await stageLimit.prompt(
           `Your response contains no valid routing JSON${why ? ` (${why})` : ""}. Reply now with only the JSON object.`,
         );
-        if (limit.expired && !this.cancelled) return await timedOut();
+        model = syncModel();
+        if (stageLimit.expired && !this.cancelled) return await timedOut();
         if (result.aborted || this.cancelled) throw new CancelledError();
         ({ directive, error, invalid } = extractDirective(result.text));
       }
@@ -1118,31 +1312,38 @@ export class WorkflowRunner {
         [`response.${node.id}`]: result.text,
       };
       if (kind === "agent") await this.checkpoint(node);
+      if (this.cancelled) throw new CancelledError();
 
       if (wantsRouting && (!directive || error)) {
+        model = syncModel();
         return {
           outcome: { status: "failed", failureReason: error ?? (invalid ? `routing JSON invalid: ${invalid}` : "no routing directive") },
           summary: "routing missing",
           context,
-          ...(modelInfo.model ? { model: modelInfo.model } : {}),
+          ...(model ? { model } : {}),
         };
       }
       Object.assign(context, directive?.context_updates ?? {});
       const outcome = directive ? this.outcomeFromDirective(directive) : { status: "succeeded" as Outcome };
       const summaryParts = [outcome.status !== "succeeded" ? outcome.status : "", outcome.preferredLabel ?? ""].filter(Boolean);
+      model = syncModel();
       return {
         outcome,
         ...(summaryParts.length ? { summary: summaryParts.join(" · ") } : {}),
         context,
-        ...(modelInfo.model ? { model: modelInfo.model } : {}),
+        ...(model ? { model } : {}),
       };
     } finally {
-      limit.clear();
+      syncModel();
+      limit?.clear();
       this.activeSession = undefined;
-      if (!threadKey) {
-        const closed = session.close().catch(() => {});
-        // closing one that hangs may hang, too
-        if (!limit.hangs) await closed;
+      if (session) {
+        const registered = threadKey !== undefined && this.threads.get(threadKey) === session;
+        if (!threadKey || !registered) {
+          const closed = this.closeSession(session);
+          // closing one that hangs may hang, too
+          if (!limit?.hangs) await closed;
+        }
       }
     }
   }
@@ -1191,6 +1392,8 @@ export class WorkflowRunner {
           grace = setTimeout(() => {
             limit.hangs = true;
             this.log({ kind: "error", text: `${node.id}: the agent did not stop, going on without it` });
+            // stop the process tree of an agent that does not react to abort; timedOut waits for it
+            void this.closeSession(session);
             gaveUp.resolve({ text: "", aborted: true });
           }, graceMs);
           grace.unref?.();
@@ -1258,7 +1461,16 @@ export class WorkflowRunner {
   private async closeAllSessions(): Promise<void> {
     const sessions = [...this.threads.values()];
     this.threads.clear();
-    await Promise.all(sessions.map((s) => s.close().catch(() => {})));
+    await Promise.all(sessions.map((s) => this.closeSession(s)));
+  }
+
+  /** Name a host the sandbox refused once per stage, so the person knows what to allow */
+  private reportRefusedHost(host: string, port: number): void {
+    const shown = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    const key = `${shown}:${port}`;
+    if (this.refusedHosts.has(key)) return;
+    this.refusedHosts.add(key);
+    this.log({ kind: "info", text: `Sandbox: srt refused host ${key}` });
   }
 
   private log(entry: Omit<LogEntry, "t" | "nodeId">): void {

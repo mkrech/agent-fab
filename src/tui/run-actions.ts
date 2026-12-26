@@ -114,7 +114,10 @@ function askMerge(host: BoardHost, runId: string): void {
     () => {
       host.dialog = undefined;
       if (host.view.kind !== "board") host.view = { kind: "board" };
-      void host.attempt(() => host.manager.merge(run.id), `${target.label} merged into ${run.baseBranch}`);
+      void host.attempt(async () => {
+        const notice = await host.manager.merge(run.id);
+        host.notify(notice ?? `${target.label} merged into ${run.baseBranch}`);
+      });
     },
     () => {
       host.dialog = undefined;

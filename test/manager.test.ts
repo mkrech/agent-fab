@@ -126,6 +126,46 @@ describe("RunManager with git", () => {
     assert.equal(manager.list().length, 0);
   });
 
+  it("records the model the agent session reports in the stage and in the run file", async () => {
+    const repo = makeRepo();
+    const backend: AgentBackend = {
+      id: "fake",
+      async openSession(options) {
+        return {
+          model: "prov/actual",
+          resumed: false,
+          async prompt() {
+            writeFileSync(join(options.cwd, "feature.txt"), "new\n");
+            return { text: "done", aborted: false };
+          },
+          async steer() {},
+          async followUp() {},
+          async abort() {},
+          async close() {},
+        };
+      },
+    };
+    const manager = new RunManager({ repo, backends: [backend] });
+    const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
+    const run = await manager.createRun(mini.path, "Model", { task: "Model" });
+    await waitFor(() => run.status !== "running");
+    assert.equal(run.status, "succeeded", run.error);
+    assert.equal(run.history.find((s) => s.nodeId === "implement")?.model, "prov/actual");
+    assert.equal(run.model, "prov/actual");
+    const runFile = join(repo, ".board", "runs", `${run.id}.json`);
+    await waitFor(() => {
+      try {
+        const saved = JSON.parse(readFileSync(runFile, "utf8")) as RunState;
+        return saved.model === "prov/actual" && saved.history.find((s) => s.nodeId === "implement")?.model === "prov/actual";
+      } catch {
+        return false;
+      }
+    });
+    const saved = JSON.parse(readFileSync(runFile, "utf8")) as RunState;
+    assert.equal(saved.history.find((s) => s.nodeId === "implement")?.model, "prov/actual");
+    await manager.discard(run.id);
+  });
+
   it("checks the models of all workflows once, refuses runs only after a failure, and checks again then", async () => {
     const repo = makeRepo();
     writeFileSync(
@@ -529,7 +569,7 @@ describe("RunManager with git", () => {
     assert.deepEqual(second.resumable().map((r) => r.id), [state.id]);
     assert.equal(second.resumeBlocker(state.id), undefined);
 
-    second.resume(state.id);
+    await second.resume(state.id);
     await waitFor(() => saved.status === "succeeded" || saved.status === "failed");
     assert.equal(saved.status, "succeeded", saved.error);
     assert.equal(saved.resumes, 1);
@@ -602,7 +642,7 @@ describe("RunManager with git", () => {
     assert.equal(persisted.modelError, true);
 
     assert.equal(manager.resumeBlocker(state.id), undefined);
-    manager.resume(state.id);
+    await manager.resume(state.id);
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
     assert.equal(state.status, "succeeded", state.error);
     assert.equal(state.modelError, undefined);
@@ -688,7 +728,7 @@ describe("RunManager with git", () => {
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
     assert.equal(state.status, "succeeded", state.error);
 
-    manager.deliver(state.id);
+    await manager.deliver(state.id);
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
     assert.equal(state.status, "failed");
     assert.equal(state.modelError, true);
@@ -696,7 +736,7 @@ describe("RunManager with git", () => {
     assert.doesNotMatch(state.error ?? "", /resume with r/, "a delivery is retried with p");
     assert.equal(manager.deliverBlocker(state.id), undefined);
     assert.match(manager.resumeBlocker(state.id) ?? "", /retry it with p/);
-    manager.deliver(state.id);
+    await manager.deliver(state.id);
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
     assert.equal(state.status, "succeeded", state.error);
     assert.equal(state.modelError, undefined);
@@ -854,13 +894,13 @@ describe("RunManager with git", () => {
     assert.equal(manager.deliverBlocker(state.id), undefined);
 
     // first attempt fails: the run fails, but the delivery can be tried again
-    manager.deliver(state.id);
+    await manager.deliver(state.id);
     await waitFor(() => state.status === "failed" || (state.status === "succeeded" && state.context.pr_url !== undefined));
     assert.equal(state.status, "failed");
     assert.match(state.error ?? "", /Delivery as PR\/MR failed: .*push rejected/);
     assert.equal(manager.deliverBlocker(state.id), undefined, "a failed delivery can be tried again");
 
-    manager.deliver(state.id);
+    await manager.deliver(state.id);
     await waitFor(() => state.status === "succeeded" && state.context.pr_url !== undefined);
     assert.equal(state.context.pr_url, "https://github.com/o/r/pull/9");
     assert.match(manager.deliverBlocker(state.id) ?? "", /already delivered/);
@@ -1046,7 +1086,7 @@ describe("RunManager with git", () => {
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "M", { task: "M" });
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
-    manager.deliver(state.id);
+    await manager.deliver(state.id);
     await waitFor(() => state.status === "failed");
     assert.equal(manager.mergeBlocker(state.id), undefined);
     await manager.merge(state.id);

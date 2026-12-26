@@ -422,10 +422,12 @@ export const BANNER_MIN_HEIGHT = 24;
  */
 export function listHeader(model: HeaderModel, width: number, height: number): string[] {
   if (width < BANNER_MIN_WIDTH || height < BANNER_MIN_HEIGHT) return renderHeader(model, width);
-  const { repo, stats, filterLine } = headerParts(model);
+  const { repo, version, stats, filterLine } = headerParts(model);
   // the search shares its line with the repo: a long repo path is cut, not what is typed
   const room = width - 3 - visibleWidth(filterLine);
-  const where = visibleWidth(repo) > room ? fit(repo, Math.max(0, room)) : repo;
+  // the version only if it fits beside the repo, the counts and the model check
+  const withVersion = version && visibleWidth(repo) + 2 + visibleWidth(version) <= room ? `${repo}  ${version}` : repo;
+  const where = visibleWidth(withVersion) > room ? fit(withVersion, Math.max(0, room)) : withVersion;
   return [spread(` ${c.cyan(BANNER[0]!)}`, stats, width), fit(` ${c.cyan(BANNER[1]!)}`, width), fit(` ${c.cyan(BANNER[2]!)}`, width), fit(` ${where}  ${filterLine}`, width)];
 }
 

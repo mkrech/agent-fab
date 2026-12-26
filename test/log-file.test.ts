@@ -163,7 +163,7 @@ describe("run logs on disk", () => {
     second.loadPersisted();
     const loaded = second.get(state.id)!;
     assert.equal(loaded.log.map((e) => `${e.kind}:${e.text}`).join("\n"), before.join("\n"), "the saved log is loaded");
-    second.resume(state.id);
+    await second.resume(state.id);
     await waitFor(() => second.get(state.id)?.state.status === "succeeded");
     const continued = second.get(state.id)!.log.map((e) => `${e.kind}:${e.text}`);
     assert.deepEqual(continued.slice(0, before.length), before);

@@ -45,7 +45,7 @@ digraph QuickTicket {
 | `update=true` on the graph (agent-fab) | marks `lib/update.dot`, the building block for `u`; see [Updating a run](board.md#updating-a-run) |
 | `return_to="node"` on the graph (agent-fab) | the agent stage `R` returns a finished run to; without it the first agent stage of the workflow. `agent-fab check` reports a `return_to` that names no agent stage; see [Returning a run with notes](board.md#returning-a-run-with-notes) |
 
-Command nodes and pi see the environment variables `AGENT_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`. Checkpoints, version tags and the final commit before a merge run no git hook, neither from `.git/hooks` nor from `core.hooksPath`; the merge into the checked-out branch runs them as usual, as does a commit the person or the agent makes.
+Command nodes and pi see the environment variables `AGENT_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`. Checkpoints, version tags and the final commit before a merge run no git hook, neither from `.git/hooks` nor from `core.hooksPath`; the merge into the checked-out branch runs them as usual, as does a commit the person or the agent makes. For a sandboxed run the merge leaves the repo's hooks out too (the board says so), and configured git filters/merge/diff programs must be allowed (`git-lfs`, `git lfs`, `git-crypt` or listed in `sandboxFilters`) and are checked before merge; see [Sandbox](getting-started.md#sandbox).
 
 Bundled in `examples/workflows/`:
 
@@ -61,6 +61,8 @@ Bundled in `examples/workflows/`:
 Every run belongs to a ticket, so a workflow of your own needs two things: it reads the ticket (`{{ inputs.ticket }}` somewhere in a prompt or script), which is how the board recognises it, and its last stage sets the ticket's `Status:` (`script="@scripts/ticket/resolve.sh"`). A `.dot` file without `inputs.ticket` can still be a building block for [imports](#imports).
 
 Returning a finished run with notes (`R`, `agent-fab return`, `board_return`) works with the bundled ticket workflows unchanged: without `return_to` it goes back to their first agent stage (`implement`, `research`, `inspect`; `next` in `versions-ticket`), and their reviews, which have sessions of their own, see the notes and that the run was returned in their context. A workflow with several agent stages can name another with `return_to="node"`; see [Returning a run with notes](board.md#returning-a-run-with-notes).
+
+Messages the person sends a running agent (steer or follow-up) are kept with the stage that got them, and later agent stages get them in their context with that stage's name, in new sessions and continued threads alike, as with the notes; see [Messages to a running agent](board.md#messages-to-a-running-agent).
 
 You can validate a workflow with `agent-fab check <file>`; errors are also shown in the dialog of `s`, which then refuses to start. Known gaps (e.g. parallel nodes) and design decisions are in [docs/decisions.md](decisions.md).
 
@@ -156,7 +158,7 @@ Which model a node gets is decided in this order (the first wins):
 
 1. `model`, `provider`, `reasoning_effort` on the node
 2. `model_stylesheet` in the graph
-3. pi's default from `~/.pi/agent/settings.json` (`defaultProvider`, `defaultModel`, `defaultThinkingLevel`)
+3. pi's default from `~/.pi/agent/settings.json` (`defaultProvider`, `defaultModel`, `defaultThinkingLevel`), opencode's default from its settings (see [opencode](opencode.md)), or Claude Code's default (see [Claude Code](claude-code.md))
 
 ```dot
 graph [goal="{{ inputs.task }}", max_node_visits=4,
@@ -165,14 +167,16 @@ graph [goal="{{ inputs.task }}", max_node_visits=4,
 
 Selectors: `*` < shape (`box`, `tab`) < `.class` (also from subgraph labels, `"Implementation"` → `.implementation`) < `#node-id`. Models always with a provider prefix; available ones are shown by `pi --list-models`.
 
+agent-fab records the model each agent stage really used as `provider/model`, including the agent's default when the workflow names none and a change between stages or after a resume. The board's run line shows the latest one, the details and `board_log` show each stage's, and `agent-fab status --json`, `agent-fab log --json` and `board_status` include it. An agent that does not report its model works as before and shows nothing (or the workflow's model, when one is named). Resuming, returning or retrying a run never turns a recorded default into a fixed model: without a model in the workflow, the agent chooses again.
+
 - Nodes in the same thread keep the model of the first node; a different model needs its own session.
 - `implement-ticket` and `thorough-ticket` set `reasoning_effort="high"` on nodes of theirs; this wins over stylesheet and default. For a different level, copy the file into the repo with `agent-fab init` and change it there. High levels make runs noticeably slower and more expensive.
 
 ## Agent per run or node
 
-Agent and prompt nodes run with an agent backend: `pi` or `opencode`. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them. That is, in this order:
+Agent and prompt nodes run with an agent backend: `pi`, `opencode` or `claude`. `agent` on the graph (for all nodes) or on an individual agent or prompt node picks it; without it, the board's default runs them. That is, in this order:
 
-1. `agent-fab --agent <pi|opencode>`
+1. `agent-fab --agent <pi|opencode|claude>`
 2. the environment variable `AGENT_FAB_AGENT`
 3. `agent` in the repo's `.board/config.json`, which `agent-fab init` writes: `{ "agent": "opencode" }`. Commit it, and everyone running the repo's board gets the same agent.
 4. `pi`
@@ -199,6 +203,14 @@ agent-fab runs opencode through the Agent Client Protocol: `opencode acp`, one p
 - If opencode does not answer (e.g. the model check runs out of time), `AGENT_FAB_ACP_TRACE=<file>` writes every ACP message and opencode's own log to that file; `node scripts/acp-smoke.ts <repo>` in a agent-fab checkout tries one prompt step by step.
 - A thread (`fidelity=full`) continues after a restart with opencode's saved session.
 - Differences to pi: prompt nodes keep their tools (ACP has no switch for that), and steering (a note to the running agent, the time budget running out, a requested stop) cancels the current turn and sends the note as the next prompt. `pi.*` attributes do not apply.
+
+### Claude Code
+
+agent-fab runs Claude Code through the same Agent Client Protocol backend as opencode: `claude-agent-acp`, one process per session, in the run's worktree (another command: `AGENT_FAB_CLAUDE`). Install the adapter and sign in to Claude Code first; models, permissions, limits and cost are described in [Claude Code](claude-code.md).
+
+- Models: `default`, `opus`, `fable`, `sonnet`, `haiku`; `model="opus"` works with `provider="anthropic"` and without a provider. An unknown model lists the offered ones.
+- agent-fab sets the permission mode to `auto`, or `acceptEdits` where `auto` is not offered; `bypassPermissions` is never set, and the run's log names the mode. What Claude still asks appears as a question on the board.
+- Threads continue after a restart, and steering, cancelling, cost and tokens work as with opencode.
 
 ## pi resources per run or node
 

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -11,26 +10,73 @@ import { PiRpcProcess, PiSession, checkModel } from "../src/exec/pi-rpc.ts";
 // prompt, FAKE_PI_SLEEP starts a `sleep` child like a dev server started by pi's bash tool.
 const FAKE_PI = `#!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const mode = process.env.FAKE_PI_MODE ?? "ok";
-if (process.env.FAKE_PI_SLEEP) spawn("sleep", [process.env.FAKE_PI_SLEEP], { stdio: "ignore" });
+const arg = (name) => {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+};
+const parseModel = (value) => {
+  const [provider, ...id] = value.split("/");
+  return { provider, id: id.join("/") };
+};
+const cliModel = arg("--model");
+let currentModel = process.env.FAKE_PI_NO_MODEL === "1"
+  ? undefined
+  : process.env.FAKE_PI_MODEL
+    ? parseModel(process.env.FAKE_PI_MODEL)
+    : cliModel
+      ? { provider: arg("--provider") ?? process.env.FAKE_PI_PROVIDER ?? "prov", id: cliModel }
+      : { provider: "prov", id: "a" };
+if (process.env.FAKE_PI_SLEEP) {
+  const child = spawn("sleep", [process.env.FAKE_PI_SLEEP], { stdio: "ignore" });
+  if (process.env.FAKE_PI_SLEEP_PID_FILE) writeFileSync(process.env.FAKE_PI_SLEEP_PID_FILE, String(child.pid));
+}
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let waiting = false;
+let lastText = "done";
 createInterface({ input: process.stdin }).on("line", (line) => {
   const cmd = JSON.parse(line);
   const ok = (data) => send({ type: "response", id: cmd.id, success: true, data });
   switch (cmd.type) {
-    case "get_state":
-      return ok({ marker: [process.env.AGENT_FAB, process.env.PI_FAB ?? null] });
+    case "get_state": {
+      const answer = () => ok({
+        marker: [process.env.AGENT_FAB, process.env.PI_FAB ?? null],
+        ...(process.env.FAKE_PI_SESSION_FILE ? { sessionFile: process.env.FAKE_PI_SESSION_FILE } : {}),
+        ...(currentModel ? { model: currentModel } : {}),
+      });
+      const delay = Number(process.env.FAKE_PI_GET_STATE_DELAY ?? 0);
+      if (delay > 0) return void setTimeout(answer, delay);
+      return answer();
+    }
     case "prompt":
       if (mode === "fail") return send({ type: "response", id: cmd.id, success: false, error: "boom" });
       if (mode === "handled") return ok({ disposition: "handled" });
+      if (mode === "exit-child") {
+        spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], { stdio: ["ignore", "inherit", "inherit"] });
+        process.exit(5);
+      }
+      if (mode === "wait") {
+        waiting = true;
+        lastText = "";
+        return ok({});
+      }
       ok({});
+      if (process.env.FAKE_PI_SWITCH_MODEL) currentModel = parseModel(process.env.FAKE_PI_SWITCH_MODEL);
       if (mode === "model-error") {
         send({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "403 Forbidden" } });
       }
       return send({ type: "agent_settled", aborted: false });
+    case "abort":
+      ok({});
+      if (waiting) {
+        waiting = false;
+        send({ type: "agent_settled", aborted: true });
+      }
+      return;
     case "get_last_assistant_text":
-      return ok({ text: "done" });
+      return ok({ text: lastText });
     default:
       return ok({});
   }
@@ -61,11 +107,12 @@ function sessionOptions(env: Record<string, string>): LlmSessionOptions {
   };
 }
 
-function leftover(secs: string): number {
+function alive(pid: number): boolean {
   try {
-    return execFileSync("pgrep", ["-f", `sleep ${secs}`]).toString().trim().split("\n").filter(Boolean).length;
-  } catch {
-    return 0; // pgrep exits 1 when nothing matches
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -125,6 +172,17 @@ describe("PiSession.prompt leaves no unhandled rejection", () => {
     await settle();
     assert.deepEqual(rejections, []);
   });
+
+  it("rejects promptly when pi exits while a child still keeps its stdout and stderr open", T, async () => {
+    rejections.length = 0;
+    const session = await PiSession.open(sessionOptions({ FAKE_PI_MODE: "exit-child" }), dir, fakePi);
+    const started = Date.now();
+    await assert.rejects(session.prompt("hello"), /pi exited/);
+    assert.ok(Date.now() - started < 2000, `prompt rejected after ${Date.now() - started} ms`);
+    await session.close();
+    await settle();
+    assert.deepEqual(rejections, []);
+  });
 });
 
 describe("checkModel", () => {
@@ -142,14 +200,76 @@ describe("checkModel", () => {
   });
 });
 
+describe("PiSession.prompt cancellation", () => {
+  it("an abort right after prompt() is not lost with a slow get_state", { timeout: 3000 }, async () => {
+    const session = await PiSession.open(
+      sessionOptions({ FAKE_PI_MODE: "wait", FAKE_PI_GET_STATE_DELAY: "300" }),
+      dir,
+      fakePi,
+    );
+    const pending = session.prompt("wait");
+    await session.abort();
+    assert.deepEqual(await pending, { text: "", aborted: true });
+    await session.close();
+  });
+});
+
+describe("PiSession model", () => {
+  it("reports the model from get_state: default, named, changed between stages, resumed, or silent", T, async () => {
+    const plain = await PiSession.open(sessionOptions({}), dir, fakePi);
+    assert.equal(plain.model, "prov/a", "pi's default model");
+    await plain.close();
+
+    const named = await PiSession.open({ ...sessionOptions({}), provider: "prov", model: "b" }, dir, fakePi);
+    assert.equal(named.model, "prov/b", "the model pi really runs with");
+    await named.close();
+
+    const changing = await PiSession.open(sessionOptions({ FAKE_PI_SWITCH_MODEL: "other/c" }), dir, fakePi);
+    assert.equal(changing.model, "prov/a");
+    await changing.prompt("first stage");
+    assert.equal(changing.model, "prov/a", "the first stage keeps its model");
+    await changing.refreshModel();
+    assert.equal(changing.model, "other/c", "the next stage reports the changed model");
+    await changing.prompt("second stage");
+    await changing.close();
+
+    const sessionFile = join(dir, "resumed-session.jsonl");
+    writeFileSync(sessionFile, "{}\n");
+    const resumed = await PiSession.open({ ...sessionOptions({ FAKE_PI_MODEL: "prov/b", FAKE_PI_SESSION_FILE: sessionFile }), resume: sessionFile }, dir, fakePi);
+    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.model, "prov/b");
+    await resumed.close();
+
+    const silent = await PiSession.open(sessionOptions({ FAKE_PI_NO_MODEL: "1" }), dir, fakePi);
+    assert.equal(silent.model, undefined, "pi without a model in get_state tells nothing");
+    await silent.close();
+  });
+});
+
 describe("PiRpcProcess", () => {
   it("stop() also ends processes pi started", T, async () => {
     const secs = `20.${Math.floor(Math.random() * 1_000_000)}`;
-    const proc = new PiRpcProcess({ command: fakePi, cwd: dir, args: [], env: { FAKE_PI_SLEEP: secs } });
-    await proc.start();
-    assert.ok(await waitFor(() => leftover(secs) > 0), "fake pi did not start its child");
-    await proc.stop();
-    assert.ok(await waitFor(() => leftover(secs) === 0), "child of pi still running after stop()");
+    const pidFile = join(dir, `child-${secs}.pid`);
+    const proc = new PiRpcProcess({ command: fakePi, cwd: dir, args: [], env: { FAKE_PI_SLEEP: secs, FAKE_PI_SLEEP_PID_FILE: pidFile } });
+    let childPid: number | undefined;
+    try {
+      await proc.start();
+      assert.ok(await waitFor(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8")) > 0), "fake pi did not start its child");
+      childPid = Number(readFileSync(pidFile, "utf8"));
+      assert.equal(alive(childPid), true, "the child of pi is running");
+      await proc.stop();
+      assert.ok(await waitFor(() => !alive(childPid!)), "child of pi still running after stop()");
+      childPid = undefined;
+    } finally {
+      await proc.stop().catch(() => {});
+      if (childPid !== undefined && alive(childPid)) {
+        try {
+          process.kill(childPid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+    }
   });
 
   it("AGENT_FAB=1 cannot be overridden, and PI_FAB is neither set nor passed on", T, async () => {

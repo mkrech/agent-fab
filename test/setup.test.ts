@@ -147,6 +147,11 @@ describe("agent-fab init (guided setup)", () => {
     assert.deepEqual(JSON.parse(readFileSync(join(dir, ".board", "config.json"), "utf8")), { agent: "opencode" });
     assert.equal(git(dir, "show", "--name-only", "--format=", "HEAD", "--", ".board/config.json"), ".board/config.json", "committed with .board/");
 
+    const claudeDir = join(root, "agent-claude");
+    const claudeSetup = await setup(claudeDir, { yes: true, agent: "claude" });
+    assert.equal(claudeSetup.code, 0, claudeSetup.out);
+    assert.deepEqual(JSON.parse(readFileSync(join(claudeDir, ".board", "config.json"), "utf8")), { agent: "claude" });
+
     writeFileSync(join(dir, ".board", "config.json"), "{ agent: opencode }");
     const broken = await setup(dir, { yes: true });
     assert.equal(broken.code, 1);

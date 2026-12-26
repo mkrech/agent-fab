@@ -1,6 +1,7 @@
 // State of a run and the interface to the executors (agent backend, shell, git).
 
 import type { Attrs } from "../dot/parse.ts";
+import type { SandboxNetworkRules } from "../exec/sandbox.ts";
 import type { ModelRef } from "../workflow/models.ts";
 import type { Outcome } from "../workflow/routing.ts";
 
@@ -11,6 +12,12 @@ export type Phase = "plan" | "work" | "verify";
 export const PHASES: ReadonlySet<string> = new Set<Phase>(["plan", "work", "verify"]);
 
 export type StageStatus = Outcome | "running" | "waiting" | "cancelled";
+
+/** A message the person sent to a running stage (steer right away or follow-up after its turn) */
+export interface PersonMessage {
+  mode: "steer" | "followUp";
+  text: string;
+}
 
 export interface StageRecord {
   nodeId: string;
@@ -30,6 +37,8 @@ export interface StageRecord {
   attempts?: number;
   /** Notes the person sent the run back with (stage type "note") */
   notes?: string;
+  /** Messages the person sent this stage while it ran, in full and in order */
+  messages?: PersonMessage[];
 }
 
 export interface QuestionOption {
@@ -90,6 +99,10 @@ export interface RunState {
   baseBranch: string;
   inputs: Record<string, string>;
   goal: string;
+  /** Sandbox provider of the run, e.g. "none" or "srt"; run files without it count as "none" */
+  sandbox?: string;
+  /** sandboxEnv names already reported as not set on the host in the run's log */
+  sandboxEnvMissing?: string[];
   status: RunStatus;
   currentNode?: string;
   /** Current node type, for the column mapping */
@@ -104,6 +117,7 @@ export interface RunState {
   pending?: PendingQuestion;
   stats: RunStats;
   diff?: DiffStat;
+  /** Model of the latest agent stage: what the agent reported, or the workflow's model when it does not say */
   model?: string;
   /** Agent backend of the last LLM stage */
   agent?: string;
@@ -206,9 +220,11 @@ export interface LlmSessionOptions {
   resume?: string;
   /** What the session to continue had used, for a backend that counts anew after a restart */
   used?: RunStats;
-  /** Additional environment variables for the pi process (AGENT_FAB_RUN_ID, AGENT_FAB_BASE_BRANCH, …) */
+  /** Additional environment variables for the agent process (AGENT_FAB_RUN_ID, AGENT_FAB_BASE_BRANCH, …) */
   env?: Record<string, string>;
   sessionName: string;
+  /** A host the sandbox refused during this stage (host and port) */
+  onRefusedHost?: (host: string, port: number) => void;
   onLog: (entry: Omit<LogEntry, "t" | "nodeId">) => void;
   /** The session's total so far; for a continued one with what it had used before */
   onStats: (stats: RunStats) => void;
@@ -238,6 +254,10 @@ export interface LlmSession {
   readonly resumed?: boolean;
   /** The backend's own settings of this session for the log, empty for its defaults (pi: "no MCP") */
   readonly settings?: string;
+  /** The model the session really uses as the agent names it (provider/model), if the agent told */
+  readonly model?: string;
+  /** Ask the agent again which model it uses if it reports changes on request (pi: get_state) */
+  refreshModel?(): Promise<void>;
   prompt(text: string): Promise<LlmResult>;
   steer(text: string): Promise<void>;
   followUp(text: string): Promise<void>;
@@ -254,6 +274,8 @@ export interface CommandOptions {
   env?: Record<string, string>;
   signal: AbortSignal;
   onOutput: (chunk: string) => void;
+  /** A host the sandbox refused during this stage (host and port) */
+  onRefusedHost?: (host: string, port: number) => void;
 }
 
 export interface CommandResult {
@@ -274,6 +296,14 @@ export interface AgentBackend {
   openSession(options: LlmSessionOptions): Promise<LlmSession>;
   /** Check that a model answers (throws ModelError with the provider's error) */
   checkModel?(ref: ModelRef, cwd: string): Promise<void>;
+  /** Host paths this backend needs readable in a sandbox (settings, login, extensions) */
+  sandboxRead?(): readonly string[];
+  /** Commands this backend starts (its executable), so a sandbox can make them readable in the home */
+  sandboxTools?(): readonly string[];
+  /** Network rules this backend's agent needs in a sandbox, from the person's settings only */
+  sandboxNetwork?(): SandboxNetworkRules;
+  /** Prepare the run's private home so the person's settings apply in a sandbox */
+  prepareSandbox?(home: string): void;
 }
 
 export interface Executors {

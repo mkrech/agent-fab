@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
-import { type CommandOptions, type Executors, type LlmSessionOptions, type LogEntry, ModelError, type RunState } from "../src/engine/types.ts";
+import { type CommandOptions, type Executors, type LlmSession, type LlmSessionOptions, type LogEntry, ModelError, type RunState } from "../src/engine/types.ts";
 import { loadWorkflowSource } from "../src/workflow/load.ts";
 import { str } from "../src/workflow/model.ts";
 import { readFileSync } from "node:fs";
@@ -21,6 +21,10 @@ interface Script {
   modelError?: string[];
   /** Nodes whose model call fails this many times (like a 429), then answers */
   modelErrors?: Record<string, number>;
+  /** Nodes whose prompt throws a plain error this many times (so the node retries) */
+  failures?: Record<string, number>;
+  /** Model the fake agent reports (provider/model), called when a session opens or a stage starts; undefined: silent */
+  sessionModel?: (nodeId: string, sessionCount: number) => string | undefined;
 }
 
 interface Recorder {
@@ -42,14 +46,20 @@ function mockExecutors(
   const llm = Object.fromEntries(Object.entries(script.llm ?? {}).map(([k, v]) => [k, [...v]]));
   const cmds = Object.fromEntries(Object.entries(script.commands ?? {}).map(([k, v]) => [k, [...v]]));
   const errors = { ...script.modelErrors };
+  const failures = { ...script.failures };
   const executors: Executors = {
     async openSession(options) {
       rec.sessionsOpened.push(options.nodeId);
       const resumed = options.resume !== undefined && opts.resumable === true;
       let release: (() => void) | undefined;
-      return {
+      const session: LlmSession = {
         resume: resumed ? options.resume! : `/tmp/sessions/${options.nodeId}-${rec.sessionsOpened.length}.jsonl`,
         resumed,
+        model: script.sessionModel?.(currentNode() || options.nodeId, rec.sessionsOpened.length),
+        async refreshModel() {
+          const model = script.sessionModel?.(currentNode() || options.nodeId, rec.sessionsOpened.length);
+          if (model !== undefined) (session as { model?: string }).model = model;
+        },
         async prompt(text) {
           const nodeId = currentNode() || options.nodeId;
           rec.prompts.push({ nodeId, text, options });
@@ -58,6 +68,10 @@ function mockExecutors(
             return { text: "", aborted: true };
           }
           if (script.modelError?.includes(nodeId)) throw new ModelError("Model call failed: 403 Forbidden");
+          if ((failures[nodeId] ?? 0) > 0) {
+            failures[nodeId]!--;
+            throw new Error("boom");
+          }
           if ((errors[nodeId] ?? 0) > 0) {
             errors[nodeId]!--;
             throw new ModelError("Model call failed: 429 Too Many Requests");
@@ -76,6 +90,7 @@ function mockExecutors(
           rec.sessionsClosed++;
         },
       };
+      return session;
     },
     async runCommand(options: CommandOptions) {
       rec.commands.push(options.script);
@@ -112,7 +127,7 @@ function setup(source: string, script: Script, inputs: Record<string, string> = 
   const { executors, rec } = mockExecutors(script, () => state.currentNode ?? "");
   const logs: LogEntry[] = [];
   const runner = new WorkflowRunner(workflow, state, wrap ? wrap(executors) : executors, { onLog: (e) => logs.push(e) });
-  return { runner, state, rec, logs };
+  return { runner, workflow: workflow!, state, executors, rec, logs };
 }
 
 async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
@@ -232,6 +247,44 @@ describe("WorkflowRunner", () => {
     assert.equal(final.visits.plan, 4);
   });
 
+  it("names the last visit's error when a visit limit ends the run", async () => {
+    const { runner, state } = setup(
+      `digraph Q { start [shape=Mdiamond] exit [shape=Msquare]
+        implement [prompt="implement", max_visits=2]
+        start -> implement
+        implement -> exit [condition="outcome=succeeded"]
+        implement -> implement [condition="outcome=failed"] }`,
+      {},
+      {},
+      (e) => ({
+        ...e,
+        async openSession() {
+          throw new Error("opencode exited (code 1): no session");
+        },
+      }),
+    );
+    const final = await runner.run();
+    assert.equal(final.status, "failed");
+    assert.match(final.error ?? "", /Node "implement" visited 2× \(node limit 2\); the run is stuck in a loop/);
+    assert.match(final.error ?? "", /opencode exited \(code 1\): no session/);
+    assert.equal(state.history.filter((s) => s.nodeId === "implement").length, 2);
+    assert.ok(state.history.filter((s) => s.nodeId === "implement").every((s) => s.status === "failed" && s.error?.includes("opencode exited")));
+  });
+
+  it("keeps the plain visit limit message when the last visit failed without an error", async () => {
+    const { runner } = setup(
+      `digraph Q { start [shape=Mdiamond] exit [shape=Msquare]
+        check [script="false", max_visits=1]
+        start -> check
+        check -> exit [condition="outcome=succeeded"]
+        check -> check [condition="outcome=failed"] }`,
+      { commands: { false: [1] } },
+    );
+    const final = await runner.run();
+    assert.equal(final.status, "failed");
+    assert.equal(final.error, 'Node "check" visited 1× (node limit 1); the run is stuck in a loop');
+  });
+
   it("follows preferred_next_label from the review", async () => {
     const { runner, state } = setup(
       FEATURE,
@@ -279,6 +332,114 @@ describe("WorkflowRunner", () => {
     assert.equal(options("second_review").model, "kiro/claude-opus-5-5");
     assert.equal(options("implement").thinking, "high");
     assert.equal(final.history.find((s) => s.nodeId === "second_review")?.model, "kiro/claude-opus-5-5");
+  });
+
+  describe("the model a stage really used", () => {
+    const TWO = `digraph M {
+      start [shape=Mdiamond] exit [shape=Msquare]
+      a [prompt="a", thread_id="t", fidelity="full"]
+      b [prompt="b", thread_id="t", fidelity="full"]
+      start -> a -> b -> exit
+    }`;
+    const ONE = `digraph M {
+      start [shape=Mdiamond] exit [shape=Msquare]
+      a [prompt="a", model="named"]
+      start -> a -> exit
+    }`;
+
+    it("records the session's model for a default, a named model and a change in a thread", async () => {
+      const fallback = setup(TWO, { sessionModel: (id) => (id === "a" || id === "b" ? "prov/default" : undefined) });
+      const plain = await fallback.runner.run();
+      assert.equal(plain.status, "succeeded", plain.error);
+      assert.deepEqual(plain.history.filter((s) => s.type === "agent").map((s) => s.model), ["prov/default", "prov/default"]);
+      assert.equal(plain.model, "prov/default");
+      assert.ok(fallback.logs.some((l) => l.text.startsWith("▶ a (agent · prov/default")), "the log names the model at the start of the stage");
+      assert.equal(fallback.rec.prompts[0]!.options.model, undefined, "no model in the workflow: the agent chooses");
+
+      const named = setup(ONE, { sessionModel: () => "prov/actual" });
+      const actual = await named.runner.run();
+      assert.equal(actual.history.find((s) => s.nodeId === "a")?.model, "prov/actual", "the session's model wins over the workflow's name");
+      assert.equal(actual.model, "prov/actual");
+      assert.equal(named.rec.prompts[0]!.options.model, "named", "the workflow still names the requested model");
+
+      const changing = setup(TWO, { sessionModel: (id) => (id === "a" ? "prov/one" : id === "b" ? "prov/two" : undefined) });
+      const changed = await changing.runner.run();
+      assert.equal(changed.status, "succeeded", changed.error);
+      const stages = changed.history.filter((s) => s.type === "agent");
+      assert.deepEqual(stages.map((s) => s.model), ["prov/one", "prov/two"], "each stage keeps its own model in the same session");
+      assert.equal(changed.model, "prov/two", "the run shows the latest model");
+      assert.equal(changing.rec.sessionsOpened.length, 1, "one continued thread session");
+      assert.ok(changing.logs.some((l) => l.text.startsWith("▶ b (agent · prov/two")), "the next stage's log names its model");
+    });
+
+    it("an agent that does not tell its model works as before and shows nothing, or the workflow's model", async () => {
+      const silent = setup(TWO, {});
+      const final = await silent.runner.run();
+      assert.equal(final.status, "succeeded", final.error);
+      assert.deepEqual(final.history.filter((s) => s.type === "agent").map((s) => s.model), [undefined, undefined]);
+      assert.equal(final.model, undefined);
+      assert.ok(silent.logs.some((l) => l.text.startsWith("▶ a (agent · thread t)")));
+      assert.ok(!silent.logs.some((l) => /▶ [ab] \([^)]*prov\//.test(l.text)));
+
+      const named = setup(ONE, {});
+      const fallback = await named.runner.run();
+      assert.equal(fallback.history.find((s) => s.nodeId === "a")?.model, "named", "workflow model recorded as before");
+      assert.equal(fallback.model, "named");
+    });
+
+    it("does not turn a recorded default into a fixed model on resume, return or retry", async () => {
+      const source = `digraph M {
+        graph [max_node_visits=5]
+        start [shape=Mdiamond] exit [shape=Msquare]
+        a [prompt="a"]
+        start -> a -> exit
+      }`;
+      const { workflow, diagnostics } = loadWorkflowSource(source);
+      assert.ok(workflow);
+      assert.deepEqual(diagnostics.filter((d) => d.level === "error"), []);
+      const newState = (extra: Partial<RunState>) => ({
+        ...createRunState({
+          id: "m1", title: "Model", workflow: workflow!, workflowPath: "", repo: "", repoName: "", worktree: "/tmp/m", branch: "run/m1", baseBranch: "main", inputs: {},
+        }),
+        ...extra,
+      });
+
+      const resumedState = newState({ status: "interrupted", currentNode: "a", model: "prov/recorded" });
+      const resumedScript: Script = { sessionModel: () => "prov/chosen-again" };
+      const resumed = mockExecutors(resumedScript, () => resumedState.currentNode ?? "");
+      const resumedFinal = await new WorkflowRunner(workflow!, resumedState, resumed.executors).run();
+      assert.equal(resumedFinal.status, "succeeded", resumedFinal.error);
+      assert.equal(resumedFinal.history.findLast((s) => s.nodeId === "a")?.model, "prov/chosen-again");
+      assert.equal(resumedFinal.model, "prov/chosen-again");
+      assert.deepEqual([resumed.rec.prompts[0]!.options.model, resumed.rec.prompts[0]!.options.provider], [undefined, undefined], "resume passes no recorded model");
+
+      const script: Script = { sessionModel: () => "prov/first" };
+      const returned = setup(source, script);
+      assert.equal((await returned.runner.run()).status, "succeeded");
+      script.sessionModel = () => "prov/second";
+      const again = new WorkflowRunner(returned.workflow, returned.state, returned.executors, { returnNotes: "notes" });
+      const returnedFinal = await again.run();
+      assert.equal(returnedFinal.status, "succeeded", returnedFinal.error);
+      assert.equal(returnedFinal.history.findLast((s) => s.nodeId === "a")?.model, "prov/second");
+      assert.equal(returnedFinal.model, "prov/second");
+      assert.equal(returned.rec.prompts.at(-1)!.options.model, undefined, "return passes no recorded model");
+
+      const retrySource = `digraph M {
+        graph [max_node_visits=5]
+        start [shape=Mdiamond] exit [shape=Msquare]
+        a [prompt="a", max_retries=1]
+        start -> a -> exit
+      }`;
+      const retry = setup(retrySource, {
+        failures: { a: 1 },
+        sessionModel: (_id, sessionCount) => (sessionCount === 1 ? "prov/first-try" : "prov/second-try"),
+      });
+      const retried = await retry.runner.run();
+      assert.equal(retried.status, "succeeded", retried.error);
+      assert.equal(retried.history.findLast((s) => s.nodeId === "a")?.model, "prov/second-try");
+      assert.equal(retried.model, "prov/second-try");
+      assert.ok(retry.rec.prompts.every((p) => p.options.model === undefined && p.options.provider === undefined), "retry passes no recorded model");
+    });
   });
 
   it("runs the bundled thorough-ticket: one session to build, a fresh one for each review", async () => {
@@ -986,6 +1147,57 @@ describe("WorkflowRunner", () => {
     assert.equal(final.status, "cancelled");
     assert.equal(final.pending, undefined);
     assert.equal(final.history.at(-1)?.status, "cancelled");
+  });
+
+  it("cancels a stage during refreshModel and closes the session", async () => {
+    const { workflow } = loadWorkflowSource(`digraph C {
+      start [shape=Mdiamond] exit [shape=Msquare]
+      work [prompt="work"]
+      start -> work -> exit
+    }`);
+    const state = createRunState({
+      id: "c1", title: "t", workflow: workflow!, workflowPath: "", repo: "", repoName: "", worktree: "", branch: "", baseBranch: "", inputs: {},
+    });
+    let markRefreshing = () => {};
+    const refreshing = new Promise<void>((resolve) => (markRefreshing = resolve));
+    let releaseRefresh = () => {};
+    const refreshDone = new Promise<void>((resolve) => (releaseRefresh = resolve));
+    let closed = 0;
+    let prompted = false;
+    const runner = new WorkflowRunner(workflow!, state, {
+      async openSession() {
+        return {
+          model: "prov/a",
+          async refreshModel() {
+            markRefreshing();
+            await refreshDone;
+          },
+          async prompt() {
+            prompted = true;
+            return { text: "done", aborted: false };
+          },
+          async steer() {},
+          async followUp() {},
+          async abort() {},
+          async close() {
+            closed++;
+          },
+        };
+      },
+      async runCommand() {
+        return { exitCode: 0, output: "", timedOut: false };
+      },
+    });
+    const done = runner.run();
+    await refreshing;
+    await runner.cancel();
+    releaseRefresh();
+    const final = await done;
+    assert.equal(prompted, false, "the cancelled stage does not prompt");
+    assert.equal(final.status, "cancelled");
+    assert.equal(final.history.at(-1)?.nodeId, "work");
+    assert.equal(final.history.at(-1)?.status, "cancelled");
+    assert.equal(closed, 1, "the opened session is closed");
   });
 
   it("retries nodes on execution errors up to max_retries", async () => {

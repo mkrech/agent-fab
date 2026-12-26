@@ -62,4 +62,22 @@ describe("renderWatch", () => {
     assert.equal(lines.length, 4);
     for (const l of lines) assert.equal(visibleWidth(l), 30);
   });
+
+  it("shortens the model in the status line so the title stays at 90 columns", () => {
+    const running = {
+      ...run,
+      status: "running",
+      pending: undefined,
+      currentType: "agent",
+      verifyStarted: false,
+      model: "my-lan-server-DeepSeek-V4.1-Flash-1214/DeepSeek-V4.1-Flash-1214",
+      stats: { tokens: 12_000, cost: 0.5 },
+      history: [],
+    } as unknown as RunState;
+    const header = strip(renderWatch(model({ run: running }), 90, 8))[0]!;
+    assert.match(header, /Add rate limiting/);
+    assert.match(header, /DeepSeek-V4\.1-Flash-1214/);
+    assert.match(header, /12k tok · \$0\.50/);
+    assert.doesNotMatch(header, /my-lan-server/);
+  });
 });

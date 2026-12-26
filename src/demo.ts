@@ -41,6 +41,7 @@ function answerFor(prompt: string, nodeId: string): string {
 
 class DemoSession implements LlmSession {
   private readonly options: LlmSessionOptions;
+  readonly model: string | undefined;
   private question: DemoQuestion | undefined;
   private abortController = new AbortController();
   private tokens = 0;
@@ -49,6 +50,7 @@ class DemoSession implements LlmSession {
   /** `question`: the agent asks it once, as an extension's dialog would */
   constructor(options: LlmSessionOptions, question?: DemoQuestion) {
     this.options = options;
+    this.model = options.model;
     this.question = question;
   }
 
@@ -320,10 +322,11 @@ export function resolveDemoTicket(file: string): void {
  * resolved here, which a real run does on its branch and the merge brings into the base branch.
  */
 class DemoManager extends RunManager {
-  override async merge(id: string): Promise<void> {
+  override async merge(id: string): Promise<string | undefined> {
     const state = this.list().find((r) => r.id === id);
-    await super.merge(id);
+    const notice = await super.merge(id);
     if (state?.inputs.ticket && state.history.some((h) => h.nodeId === "resolve" && h.status === "succeeded")) resolveDemoTicket(join(this.repo, state.inputs.ticket));
+    return notice;
   }
 }
 

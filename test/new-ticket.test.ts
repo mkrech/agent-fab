@@ -20,6 +20,21 @@ after(() => {
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const strip = (lines: readonly string[]) => lines.map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
 
+/** The test's git identities come from the test repo, not from a sandbox's GIT_AUTHOR_* variables */
+async function withRepoAuthor<T>(fn: () => Promise<T>): Promise<T> {
+  const names = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"];
+  const saved = new Map(names.map((name) => [name, process.env[name]]));
+  for (const name of names) delete process.env[name];
+  try {
+    return await fn();
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
 function repo(files: Record<string, string> = {}): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-new-ticket-")));
   roots.push(root);
@@ -85,7 +100,7 @@ describe("createTicket", () => {
     git(root, "add", "staged.txt");
     writeFileSync(join(root, "untracked.txt"), "u\n");
 
-    const created = await createTicket(root, { feature: "calc-cli", title: "Power operation", criteria: ["2^3 is 8"] });
+    const created = await withRepoAuthor(() => createTicket(root, { feature: "calc-cli", title: "Power operation", criteria: ["2^3 is 8"] }));
     assert.deepEqual(created, { id: "calc-cli/06", path: ".scratch/calc-cli/issues/06-power-operation.md", number: "06", committed: true });
     assert.equal(git(root, "log", "-1", "--format=%s|%an"), "agent-fab: add ticket calc-cli/06: Power operation|Me");
     assert.equal(git(root, "show", "--name-only", "--format=", "HEAD"), ".scratch/calc-cli/issues/06-power-operation.md");

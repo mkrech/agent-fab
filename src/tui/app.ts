@@ -38,6 +38,7 @@ import { planLine, planLines } from "./plan-view.ts";
 import { confirmQuit, offerResume } from "./run-actions.ts";
 import { renderTicket, handleTicketInput } from "./ticket-view.ts";
 import { SPLIT_MIN_WIDTH, type Pane, type Screen, type Terminal, type View } from "./view-types.ts";
+import { CURRENT, formatVersion } from "../version.ts";
 import {
   SAVED_LOG_BOTTOM,
   WATCH_BOTTOM,
@@ -459,7 +460,10 @@ export class BoardApp implements BoardHost {
         runs: this.manager.list(),
         repoLabel: this.demo ? "simulated runs, no pi, no tokens" : this.manager.repo.replace(homedir(), "~"),
         demo: this.demo,
+        sandbox: this.manager.sandbox ?? "none",
+        sandboxHosts: this.manager.sandboxHosts,
         models: this.manager.models,
+        version: formatVersion(CURRENT.version, CURRENT.commit),
         filter: this.filter,
         filterActive: this.filterActive,
         rows: list,

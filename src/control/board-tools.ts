@@ -31,8 +31,10 @@ export function diffSize(d: NonNullable<RunSummary["diff"]>): string {
 
 export function formatRun(r: RunSummary, full: boolean): string[] {
   const lines = [`  #${r.id} [${COLUMN_TITLES[r.column]}] ${r.title} — ${r.workflow}${r.node ? ` › ${r.node}` : ""} (${r.status})`];
+  if (r.model) lines.push(`     model: ${r.model}`);
   if (r.error && r.status === "failed") lines.push(`     error: ${r.error}`);
   if (full && r.branch) lines.push(`     branch: ${r.branch}${r.baseBranch ? ` (from ${r.baseBranch})` : ""}${r.worktree ? ` in ${r.worktree}` : ""}`);
+  if (full && r.sandbox) lines.push(`     sandbox: ${r.sandbox}`);
   if (r.prUrl) lines.push(`     PR: ${r.prUrl}`);
   if (r.version) lines.push(`     published: ${r.version}`);
   if (r.diff) lines.push(`     diff: ${diffSize(r.diff)}`);
@@ -61,7 +63,9 @@ export function boardHead(info: BoardInfo, label: string, runs: RunSummary[]): s
   const where = info.demo ? "simulated runs" : info.repo;
   const running = runs.filter((r) => r.status === "running").length;
   const waiting = runs.filter((r) => r.status === "waiting").length;
-  return `agent-fab ${label} · ${where} · ${runs.length} run(s), ${running} running, ${waiting} waiting`;
+  const sandbox = info.sandbox && info.sandbox !== "none" ? ` · sandbox ${info.sandbox}` : "";
+  const allHosts = info.sandbox && info.sandbox !== "none" && info.sandboxHosts?.includes("*") ? " · hosts * (all hosts)" : "";
+  return `agent-fab ${label} · ${where}${sandbox}${allHosts} · ${runs.length} run(s), ${running} running, ${waiting} waiting`;
 }
 
 export function ticketState(t: TicketSummary): string {
@@ -436,8 +440,8 @@ export async function mergeRun(params: { run: string; board?: BoardRef }, confir
     `Then the worktree${r.worktree ? ` ${r.worktree}` : ""} and the branch${r.branch ? ` ${r.branch}` : ""} are removed.`,
   ];
   if (!(await confirm("Merge run?", message.join("\n")))) return `The user declined to merge #${r.id}.`;
-  await boardCall(board, "merge", r.id);
-  return `Merged ${target} of #${r.id} (${r.title}) into ${base} on ${board.label}; its worktree and branch are removed.`;
+  const notice = await boardCall<string | null>(board, "merge", r.id);
+  return `Merged ${target} of #${r.id} (${r.title}) into ${base} on ${board.label}; its worktree and branch are removed.${notice ? ` ${notice}.` : ""}`;
 }
 
 /**
@@ -661,6 +665,9 @@ export function formatStage(st: StageRecord, now: number): string[] {
   const lines = [`  ${STAGE_ICONS[st.status] ?? "·"} ${name} — ${facts.join(", ")}${st.summary ? `: ${st.summary}` : ""}${st.next ? ` → ${st.next}` : ""}`];
   if (st.error) lines.push(`      error: ${st.error}`);
   if (st.notes) lines.push(`      notes: ${st.notes}`);
+  if (st.messages) {
+    for (const message of st.messages) lines.push(`      ${message.mode === "steer" ? "steer" : "follow-up"}: ${message.text}`);
+  }
   return lines;
 }
 

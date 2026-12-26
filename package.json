@@ -56,7 +56,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome lint",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-version.ts",
     "prepack": "npm run build",
     "prepublishOnly": "npm test"
   },

@@ -12,7 +12,7 @@ import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
-import { VERSION } from "../src/version.ts";
+import { CURRENT, VERSION, formatVersion, type VersionInfo } from "../src/version.ts";
 import { SHORT_TMP } from "./short-tmp.ts";
 
 const roots: string[] = [];
@@ -69,13 +69,13 @@ async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
  * A daemon for a repo with the gate workflow, on a socket of its own: by default no git and the
  * fake pi above; with repo, a later daemon of the same repo (it loads the saved runs)
  */
-async function daemon(options: { idleMs?: number; executors?: () => Executors; repo?: string } = {}) {
+async function daemon(options: { idleMs?: number; executors?: () => Executors; repo?: string; version?: VersionInfo } = {}) {
   const repo = options.repo ?? tempDir("agent-fab-daemon-");
   const dir = tempDir("agent-fab-sock-");
   const workflow = join(repo, "gate.dot");
   writeFileSync(workflow, GATE_WORKFLOW);
   const manager = new RunManager({ repo, noGit: true, executors: options.executors ?? executors });
-  const d = await startDaemon({ repo, manager, socket: socketPath(repo, dir), idleMs: options.idleMs ?? 0, log: () => {} });
+  const d = await startDaemon({ repo, manager, socket: socketPath(repo, dir), idleMs: options.idleMs ?? 0, log: () => {}, ...(options.version ? { version: options.version } : {}) });
   daemons.push(d);
   return { d, manager, workflow, path: d.control.path };
 }
@@ -115,7 +115,7 @@ function heldPi() {
 describe("daemon and RemoteBoard", () => {
   it("mirrors the runs, takes actions and streams the log of a watched run", async () => {
     const { manager, workflow, path } = await daemon();
-    const board = await RemoteBoard.connect(path, { version: VERSION });
+    const board = await RemoteBoard.connect(path, { version: CURRENT });
     try {
       assert.equal(board.info.daemon, true);
       const state = await board.createRun(workflow, "Add rate limiting", { task: "Add rate limiting" });
@@ -263,6 +263,31 @@ describe("daemon and RemoteBoard", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("refuses a daemon of the same version but another commit, unless one side has no commit or runs from sources", async () => {
+    const remoteCommit = "aaaaaaa";
+    const localCommit = "bbbbbbb";
+    const { path } = await daemon({ version: { version: VERSION, commit: remoteCommit } });
+    const same = await RemoteBoard.connect(path, { version: { version: VERSION, commit: remoteCommit } });
+    same.close();
+    const refused = RemoteBoard.connect(path, { version: { version: VERSION, commit: localCommit } });
+    await assert.rejects(
+      refused,
+      (err: Error) =>
+        err instanceof DaemonVersionError &&
+        err.message.includes(formatVersion(VERSION, remoteCommit)) &&
+        err.message.includes(formatVersion(VERSION, localCommit)) &&
+        /agent-fab stop/.test(err.message),
+    );
+    const localSource = await RemoteBoard.connect(path, { version: { version: VERSION, commit: localCommit, sources: true } });
+    localSource.close();
+    const remoteSource = await daemon({ version: { version: VERSION, commit: remoteCommit, sources: true } });
+    const toSource = await RemoteBoard.connect(remoteSource.path, { version: { version: VERSION, commit: localCommit } });
+    toSource.close();
+    const release = await daemon({ version: { version: VERSION } });
+    const toRelease = await RemoteBoard.connect(release.path, { version: { version: VERSION, commit: localCommit } });
+    toRelease.close();
   });
 
   it("stops on request: active runs are saved as interrupted, the lock and socket are gone", async () => {
@@ -469,7 +494,8 @@ describe("agent-fab serve, status and stop", () => {
     await waitFor(() => /serving /.test(stderr), 15_000);
 
     const status = execFileSync(process.execPath, [bin, "status", repo], { env, encoding: "utf8" });
-    assert.match(status, new RegExp(`agent-fab ${VERSION.replace(/\./g, "\\.")} daemon for .*PID ${child.pid}`));
+    const label = formatVersion(CURRENT.version, CURRENT.commit).replace(/[().+]/g, "\\$&");
+    assert.match(status, new RegExp(`agent-fab ${label} daemon for .*PID ${child.pid}`));
     assert.match(status, /no runs/);
 
     execFileSync(process.execPath, [bin, "stop", repo], { env, stdio: "ignore" });

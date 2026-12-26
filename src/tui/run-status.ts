@@ -57,7 +57,8 @@ export function statusLine(state: RunState, now: number): string {
       if (state.verifyStarted && cmd && cmd.status === "failed") {
         return c.red(`✗ ${cmd.nodeId}: ${cmd.summary ?? "failed"}`) + c.gray(` → ${state.currentNode}`);
       }
-      const parts = [state.model ?? state.agent ?? "pi", formatTokens(state.stats.tokens) + " tok", formatRunCost(state.stats)];
+      const model = state.model?.slice(state.model.lastIndexOf("/") + 1);
+      const parts = [model || state.agent || "pi", formatTokens(state.stats.tokens) + " tok", formatRunCost(state.stats)];
       return c.blue(spinner(now)) + " " + c.gray(parts.join(" · "));
     }
     case "succeeded": {

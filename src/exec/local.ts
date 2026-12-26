@@ -1,69 +1,88 @@
 // Real executors: the agent backends (pi, see pi-backend.ts), shell commands in the worktree, checkpoints via git.
 
-import { spawn } from "node:child_process";
-import { type AgentBackend, type CommandOptions, type CommandResult, type Executors, ModelError } from "../engine/types.ts";
-import { commitAll, headCommit, tagHead } from "./git.ts";
-import { KILL_GRACE_MS, signalProcessGroup } from "./process-group.ts";
-import { FAB_MARKER, cleanEnv } from "../env.ts";
+import { type AgentBackend, type CommandOptions, type CommandResult, type Executors, type LlmSession, type LlmSessionOptions, ModelError } from "../engine/types.ts";
+import { type GitTarget, commitAll, headCommit, tagHead } from "./git.ts";
+import { KILL_GRACE_MS } from "./process-group.ts";
+import { FAB_MARKER } from "../env.ts";
+import { noneProvider, type Sandbox } from "./sandbox.ts";
 
 export { KILL_GRACE_MS };
 
 const MAX_OUTPUT = 200_000;
 
-export function runShell(options: CommandOptions): Promise<CommandResult> {
+/** Runs a command stage inside a sandbox */
+export function runShellIn(sandbox: Sandbox, options: CommandOptions): Promise<CommandResult> {
   return new Promise((resolve) => {
     const [cmd, args] = options.language === "python" ? ["python3", ["-c", options.script]] : ["/bin/sh", ["-c", options.script]];
-    // detached: own process group, so a timeout or cancel reaches everything the script started
-    // (npm test, gh pr checks, a nested sh). Killing only the shell would leave its children
-    // running, and they keep stdout/stderr open, so "close" would wait for them.
-    const child = spawn(cmd, args, {
-      cwd: options.cwd,
-      // the marker last: it cannot be overridden (same order as for pi in pi-rpc.ts)
-      env: cleanEnv({ ...process.env, ...options.env, ...FAB_MARKER }),
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
+    // command stages get /dev/null as standard input, as before sandboxes (rg without a path reads it otherwise)
+    const proc = sandbox.spawn(cmd, args, {
+      stdin: "none",
+      env: { ...options.env, ...FAB_MARKER },
+      ...(options.onRefusedHost ? { onRefusedHost: options.onRefusedHost } : {}),
     });
     let output = "";
     let timedOut = false;
-    let killTimer: NodeJS.Timeout | undefined;
-    const signalGroup = (sig: NodeJS.Signals) => void signalProcessGroup(child.pid, sig);
-    const stop = () => {
-      if (killTimer) return;
-      signalGroup("SIGTERM");
-      killTimer = setTimeout(() => signalGroup("SIGKILL"), KILL_GRACE_MS);
-      killTimer.unref();
+    let settled = false;
+    let stopping: Promise<void> | undefined;
+    const finish = async ({ code, error }: { code: number | null; error?: Error }) => {
+      if (settled) return;
+      if (timer) clearTimeout(timer);
+      options.signal.removeEventListener("abort", onAbort);
+      // a stopped command is not over until its whole process group is gone (including SIGTERM-ignoring children)
+      if (stopping) await stopping;
+      if (settled) return;
+      settled = true;
+      if (error) output += `\n${error.message}`;
+      resolve({ exitCode: code, output, timedOut });
     };
-    const onData = (d: Buffer) => {
-      const text = d.toString();
+    const stop = (): Promise<void> => {
+      if (!stopping) {
+        stopping = proc.stop().catch(() => {});
+        // a stopped command must not wait for survivors that keep its stdout/stderr open
+        void Promise.all([stopping, proc.exited ?? proc.exit]).then(
+          ([, result]) => finish(result),
+          () => finish({ code: null }),
+        );
+      }
+      return stopping;
+    };
+    const onData = (d: Buffer | string) => {
+      const text = typeof d === "string" ? d : d.toString();
       output = (output + text).slice(-MAX_OUTPUT);
       options.onOutput(text);
     };
-    child.stdout.on("data", onData);
-    child.stderr.on("data", onData);
+    proc.stdout.on("data", onData);
+    proc.stderr.on("data", onData);
     const timer = options.timeoutMs
       ? setTimeout(() => {
           timedOut = true;
-          stop();
+          void stop();
         }, options.timeoutMs)
       : undefined;
-    const onAbort = () => stop();
-    if (options.signal.aborted) stop();
+    const onAbort = () => {
+      void stop();
+    };
+    if (options.signal.aborted) void stop();
     else options.signal.addEventListener("abort", onAbort, { once: true });
-    child.on("error", (err) => {
-      output += `\n${err.message}`;
-    });
-    child.on("close", (code) => {
-      if (timer) clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      options.signal.removeEventListener("abort", onAbort);
-      resolve({ exitCode: code, output, timedOut });
-    });
+    void proc.exit.then((result) => finish(result));
   });
+}
+
+/** Runs a command stage without a run's sandbox: the none provider in its working directory */
+export function runShell(options: CommandOptions): Promise<CommandResult> {
+  return noneProvider.open({ id: options.env?.AGENT_FAB_RUN_ID ?? "local", worktree: options.cwd }).then((sandbox) => runShellIn(sandbox, options));
 }
 
 export interface LocalExecutorOptions {
   /** Run the agent and prompt nodes; the first is the default (a node picks another with agent=) */
   backends: readonly AgentBackend[];
+  /** The run's sandbox, opened once; default: the none provider at the command's or session's cwd */
+  sandbox?: () => Promise<Sandbox> | Sandbox;
+  /**
+   * Where the run's git runs: default the worktree path on the host (none). A sandboxed run gives
+   * its target so checkpoints and HEAD run in the sandbox and version tags in the main repo.
+   */
+  git?: () => Promise<GitTarget> | GitTarget;
 }
 
 /** The backend an agent attribute names; undefined names the first (the default) */
@@ -78,12 +97,33 @@ export function pickBackend(backends: readonly AgentBackend[], agent: string | u
 
 export function createLocalExecutors(options: LocalExecutorOptions): Executors {
   const { backends } = options;
+  let sandboxPromise: Promise<Sandbox> | undefined;
+  const sandboxFor = (run: { id: string; worktree: string }): Promise<Sandbox> => {
+    if (!options.sandbox) return noneProvider.open(run);
+    if (!sandboxPromise) {
+      const pending = Promise.resolve().then(() => options.sandbox!());
+      sandboxPromise = pending;
+      // if opening failed, the next stage tries again instead of reusing the rejected promise
+      void pending.catch(() => {
+        if (sandboxPromise === pending) sandboxPromise = undefined;
+      });
+    }
+    return sandboxPromise;
+  };
   return {
     ...(backends[0] ? { defaultAgent: backends[0].id } : {}),
-    openSession: (sessionOptions) => pickBackend(backends, sessionOptions.agent).openSession(sessionOptions),
-    runCommand: runShell,
-    checkpoint: (cwd, message) => commitAll(cwd, message),
-    tag: (cwd, name, message) => tagHead(cwd, name, message),
-    head: (cwd) => headCommit(cwd),
+    openSession: async (sessionOptions: LlmSessionOptions) => {
+      const backend = pickBackend(backends, sessionOptions.agent);
+      const sandbox = await sandboxFor({ id: sessionOptions.runId, worktree: sessionOptions.cwd });
+      const open = backend.openSession as (options: LlmSessionOptions, sandbox?: Sandbox) => Promise<LlmSession>;
+      return open.call(backend, sessionOptions, sandbox);
+    },
+    runCommand: async (commandOptions: CommandOptions) => {
+      const sandbox = await sandboxFor({ id: commandOptions.env?.AGENT_FAB_RUN_ID ?? "command", worktree: commandOptions.cwd });
+      return runShellIn(sandbox, commandOptions);
+    },
+    checkpoint: async (cwd, message) => commitAll(options.git ? await options.git() : cwd, message),
+    tag: async (cwd, name, message) => tagHead(options.git ? await options.git() : cwd, name, message),
+    head: async (cwd) => headCommit(options.git ? await options.git() : cwd),
   };
 }

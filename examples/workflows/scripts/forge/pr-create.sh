@@ -48,7 +48,7 @@ if ! git push -u origin "HEAD:refs/heads/$branch" 2>&1; then
   exit 1
 fi
 
-body=$(mktemp)
+body=$(mktemp "${TMPDIR:-/tmp}/agent-fab.XXXXXX")
 trap 'rm -f "$body"' EXIT
 if [ -n "$AGENT_FAB_PR_BODY" ] && [ -f "$AGENT_FAB_PR_BODY" ]; then
   cat "$AGENT_FAB_PR_BODY" >"$body"

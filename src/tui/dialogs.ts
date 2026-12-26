@@ -385,7 +385,7 @@ export class StartTicketDialog implements Dialog {
       }
       for (const d of warnings.slice(0, 3)) lines.push(...wrapText(c.yellow(`  ⚠ ${d.message}`), inner));
     }
-    if (this.error) lines.push("", c.red(this.error));
+    if (this.error) lines.push("", ...wrapText(c.red(this.error), inner));
     lines.push("");
     if (this.starting) lines.push(c.orange("Starting … (creating the worktree)"));
     lines.push(c.gray(this.starting ? "esc close (the run still starts)" : "←→ select workflow · tab/↑↓ field · ⏎ next/start · esc cancel"));

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { runShell } from "../src/exec/local.ts";
+import { KILL_GRACE_MS, runShell } from "../src/exec/local.ts";
 
 // Unique sleep duration per test (20 s: long enough to notice, short enough that a
 // regression fails via the per-test timeout instead of hanging the suite) so leftover processes can be found with pgrep
@@ -33,7 +33,7 @@ async function run(script: string, opts: { timeoutMs?: number; abortAfterMs?: nu
     signal: ac.signal,
     onOutput: () => {},
   });
-  return { result, ms: Date.now() - t0 };
+  return { result, ms: Date.now() - t0, cwd };
 }
 
 const T = { timeout: 10_000 };
@@ -74,10 +74,19 @@ describe("runShell stops the whole command", () => {
 
   it("escalates to SIGKILL when the script ignores SIGTERM", T, async () => {
     const s = marker();
-    const { result, ms } = await run(`trap '' TERM\nsleep ${s}`, { timeoutMs: 300 });
-    assert.equal(result.timedOut, true);
-    assert.ok(ms < 8000, `took ${ms} ms`);
-    assert.equal(leftover(s), 0);
+    const savedGrace = process.env.AGENT_FAB_KILL_GRACE_MS;
+    process.env.AGENT_FAB_KILL_GRACE_MS = "1";
+    try {
+      const { result, ms, cwd } = await run(`trap 'echo term > term.marker; trap "" TERM' TERM\nwhile true; do sleep ${s}; done`, { timeoutMs: 300 });
+      assert.equal(result.timedOut, true);
+      assert.equal(readFileSync(join(cwd, "term.marker"), "utf8").trim(), "term", "SIGTERM came before SIGKILL");
+      assert.ok(ms >= KILL_GRACE_MS, `SIGKILL waited for the ${KILL_GRACE_MS} ms grace period (took ${ms} ms) and no environment variable shortened it`);
+      assert.ok(ms < KILL_GRACE_MS + 3000, `took ${ms} ms`);
+      assert.equal(leftover(s), 0);
+    } finally {
+      if (savedGrace === undefined) delete process.env.AGENT_FAB_KILL_GRACE_MS;
+      else process.env.AGENT_FAB_KILL_GRACE_MS = savedGrace;
+    }
   });
 
   it("normal commands are unaffected", T, async () => {
@@ -85,5 +94,11 @@ describe("runShell stops the whole command", () => {
     assert.equal(result.exitCode, 3);
     assert.equal(result.timedOut, false);
     assert.match(result.output, /hello/);
+  });
+
+  it("gives commands no standard input: neither a pipe nor a socket", T, async () => {
+    const { result } = await run(`if [ -p /dev/stdin ] || [ -S /dev/stdin ]; then echo "stdin is not /dev/null"; exit 1; fi; echo ok`, {});
+    assert.equal(result.exitCode, 0, result.output);
+    assert.match(result.output, /ok/);
   });
 });

@@ -100,6 +100,30 @@ describe("local executors with several backends", () => {
     assert.throws(() => pickBackend([fakeBackend("pi")], "kiro"), (err: Error) => err instanceof ModelError && /Unknown agent "kiro" \(available: pi\)/.test(err.message));
     assert.throws(() => pickBackend([], undefined), ModelError);
   });
+
+  it("tries to open the run's sandbox again after opening it failed", async () => {
+    const pi = fakeBackend("pi");
+    let opens = 0;
+    const executors = createLocalExecutors({
+      backends: [pi],
+      sandbox() {
+        opens++;
+        if (opens === 1) return Promise.reject(new Error("sandbox could not be opened"));
+        return {
+          cwd: "/tmp",
+          spawn() {
+            throw new Error("not used by the fake backend");
+          },
+        };
+      },
+    });
+    const base = { runId: "r", nodeId: "n", kind: "agent" as const, cwd: "/tmp", sessionName: "s", onLog: () => {}, onStats: () => {}, onUiRequest: async () => ({}) };
+    await assert.rejects(executors.openSession(base), /sandbox could not be opened/);
+    const session = await executors.openSession(base);
+    await session.close();
+    assert.equal(opens, 2, "the failed open was not cached");
+    assert.equal(pi.opened.length, 1);
+  });
 });
 
 describe("models per agent", () => {
@@ -124,7 +148,17 @@ describe("agent-fab check", () => {
     const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
     const result = spawnSync(process.execPath, [bin, "check", file], { encoding: "utf8" });
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stdout, /error line 1: "a": unknown agent "kiro" \(available: pi, opencode\)/);
+    assert.match(result.stdout, /error line 1: "a": unknown agent "kiro" \(available: pi, opencode, claude\)/);
+  });
+
+  it("accepts agent=claude on a node and on the graph", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-fab-check-"));
+    const file = join(dir, "claude.dot");
+    writeFileSync(file, `digraph W { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=claude] start -> a -> exit }`);
+    const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
+    const result = spawnSync(process.execPath, [bin, "check", file], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /✓ .*claude\.dot/);
   });
 
   it("reports a return_to that is no agent stage", () => {
@@ -139,22 +173,25 @@ describe("agent-fab check", () => {
 });
 
 describe("built-in backends", () => {
-  it("are pi and opencode, the default agent first", () => {
-    assert.deepEqual(createBuiltinBackends({ sessionDir: "/tmp/x" }).map((b) => b.id), ["pi", "opencode"]);
-    assert.deepEqual(createBuiltinBackends({ sessionDir: "/tmp/x", defaultAgent: "opencode" }).map((b) => b.id), ["opencode", "pi"]);
-    assert.throws(() => createBuiltinBackends({ sessionDir: "/tmp/x", defaultAgent: "kiro" }), /Unknown agent "kiro" \(available: pi, opencode\)/);
+  it("are pi, opencode and claude, the default agent first", () => {
+    assert.deepEqual(createBuiltinBackends({ sessionDir: "/tmp/x" }).map((b) => b.id), ["pi", "opencode", "claude"]);
+    assert.deepEqual(createBuiltinBackends({ sessionDir: "/tmp/x", defaultAgent: "opencode" }).map((b) => b.id), ["opencode", "pi", "claude"]);
+    assert.deepEqual(createBuiltinBackends({ sessionDir: "/tmp/x", defaultAgent: "claude" }).map((b) => b.id), ["claude", "pi", "opencode"]);
+    assert.throws(() => createBuiltinBackends({ sessionDir: "/tmp/x", defaultAgent: "kiro" }), /Unknown agent "kiro" \(available: pi, opencode, claude\)/);
   });
 
   it("are what a board runs, with its default agent first", () => {
-    assert.deepEqual(new RunManager({ repo: "/tmp/repo" }).backends.map((b) => b.id), ["pi", "opencode"]);
+    assert.deepEqual(new RunManager({ repo: "/tmp/repo" }).backends.map((b) => b.id), ["pi", "opencode", "claude"]);
     const board = new RunManager({ repo: "/tmp/repo", defaultAgent: "opencode" });
     assert.equal(board.defaultAgent, "opencode");
+    const claude = new RunManager({ repo: "/tmp/repo", defaultAgent: "claude" });
+    assert.equal(claude.defaultAgent, "claude");
   });
 
   it("agent-fab refuses an unknown --agent", () => {
     const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
     const result = spawnSync(process.execPath, [bin, "--agent", "kiro", "status"], { encoding: "utf8" });
     assert.equal(result.status, 2);
-    assert.match(result.stderr, /Unknown agent "kiro" from --agent \(available: pi, opencode\)/);
+    assert.match(result.stderr, /Unknown agent "kiro" from --agent \(available: pi, opencode, claude\)/);
   });
 });

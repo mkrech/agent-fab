@@ -2,7 +2,7 @@
 
 **Your tickets go in. Reviewed, mergeable code comes out. You go to bed.**
 
-agent-fab is a board in the terminal that runs your tickets through workflows powered by a coding agent: [pi](https://pi.dev) or [opencode](https://opencode.ai). Every run gets its own git worktree and its own agent sessions. agent-fab was called pi-fab up to version 0.6. You see each ticket of a feature on a line with its run, step in where a human decision is needed, and merge the result or open it as a PR. Everything else happens without you, also after you close the board: the runs belong to a daemon per repo.
+agent-fab is a board in the terminal that runs your tickets through workflows powered by a coding agent: [pi](https://pi.dev), [opencode](https://opencode.ai) or [Claude Code](https://claude.com/claude-code). Every run gets its own git worktree and its own agent sessions. agent-fab was called pi-fab up to version 0.6. You see each ticket of a feature on a line with its run, step in where a human decision is needed, and merge the result or open it as a PR. Everything else happens without you, also after you close the board: the runs belong to a daemon per repo.
 
 ![agent-fab in Herdr: the list above with an autopilot pass over the tickets of aoc2015, five merged and one running, a pi session below that started it](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.png)
 
@@ -18,6 +18,7 @@ agent-fab is a board in the terminal that runs your tickets through workflows po
 - **Built for unattended operation.** Runs live in a daemon per repo and keep going when you close the board or the terminal. They have time budgets, can be resumed after a restart and are versioned (`v1`, `v2`, …). Status goes to herdr.
 - **Control from pi.** The pi extension lets you check boards, read a run's diff and log, answer gates, start tickets, steer runs and update, resume, deliver, merge, discard or cancel them from inside a pi chat, also while no board is open; it starts the daemon of the repo pi runs in when needed.
 - **Works with opencode too.** Stages can run with [opencode](https://opencode.ai) instead of pi (`agent-fab --agent opencode`, `{ "agent": "opencode" }` in the repo's `.board/config.json`, or `agent=opencode` per node), and the opencode plugin in this package brings the board tools, a status line and `/board` into opencode. See [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md).
+- **Works with Claude Code too.** Stages can run with [Claude Code](https://claude.com/claude-code) (`agent-fab --agent claude`, `{ "agent": "claude" }` in `.board/config.json`, or `agent=claude` per node), through the ACP adapter you install separately. Claude Code can also control the board through the `agent-fab` command, with a text for `CLAUDE.md` and permission rules in [Claude Code](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md).
 
 agent-fab follows the *dark software factory* model: humans own the specs, the gates and the verification, and the factory handles the steps in between.
 
@@ -27,7 +28,7 @@ Workflows are Graphviz DOT graphs whose node shapes and attributes follow the co
 
 ## Quick start
 
-You need macOS or Linux, Node ≥ 26.4, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or [opencode](https://opencode.ai) instead (see [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md)).
+You need macOS or Linux, Node ≥ 26.4, git ≥ 2.38 and a configured [pi](https://pi.dev) (`pi` in PATH), or [opencode](https://opencode.ai) instead, or [Claude Code](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md) (see [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) too).
 
 ```bash
 npm install -g agent-fab           # the agent-fab command
@@ -112,10 +113,12 @@ The default, the one for work where a mistake is expensive, the one for larger w
 | [Backlog](https://github.com/mkrech/agent-fab/blob/main/docs/backlog.md) | ticket format, starting and creating tickets, done tickets, from spec to code |
 | [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, imports, checks, versions and time budget, models, pi resources |
 | [Pull and merge requests](https://github.com/mkrech/agent-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix |
+| [Sandbox](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md) | running runs under srt: setup, closed files and network, what it does not protect against |
 | [Autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md) | working through a feature's tickets unattended on a collection branch |
 | [Command line](https://github.com/mkrech/agent-fab/blob/main/docs/command-line.md) | the board from the shell, for scripts and cron: start tickets, look at runs, merge, answer and more, with exit codes and JSON |
 | [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets, merging, discarding and cancelling runs from a pi chat |
 | [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) | running stages with opencode, and the opencode plugin: board tools, status line and `/board` in opencode |
+| [Claude Code](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md) | running stages with Claude Code: installation, login, models, permissions, limits and cost; controlling the board from Claude Code through `CLAUDE.md` and permission rules |
 | [Development](https://github.com/mkrech/agent-fab/blob/main/docs/development.md) | architecture, tests, source layout |
 | [Decisions](https://github.com/mkrech/agent-fab/blob/main/docs/decisions.md) | where agent-fab differs from Fabro, and why |
 

@@ -8,7 +8,7 @@ if [ -z "$file" ] || [ ! -f "$file" ]; then
   echo "FAIL: ticket not found: $file"
   exit 1
 fi
-tmp=$(mktemp)
+tmp=$(mktemp "${TMPDIR:-/tmp}/agent-fab.XXXXXX")
 # the first Status line, plain or bold (**Status:** x, **Status**: x, Status: x)
 if grep -qiE '^[[:space:]>*_-]*\**status\**[[:space:]]*:' "$file"; then
   awk 'BEGIN { done = 0 }

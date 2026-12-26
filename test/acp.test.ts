@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, describe, it } from "node:test";
 import { type LlmSessionOptions, type LogEntry, ModelError, type RunStats, type UiRequest, type UiResponse } from "../src/engine/types.ts";
-import { AcpSession, acpModelValue, checkAcpModel, createOpencodeBackend } from "../src/exec/acp.ts";
+import { AcpSession, acpModelValue, checkAcpModel, createClaudeBackend, createOpencodeBackend } from "../src/exec/acp.ts";
 
 // A fake ACP agent (protocol version 1) in the manner of `opencode acp`. It logs every message it
 // receives to FAKE_LOG and keeps its sessions in FAKE_STATE, so a second process can resume them.
-// What a prompt does depends on its text: hello, ask, wait, slow, fail, exit; otherwise an echo.
+// What a prompt does depends on its text: hello, ask, wait, slow, fail, exit, exit-child; otherwise an echo.
 const FAKE_AGENT = `#!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const env = process.env;
@@ -18,10 +19,24 @@ const sessions = () => (existsSync(env.FAKE_STATE) ? JSON.parse(readFileSync(env
 const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
 const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
 const chunk = (sessionId, text) => update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-const config = (model = "prov/a", effort = "default") => [
-  { id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: [{ value: "prov/a", name: "A" }, { value: "prov/b", name: "B" }, { value: "other/c", name: "C" }] },
-  { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: effort, options: [{ value: "default", name: "Default" }, { value: "high", name: "High" }] },
+const claude = env.FAKE_CLAUDE === "1";
+const modelValues = claude ? ["default", "opus", "fable", "sonnet", "haiku"] : ["prov/a", "prov/b", "other/c"];
+const effortValues = claude ? ["default", "low", "medium", "high", "xhigh", "max"] : ["default", "high"];
+const modeValues = claude
+  ? ["default", "acceptEdits", "plan", "auto", "bypassPermissions"].filter(
+      (v) => !(env.FAKE_NO_AUTO === "1" && v === "auto") && !(env.FAKE_NO_ACCEPT === "1" && v === "acceptEdits"),
+    )
+  : [];
+const config = (model = currentModel, effort = currentEffort, mode = currentMode) => [
+  ...(env.FAKE_NO_MODEL === "1"
+    ? []
+    : [{ id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: modelValues.map((value) => ({ value, name: value })) }]),
+  { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: effort, options: effortValues.map((value) => ({ value, name: value })) },
+  ...(claude ? [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: mode, options: modeValues.map((value) => ({ value, name: value })) }] : []),
 ];
+let currentModel = env.FAKE_MODEL ?? modelValues[0];
+let currentEffort = "default";
+let currentMode = env.FAKE_MODE ?? (modeValues.includes("auto") ? "auto" : "default");
 log({ start: true, marker: [env.AGENT_FAB, env.PI_FAB ?? null], extra: env.EXTRA });
 let nextRequest = 1000;
 const waiting = new Map(); // our requests to the client
@@ -46,7 +61,10 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       if (msg.method === "session/load") chunk(p.sessionId, "replayed history");
       return ok({ configOptions: config() });
     case "session/set_config_option":
-      return ok({ configOptions: config(p.configId === "model" ? p.value : undefined, p.configId === "effort" ? p.value : undefined) });
+      if (p.configId === "model") currentModel = p.value;
+      if (p.configId === "effort") currentEffort = p.value;
+      if (p.configId === "mode") currentMode = p.value;
+      return ok({ configOptions: config() });
     case "session/delete":
       return ok({});
     case "session/cancel":
@@ -77,8 +95,18 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
         return;
       }
       if (text === "slow") return setTimeout(() => (chunk(s, "slow done"), ok({ stopReason: "end_turn" })), 150);
+      if (text === "switch-model") {
+        currentModel = env.FAKE_SWITCH_MODEL ?? "other/c";
+        update(s, { sessionUpdate: "config_option_update", configOptions: config() });
+        chunk(s, "switched model");
+        return ok({ stopReason: "end_turn" });
+      }
       if (text === "fail") return send({ id: msg.id, error: { code: -32000, message: "403 Forbidden", data: { errorName: "APIError" } } });
       if (text === "exit") process.exit(3);
+      if (text === "exit-child") {
+        spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], { stdio: ["ignore", "inherit", "inherit"] });
+        process.exit(5);
+      }
       if (text === "Reply with exactly: ok" && env.FAKE_CHECK === "fail") return send({ id: msg.id, error: { code: -32000, message: "401 Unauthorized" } });
       chunk(s, "echo: " + text);
       return ok({ stopReason: "end_turn" });
@@ -134,6 +162,26 @@ function harness(extra: Partial<LlmSessionOptions> = {}, env: Record<string, str
 
 const agent = () => ({ id: "fake", command: fakeAgent, args: [] });
 const methods = (h: Harness) => h.received().map((m) => m.method).filter(Boolean);
+const sets = (h: Harness) => h.received().filter((m) => m.method === "session/set_config_option").map((m) => `${m.params!.configId}=${m.params!.value}`);
+const claudeHarness = (extra: Partial<LlmSessionOptions> = {}, env: Record<string, string> = {}, answer: (r: UiRequest) => UiResponse = () => ({ cancelled: true })): Harness =>
+  harness(extra, { FAKE_CLAUDE: "1", ...env }, answer);
+
+async function withProcessEnv(over: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
+  const saved = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(over)) {
+    saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    await fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
 
 describe("AcpSession", () => {
   it("streams text, thinking and tools into the log, reports cost and tokens, and returns the turn's text", T, async () => {
@@ -173,6 +221,37 @@ describe("AcpSession", () => {
     const effort = harness({ thinking: "max" });
     await (await AcpSession.open(agent(), effort.options)).close();
     assert.ok(effort.logs.some((e) => /reasoning effort max not offered/.test(e.text)));
+  });
+
+  it("reports the model as currentValue of the model option: default, named, changed and resumed", T, async () => {
+    const plain = harness();
+    const session = await AcpSession.open(agent(), plain.options);
+    assert.equal(session.model, "prov/a", "the agent's default model");
+    assert.deepEqual(plain.received().filter((m) => m.method === "session/set_config_option"), []);
+    const token = session.resume!;
+    await session.close();
+
+    const named = harness({ provider: "prov", model: "b" });
+    const chosen = await AcpSession.open(agent(), named.options);
+    assert.equal(chosen.model, "prov/b", "the model the agent really switched to");
+    await chosen.close();
+
+    const changing = harness();
+    const live = await AcpSession.open(agent(), changing.options);
+    await live.prompt("switch-model");
+    assert.equal(live.model, "other/c", "a config_option_update reports the new model");
+    await live.close();
+
+    const resumed = harness({ resume: token }, { FAKE_MODEL: "prov/b" });
+    const again = await AcpSession.open(agent(), resumed.options);
+    assert.equal(again.resumed, true);
+    assert.equal(again.model, "prov/b", "a resumed session reports its model too");
+    await again.close();
+
+    const silent = harness({}, { FAKE_NO_MODEL: "1" });
+    const none = await AcpSession.open(agent(), silent.options);
+    assert.equal(none.model, undefined, "an agent without a model option tells nothing");
+    await none.close();
   });
 
   it("turns a permission request into a question and answers with the chosen option", T, async () => {
@@ -258,6 +337,15 @@ describe("AcpSession", () => {
     await session.close();
   });
 
+  it("rejects promptly when the agent exits while a child still keeps its stdout and stderr open", T, async () => {
+    const h = harness();
+    const session = await AcpSession.open(agent(), h.options);
+    const started = Date.now();
+    await assert.rejects(session.prompt("exit-child"), /fake exited during the stage/);
+    assert.ok(Date.now() - started < 2000, `prompt rejected after ${Date.now() - started} ms`);
+    await session.close();
+  });
+
   it("refuses an agent with another protocol version, and one that cannot start", T, async () => {
     await assert.rejects(AcpSession.open(agent(), harness({}, { FAKE_PROTOCOL: "2" }).options), /speaks ACP version 2, agent-fab needs 1/);
     await assert.rejects(AcpSession.open({ id: "gone", command: join(dir, "missing"), args: [] }, harness().options), /gone could not be started/);
@@ -292,11 +380,144 @@ describe("acpModelValue", () => {
     assert.equal(acpModelValue({ model: "m" }, ["x/m", "y/n"]), "x/m");
     assert.equal(acpModelValue({ model: "m" }, ["x/m", "y/m"]), "m", "ambiguous: as written");
     assert.equal(acpModelValue({}, ["x/m"]), undefined);
+    assert.equal(acpModelValue({ provider: "anthropic", model: "opus" }, ["default", "opus"]), "opus", "an agent naming models without a provider accepts the model with provider anthropic");
+    assert.equal(acpModelValue({ provider: "p", model: "m" }, ["p/m", "m"]), "p/m", "a provider-prefixed value wins");
+    assert.equal(acpModelValue({ provider: "p", model: "m" }, ["other/m"]), "p/m", "never takes a model of another provider");
   });
 });
 
 describe("opencode backend", () => {
   it("runs opencode acp, or the command in AGENT_FAB_OPENCODE", () => {
     assert.equal(createOpencodeBackend().id, "opencode");
+  });
+});
+
+describe("claude backend", () => {
+  it("runs claude-agent-acp, or the command in AGENT_FAB_CLAUDE, and says how to install it when missing", T, async () => {
+    assert.equal(createClaudeBackend().id, "claude");
+    const binDir = mkdtempSync(join(dir, "claude-bin-"));
+    const command = join(binDir, "claude-agent-acp");
+    writeFileSync(command, readFileSync(fakeAgent), { mode: 0o755 });
+    chmodSync(command, 0o755);
+    const h = claudeHarness();
+    await withProcessEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}`, AGENT_FAB_CLAUDE: undefined }, async () => {
+      const session = await createClaudeBackend().openSession(h.options);
+      await session.close();
+    });
+    assert.ok(methods(h).includes("initialize"), "the default command is claude-agent-acp");
+
+    const named = claudeHarness();
+    await withProcessEnv({ AGENT_FAB_CLAUDE: fakeAgent }, async () => {
+      const session = await createClaudeBackend().openSession(named.options);
+      await session.close();
+    });
+    assert.ok(methods(named).includes("initialize"), "AGENT_FAB_CLAUDE names another command");
+
+    const missing = claudeHarness();
+    await assert.rejects(
+      createClaudeBackend(join(dir, "missing-claude-agent-acp")).openSession(missing.options),
+      (err: Error) =>
+        err.message.includes("claude could not be started") &&
+        err.message.includes("npm install -g @agentclientprotocol/claude-agent-acp") &&
+        err.message.includes("AGENT_FAB_CLAUDE"),
+    );
+  });
+
+  it("takes model opus with provider anthropic and without one, and lists the offered models for an unknown one", T, async () => {
+    for (const ref of [{ model: "opus" }, { provider: "anthropic", model: "opus" }]) {
+      const h = claudeHarness(ref);
+      const session = await createClaudeBackend(fakeAgent).openSession(h.options);
+      assert.equal(session.model, "opus", `model opus for ${JSON.stringify(ref)}`);
+      assert.ok(sets(h).includes("model=opus"));
+      await session.close();
+    }
+    const unknown = claudeHarness({ model: "nope" });
+    await assert.rejects(
+      createClaudeBackend(fakeAgent).openSession(unknown.options),
+      (err: Error) =>
+        err instanceof ModelError &&
+        err.message === "claude does not know the model nope (offered: default, opus, fable, sonnet, haiku)",
+    );
+    const unknownWithProvider = claudeHarness({ provider: "anthropic", model: "nope" });
+    await assert.rejects(
+      createClaudeBackend(fakeAgent).openSession(unknownWithProvider.options),
+      (err: Error) =>
+        err instanceof ModelError &&
+        err.message === "claude does not know the model anthropic/nope (offered: default, opus, fable, sonnet, haiku)",
+    );
+  });
+
+  it("sets the permission mode itself: auto, or acceptEdits where auto is not offered, never bypassPermissions, and the log names it", T, async () => {
+    const auto = claudeHarness();
+    await (await createClaudeBackend(fakeAgent).openSession(auto.options)).close();
+    assert.ok(sets(auto).includes("mode=auto"));
+    assert.ok(auto.logs.some((e) => e.kind === "info" && /permission mode auto/.test(e.text)));
+    assert.ok(!sets(auto).some((s) => s.includes("bypassPermissions")));
+
+    const noAuto = claudeHarness({}, { FAKE_NO_AUTO: "1", FAKE_MODE: "bypassPermissions" });
+    await (await createClaudeBackend(fakeAgent).openSession(noAuto.options)).close();
+    assert.ok(sets(noAuto).includes("mode=acceptEdits"));
+    assert.ok(noAuto.logs.some((e) => e.kind === "info" && /permission mode acceptEdits/.test(e.text)));
+    assert.ok(!sets(noAuto).some((s) => s.includes("bypassPermissions")));
+
+    const neither = claudeHarness({}, { FAKE_NO_AUTO: "1", FAKE_NO_ACCEPT: "1" });
+    await (await createClaudeBackend(fakeAgent).openSession(neither.options)).close();
+    assert.ok(!sets(neither).some((s) => s.startsWith("mode=")), "never sets a mode it may not set");
+  });
+
+  it("turns what Claude still asks for into a question on the board", T, async () => {
+    const h = claudeHarness({}, {}, (r) => ({ value: r.options![0] }));
+    const session = await createClaudeBackend(fakeAgent).openSession(h.options);
+    assert.equal((await session.prompt("ask")).text, "chose once");
+    assert.deepEqual(h.asked.map((r) => [r.method, r.title, r.options]), [["select", "Allow: edit a.txt", ["Allow once", "Reject"]]]);
+    await session.close();
+  });
+
+  it("continues threads after a restart, and steering and cancelling work", T, async () => {
+    const backend = createClaudeBackend(fakeAgent);
+    const first = await backend.openSession(claudeHarness().options);
+    const token = first.resume!;
+    assert.ok(token.startsWith("ses_"));
+    await first.close();
+
+    const h = claudeHarness({ resume: token, used: { tokens: 250, cost: 0.2 } });
+    const again = await backend.openSession(h.options);
+    assert.equal(again.resumed, true);
+    assert.equal(again.resume, token);
+    assert.ok(methods(h).includes("session/resume") && !methods(h).includes("session/new"));
+    assert.deepEqual(await again.prompt("hello"), { text: "Hi there", aborted: false });
+    assert.deepEqual(h.stats.at(-1), { tokens: 350, cost: 0.5 });
+    await again.close();
+
+    const steering = await backend.openSession(claudeHarness().options);
+    const pending = steering.prompt("wait");
+    await new Promise((r) => setTimeout(r, 100));
+    await steering.steer("change course");
+    assert.deepEqual(await pending, { text: "echo: change course", aborted: false });
+    const slow = steering.prompt("slow");
+    await steering.followUp("and then");
+    assert.deepEqual(await slow, { text: "echo: and then", aborted: false });
+    const waiting = steering.prompt("wait");
+    await new Promise((r) => setTimeout(r, 100));
+    await steering.abort();
+    assert.deepEqual(await waiting, { text: "", aborted: true });
+    await steering.close();
+  });
+
+  it("checks a Claude model through the backend, setting the permission mode and removing its session", T, async () => {
+    const logFile = join(dir, "claude-model-check.jsonl");
+    await withProcessEnv(
+      { FAKE_CLAUDE: "1", FAKE_LOG: logFile, FAKE_STATE: join(dir, "claude-model-check-sessions.json"), FAKE_MODEL: undefined, FAKE_NO_AUTO: undefined, FAKE_NO_ACCEPT: undefined, FAKE_MODE: undefined },
+      async () => {
+        await createClaudeBackend(fakeAgent).checkModel!({ provider: "anthropic", model: "opus" }, dir);
+      },
+    );
+    const received = readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> });
+    const configured = received
+      .filter((m) => m.method === "session/set_config_option")
+      .map((m) => `${String(m.params!.configId)}=${String(m.params!.value)}`);
+    assert.ok(configured.includes("model=opus"));
+    assert.ok(configured.includes("mode=auto"));
+    assert.ok(received.some((m) => m.method === "session/delete"));
   });
 });

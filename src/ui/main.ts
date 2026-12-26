@@ -8,6 +8,7 @@ import { Backlog } from "../board/backlog.ts";
 import { BOARD_DIR } from "../board/manager.ts";
 import { RemoteBoard } from "../control/remote-board.ts";
 import type { UiSetup } from "../ui-process.ts";
+import { CURRENT } from "../version.ts";
 import { mountScreen } from "./screen.ts";
 
 const setup = JSON.parse(process.argv[2] ?? "{}") as Partial<UiSetup>;
@@ -17,7 +18,7 @@ if (!setup.socket) {
 }
 
 // the autopilot lives in a daemon: the demo board has none
-const remote = await RemoteBoard.connect(setup.socket, { autopilot: setup.daemon === true }).catch((err: Error) => {
+const remote = await RemoteBoard.connect(setup.socket, { version: CURRENT, autopilot: setup.daemon === true }).catch((err: Error) => {
   console.error(`agent-fab: ${err.message}`);
   process.exit(1);
 });

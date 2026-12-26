@@ -2,12 +2,11 @@
 // A custom client instead of the exported RpcClient: that one starts `node dist/cli.js`, we start the
 // installed `pi` binary and additionally need the extension UI dialogs.
 
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { type LlmResult, type LlmSession, type LlmSessionOptions, ModelError, type RunStats, type UiRequest } from "../engine/types.ts";
-import { stopProcessGroup } from "./process-group.ts";
-import { FAB_MARKER, cleanEnv, fabEnv } from "../env.ts";
+import { FAB_MARKER, fabEnv } from "../env.ts";
+import { noneProvider, type Sandbox, type SandboxProcess } from "./sandbox.ts";
 
 export interface PiRpcOptions {
   /** pi command, default "pi" (override with AGENT_FAB_PI) */
@@ -15,6 +14,12 @@ export interface PiRpcOptions {
   cwd: string;
   args: string[];
   env?: Record<string, string>;
+  /** Agent backend id passed to the sandbox; default pi */
+  agent?: string;
+  /** The run's sandbox; default: the none provider at cwd */
+  sandbox?: Sandbox;
+  /** A host the sandbox refused (host and port) */
+  onRefusedHost?: (host: string, port: number) => void;
 }
 
 type Json = Record<string, unknown>;
@@ -44,7 +49,7 @@ function attachLineReader(stream: NodeJS.ReadableStream, onLine: (line: string) 
 }
 
 export class PiRpcProcess {
-  private child: ChildProcessWithoutNullStreams | undefined;
+  private proc: SandboxProcess | undefined;
   private readonly pending = new Map<string, Pending>();
   private readonly listeners = new Set<(event: Json) => void>();
   private nextId = 0;
@@ -57,40 +62,48 @@ export class PiRpcProcess {
     this.options = options;
   }
 
-  start(): Promise<void> {
+  async start(): Promise<void> {
     const command = this.options.command ?? fabEnv("PI") ?? "pi";
-    const child = spawn(command, ["--mode", "rpc", ...this.options.args], {
-      cwd: this.options.cwd,
+    const sandbox = this.options.sandbox ?? (await noneProvider.open({ id: "pi", worktree: this.options.cwd }));
+    const proc = sandbox.spawn(command, ["--mode", "rpc", ...this.options.args], {
       // the marker last: it cannot be overridden (same order as for commands in local.ts)
-      env: cleanEnv({ ...process.env, ...this.options.env, ...FAB_MARKER }),
-      stdio: ["pipe", "pipe", "pipe"],
-      // own process group, so stop() also ends what pi's tools started (dev servers, watchers)
-      detached: true,
+      env: { ...this.options.env, ...FAB_MARKER },
+      agent: this.options.agent ?? "pi",
+      ...(this.options.onRefusedHost ? { onRefusedHost: this.options.onRefusedHost } : {}),
     });
-    this.child = child;
-    child.stderr.on("data", (d: Buffer) => {
+    this.proc = proc;
+    proc.stderr.on("data", (d: Buffer) => {
       this.stderr = (this.stderr + d.toString()).slice(-8000);
     });
-    attachLineReader(child.stdout, (line) => this.handleLine(line));
-    child.stdin.on("error", () => {});
+    attachLineReader(proc.stdout, (line) => this.handleLine(line));
+    proc.stdin?.on("error", () => {});
 
     return new Promise((resolve, reject) => {
       let settled = false;
-      child.once("error", (err) => {
-        this.exitError = new Error(`pi could not be started (${command}): ${err.message}`);
-        this.rejectAll(this.exitError);
+      const fail = (err: Error) => {
+        if (this.exitError) return;
+        this.exitError = err;
+        this.rejectAll(err);
         if (!settled) {
           settled = true;
-          reject(this.exitError);
+          reject(err);
         }
+      };
+      void (proc.started ?? Promise.resolve<{ error?: Error }>({})).then(({ error }) => {
+        if (error) fail(new Error(`pi could not be started (${command}): ${error.message}`));
       });
-      child.once("exit", (code, signal) => {
-        this.exitError = new Error(`pi exited (code ${code ?? "–"}${signal ? `, ${signal}` : ""})${this.stderr ? `: ${this.stderr.trim().slice(-500)}` : ""}`);
-        this.rejectAll(this.exitError);
+      void (proc.exited ?? proc.exit).then(({ code, signal, error }) => {
+        if (error) {
+          fail(new Error(`pi could not be started (${command}): ${error.message}`));
+          return;
+        }
+        const err = new Error(`pi exited (code ${code ?? "–"}${signal ? `, ${signal}` : ""})${this.stderr ? `: ${this.stderr.trim().slice(-500)}` : ""}`);
+        this.exitError = err;
+        this.rejectAll(err);
         for (const l of this.listeners) l({ type: "__exit" });
         if (!settled) {
           settled = true;
-          reject(this.exitError);
+          reject(err);
         }
       });
       // pi is ready as soon as it answers a command
@@ -118,12 +131,13 @@ export class PiRpcProcess {
 
   send(command: Json): Promise<Json> {
     if (this.exitError) return Promise.reject(this.exitError);
-    const child = this.child;
-    if (!child) return Promise.reject(new Error("pi is not running"));
+    const proc = this.proc;
+    const stdin = proc?.stdin;
+    if (!proc || !stdin) return Promise.reject(new Error("pi is not running"));
     const id = `b${++this.nextId}`;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
+      stdin.write(`${JSON.stringify({ ...command, id })}\n`);
     });
   }
 
@@ -138,7 +152,7 @@ export class PiRpcProcess {
    * stage or run ends and on cancel; background processes of a session do not outlive it.
    */
   async stop(): Promise<void> {
-    if (this.child) await stopProcessGroup(this.child);
+    if (this.proc) await this.proc.stop();
   }
 
   private handleLine(line: string): void {
@@ -178,7 +192,7 @@ export class PiRpcProcess {
       ...(typeof record.prefill === "string" ? { prefill: record.prefill } : {}),
     };
     const reply = (payload: Record<string, unknown>) => {
-      this.child?.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id, ...payload })}\n`);
+      this.proc?.stdin?.write(`${JSON.stringify({ type: "extension_ui_response", id, ...payload })}\n`);
     };
     if (!this.onUiRequest) {
       reply({ cancelled: true });
@@ -205,6 +219,19 @@ function resultText(result: unknown): string {
   return content.filter((c) => c.type === "text" && c.text).map((c) => c.text).join("\n");
 }
 
+/** The model as pi names it: provider/model from the Model object of get_state */
+export function piModelName(model: unknown): string | undefined {
+  if (typeof model === "string") return model.trim() || undefined;
+  if (!model || typeof model !== "object") return undefined;
+  const m = model as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value.trim() : undefined);
+  const id = text(m.id) ?? text(m.model) ?? text(m.modelId);
+  if (!id) return undefined;
+  const provider = text(m.provider) ?? text(m.providerId) ?? text(m.providerID);
+  if (!provider || id.startsWith(`${provider}/`)) return id;
+  return `${provider}/${id}`;
+}
+
 /** A pi session for an agent or prompt node (or a whole thread) */
 export class PiSession implements LlmSession {
   private readonly proc: PiRpcProcess;
@@ -214,14 +241,16 @@ export class PiSession implements LlmSession {
   resume: string | undefined;
   resumed = false;
   settings: string | undefined;
+  /** The model pi currently uses, as get_state reports it */
+  model: string | undefined;
 
   private constructor(proc: PiRpcProcess, options: LlmSessionOptions) {
     this.proc = proc;
     this.options = options;
   }
 
-  /** extraArgs: pi arguments for extensions, skills and MCP (see workflow/pi-resources.ts) */
-  static async open(options: LlmSessionOptions, sessionDir: string, command?: string, extraArgs: string[] = []): Promise<PiSession> {
+  /** extraArgs: pi arguments for extensions, skills and MCP (see workflow/pi-resources.ts); sandbox: default none at cwd */
+  static async open(options: LlmSessionOptions, sessionDir: string, command?: string, extraArgs: string[] = [], sandbox?: Sandbox): Promise<PiSession> {
     const resume = options.resume && existsSync(options.resume) ? options.resume : undefined;
     const args = ["--session-dir", sessionDir, "--name", options.sessionName];
     if (resume) args.push("--session", resume);
@@ -230,19 +259,33 @@ export class PiSession implements LlmSession {
     if (options.model) args.push("--model", options.model);
     if (options.thinking) args.push("--thinking", options.thinking);
     args.push(...extraArgs);
-    const proc = new PiRpcProcess({ cwd: options.cwd, args, ...(options.env ? { env: options.env } : {}), ...(command ? { command } : {}) });
+    const resolved = sandbox ?? (await noneProvider.open({ id: options.runId, worktree: options.cwd }));
+    const proc = new PiRpcProcess({
+      cwd: options.cwd,
+      args,
+      ...(options.env ? { env: options.env } : {}),
+      ...(command ? { command } : {}),
+      ...(options.onRefusedHost ? { onRefusedHost: options.onRefusedHost } : {}),
+      sandbox: resolved,
+    });
     proc.onUiRequest = async (req) => ({ ...(await options.onUiRequest(req)) });
     await proc.start();
     const session = new PiSession(proc, options);
     proc.onEvent((event) => session.handleEvent(event));
-    try {
-      const state = (await proc.request({ type: "get_state" })) as { sessionFile?: string } | undefined;
-      if (typeof state?.sessionFile === "string") session.resume = state.sessionFile;
-    } catch {
-      // without a session file the thread just cannot be resumed
-    }
+    await session.refreshModel();
     session.resumed = resume !== undefined && session.resume !== undefined;
     return session;
+  }
+
+  /** Ask pi which model it uses (get_state); also keeps the session file for resuming */
+  async refreshModel(): Promise<void> {
+    try {
+      const state = (await this.proc.request({ type: "get_state" })) as { sessionFile?: string; model?: unknown } | undefined;
+      if (typeof state?.sessionFile === "string") this.resume = state.sessionFile;
+      this.model = piModelName(state?.model);
+    } catch {
+      // without a state the thread just cannot be resumed and the model is unknown; both optional
+    }
   }
 
   private handleEvent(event: Json): void {

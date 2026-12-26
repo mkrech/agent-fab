@@ -67,7 +67,10 @@ for n in $(printf '%s\n' "$text" | grep -oE '\[[0-9]+\]' | tr -d '[]' | sort -un
   printf '%s\n' "$sources" | grep -q "^\[$n\]" || fail "[$n] is used in the text but is not under \"## Sources\""
 done
 
-codes=$(mktemp)
+codes=$(mktemp "${TMPDIR:-/tmp}/agent-fab.XXXXXX")
+headers=$(mktemp "${TMPDIR:-/tmp}/agent-fab.XXXXXX")
+body=$(mktemp "${TMPDIR:-/tmp}/agent-fab.XXXXXX")
+curlerr=$(mktemp "${TMPDIR:-/tmp}/agent-fab.XXXXXX")
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   n=$(printf '%s' "$line" | sed -E 's/^\[([0-9]+)\].*/\1/')
@@ -78,17 +81,35 @@ while IFS= read -r line; do
   case "$rest" in
     http://* | https://*)
       url=$(printf '%s' "$rest" | sed -E 's/[[:space:]].*//; s/[.,;:]+$//')
-      code=$(curl -sL -o /dev/null -w '%{http_code}' --proto '=http,https' --max-time 25 -A 'Mozilla/5.0 (compatible; link check)' "$url")
+      : >"$headers"
+      : >"$body"
+      : >"$curlerr"
+      code=$(curl -sSL -D "$headers" -o "$body" -w '%{http_code}' --proto '=http,https' --max-time 25 -A 'Mozilla/5.0 (compatible; link check)' "$url" 2>"$curlerr")
       rc=$?
-      case "$rc:$code" in
-        *:2* | 0:3*) echo online >>"$codes" ;;
-        0:404 | 0:410) echo online >>"$codes"; fail "source [$n] does not exist ($code): $url (write brackets in a link as %28 and %29)" ;;
-        6:*) echo "nohost $n $url" >>"$codes" ;;
-        *)
-          [ "$code" = 000 ] || echo online >>"$codes"
-          echo "not checkable (HTTP $code, curl $rc), left to the review: [$n] $url"
-          ;;
-      esac
+      # A sandbox proxy answers a host it refuses with 403 (or a refused CONNECT); a refused
+      # host is not a page that exists, and this script cannot check whether the host exists.
+      refused=0
+      if grep -qiE '^x-proxy-error:[[:space:]]*(blocked-by-allowlist|blocked-by-sandbox-runtime|host_not_allowed|address_not_allowed)' "$headers" ||
+        grep -q 'Connection blocked by network allowlist' "$body" ||
+        grep -qiE 'CONNECT tunnel failed, response 403|HTTP code 403 from proxy|blocked-by-allowlist|host is not on the allow list|Connection blocked to ' "$curlerr"; then
+        refused=1
+      fi
+      if [ "$refused" = 0 ] && [ -n "${AGENT_FAB_SANDBOX_PROCESS:-}" ] && [ "$code" = 403 ]; then
+        refused=1
+      fi
+      if [ "$refused" = 1 ]; then
+        echo "not checkable (refused by the sandbox), cannot check whether the host exists, left to the review: [$n] $url"
+      else
+        case "$rc:$code" in
+          *:2* | 0:3*) echo online >>"$codes" ;;
+          0:404 | 0:410) echo online >>"$codes"; fail "source [$n] does not exist ($code): $url (write brackets in a link as %28 and %29)" ;;
+          6:*) echo "nohost $n $url" >>"$codes" ;;
+          *)
+            [ "$code" = 000 ] || echo online >>"$codes"
+            echo "not checkable (HTTP $code, curl $rc), left to the review: [$n] $url"
+            ;;
+        esac
+      fi
       ;;
     "file "*)
       # up to the dash before the explanation, so that a name may have blanks
@@ -112,7 +133,7 @@ LIST
     echo "not checkable, no host could be found (offline?): $(grep -c '^nohost' "$codes") link(s), left to the review"
   fi
 fi
-rm -f "$codes"
+rm -f "$codes" "$headers" "$body" "$curlerr"
 
 [ "$bad" = 0 ] || exit 1
 echo "$doc: sections, $(printf '%s\n' "$sources" | wc -l | tr -d ' ') source(s) and changed files are fine"

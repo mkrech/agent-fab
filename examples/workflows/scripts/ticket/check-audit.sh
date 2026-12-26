@@ -17,7 +17,7 @@ if [ ! -f "$audit" ]; then
   echo "FAIL: the audit is missing: $audit"
   exit 1
 fi
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-fab.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 # only the audit, the ticket, and new tickets next to it
