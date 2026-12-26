@@ -2,7 +2,7 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
-## [Unreleased]
+## [0.20.0] - 2026-12-26
 
 - Fixed: `.board/config.json` `sandboxRead` refuses the main checkout as a whole, a folder that contains it and its `.board` folder (a single file or folder in the main checkout stays allowed), also when a path is written in another letter case on macOS such as `~/.SSH`; a run whose attached update or delivery uses opencode says in its log that opencode reaches every server on this machine; and `docs/getting-started.md` and `docs/sandbox.md` describe the listed and model hosts, opencode's local binding and what `sandboxRead` refuses
 - Added: `docs/claude-code.md` describes how Claude Code controls the board through the `agent-fab` command without a plugin: a text to copy into a repo's `CLAUDE.md` with the commands that only show something and those that change something, `--dry-run` before `--yes`, an example of permission rules that lets the showing commands through and asks for the others, why not to allow `agent-fab` as a whole, and what is missing compared with the plugins (the status line and the message about a new question)
