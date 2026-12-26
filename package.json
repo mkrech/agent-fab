@@ -1,7 +1,7 @@
 {
   "name": "agent-fab",
-  "version": "0.19.1",
-  "description": "Terminal board that runs your tickets through coding-agent workflows (pi, opencode): worktrees, human gates, PRs",
+  "version": "0.20.0",
+  "description": "Terminal board that runs your tickets through coding-agent workflows (pi, opencode, Claude Code): worktrees, human gates, PRs",
   "keywords": [
     "pi-package",
     "pi",

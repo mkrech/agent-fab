@@ -22,6 +22,8 @@ For a repo that always runs with Claude Code, put `{ "agent": "claude" }` in `.b
 
 Before runs start, the board checks each Claude model once with a tiny prompt, as for pi and opencode. `AGENT_FAB_ACP_TRACE=<file>` writes every message between agent-fab and the adapter to a file.
 
+Claude Code as an agent is new and little tried so far. It is not supported in a [sandbox](sandbox.md) yet: with `"sandbox": "srt"` its settings and login are not there and its model cannot be reached. Run it with `"sandbox": "none"`.
+
 ## Models
 
 The adapter offers the models `default`, `opus`, `fable`, `sonnet` and `haiku`; without a model in the workflow it runs its default (`default`). Set one with `model="opus"`, or with `provider="anthropic", model="opus"`: the adapter names its models without a provider, so both work. A model the adapter does not offer fails with an error that lists the offered ones. `reasoning_effort` takes one of the adapter's levels: `default`, `low`, `medium`, `high`, `xhigh` or `max`; one the model does not offer is ignored and the log says so.
