@@ -16,6 +16,7 @@ import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors } from "../src/engine/types.ts";
 import { commitAll, headCommit } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
+import { CURRENT, VERSION, formatVersion } from "../src/version.ts";
 import { SHORT_TMP } from "./short-tmp.ts";
 
 const roots: string[] = [];
@@ -70,6 +71,7 @@ async function board(work: () => Promise<void> = async () => {}) {
     async openSession() {
       const { promise: aborted, resolve: abort } = Promise.withResolvers<true>();
       return {
+        model: "prov/test",
         async prompt() { return { text: "done", aborted: (await Promise.race([work(), aborted])) === true }; },
         async steer(text: string) { told.push(text); },
         async followUp() {}, async abort() { abort(true); }, async close() {},
@@ -342,11 +344,74 @@ describe("agent-fab status, log, diff and watch", () => {
     const { run, id, repo } = await finished();
     const text = await run("status");
     assert.equal(text.code, EXIT.ok);
-    assert.match(text.out, new RegExp(`^agent-fab \\S+ daemon for ${repo}, PID ${process.pid}, `));
+    const label = formatVersion(CURRENT.version, CURRENT.commit).replace(/[().+]/g, "\\$&");
+    assert.match(text.out, new RegExp(`^agent-fab ${label} daemon for ${repo}, PID ${process.pid}, `));
     assert.match(text.out, new RegExp(`^  ${id}  succeeded   `, "m"));
+    assert.match(text.out, /prov\/test/, "the status line names the model");
     const { format, boards } = JSON.parse((await run("status", "--json")).out) as Shown;
     assert.equal(format, JSON_FORMAT);
     assert.deepEqual(boards.map((b) => [b.name, b.info.repo, b.runs.map((r) => r.id), b.autopilot]), [["app", repo, [id], []]]);
+    assert.equal(boards[0]!.info.version, VERSION, "the version field stays the number");
+    assert.equal(boards[0]!.info.version, CURRENT.version);
+    assert.equal(boards[0]!.info.commit, CURRENT.commit);
+    assert.equal(boards[0]!.runs[0]!.model, "prov/test", "status --json has the model");
+  });
+
+  it("prints the version with --version and -v, without a repo and without starting a daemon", () => {
+    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-version-")));
+    roots.push(root);
+    const sockets = join(root, "s");
+    const env = { ...process.env, AGENT_FAB_SOCKET_DIR: sockets };
+    for (const flag of ["--version", "-v"]) {
+      const result = spawnSync(process.execPath, [BIN, flag], { cwd: root, encoding: "utf8", env });
+      assert.equal(result.status, EXIT.ok, result.stderr);
+      assert.equal(result.stdout.trim(), formatVersion(CURRENT.version, CURRENT.commit));
+      assert.equal(existsSync(join(root, ".board")), false, "no daemon or repo state was created");
+    }
+  });
+
+  it("refuses a daemon with another commit of the same version, naming both, but status still shows it", async () => {
+    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-version-")));
+    roots.push(root);
+    const repo = join(root, "app");
+    mkdirSync(repo, { recursive: true });
+    const dir = join(root, "s");
+    const remoteCommit = "aaaaaaa";
+    const localCommit = "bbbbbbb";
+    const server = await startControlServer(new RunManager({ repo, noGit: true }), {
+      path: socketPath(repo, dir),
+      version: { version: VERSION, commit: remoteCommit },
+      daemon: { onShutdown: () => {} },
+    });
+    try {
+      const out: string[] = [];
+      const err: string[] = [];
+      const command = parseCli(["tickets", "--repo", repo]) as never;
+      await assert.rejects(
+        runCli(command, {
+          connect: () => BoardClient.connect(server.path),
+          io: { out: (t) => void out.push(t), err: (t) => void err.push(t) },
+          localVersion: { version: VERSION, commit: localCommit },
+        }),
+        (e: Error) =>
+          e.message.includes(formatVersion(VERSION, remoteCommit)) &&
+          e.message.includes(formatVersion(VERSION, localCommit)) &&
+          /agent-fab stop/.test(e.message),
+      );
+      const statusOut: string[] = [];
+      const code = await runView(parseCli(["status", "--repo", repo]) as never, {
+        io: { out: (t: string) => void statusOut.push(t), err: () => {} },
+        repo,
+        dir,
+        localVersion: { version: VERSION, commit: localCommit },
+      });
+      assert.equal(code, EXIT.ok);
+      const text = statusOut.join("\n");
+      assert.match(text, new RegExp(`^agent-fab ${formatVersion(VERSION, remoteCommit).replace(/[().+]/g, "\\$&")} daemon for `, "m"));
+      assert.match(text, new RegExp(`this agent-fab is ${formatVersion(VERSION, localCommit).replace(/[().+]/g, "\\$&")}`));
+    } finally {
+      await server.close();
+    }
   });
 
   it("shows every board with --all, and names them apart", async () => {
@@ -401,11 +466,12 @@ describe("agent-fab status, log, diff and watch", () => {
     const { run, id } = await finished();
     const text = await run("log", `#${id}`);
     assert.equal(text.code, EXIT.ok);
-    assert.match(text.out, /Stages \(\d+\):[\s\S]*✓ work[\s\S]*Last agent response \(work\):\ndone/);
+    assert.match(text.out, /Stages \(\d+\):[\s\S]*✓ work[\s\S]*prov\/test[\s\S]*Last agent response \(work\):\ndone/);
     assert.match((await run("log", id, "--stages", "1")).out, /Stages \(the last 1 of \d+\):/);
     const details = JSON.parse((await run("log", id, "--json")).out) as RunDetails;
     assert.equal(details.run.id, id);
-    assert.ok(details.history.some((s) => s.nodeId === "work"));
+    assert.equal(details.run.model, "prov/test", "log --json has the run's latest model");
+    assert.equal(details.history.find((s) => s.nodeId === "work")?.model, "prov/test", "log --json has each stage's model");
     await assert.rejects(run("log", "nope"), /nope not found/);
   });
 

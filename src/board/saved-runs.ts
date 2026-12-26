@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { workedMs } from "../engine/runner.ts";
 import type { LogEntry, RunState, RunStats } from "../engine/types.ts";
+import { sandboxOf } from "../engine/state.ts";
 import type { AutoPass } from "./auto.ts";
 import { joinLogEntries } from "./board.ts";
 import { logFileOf, readLogFile } from "./log-file.ts";
@@ -29,7 +30,9 @@ function savedIds(dir: string): string[] {
 export function readSavedRun(repo: string, id: string): RunState | undefined {
   try {
     const run = JSON.parse(readFileSync(join(runsDir(repo), `${id}.json`), "utf8")) as RunState;
-    return Array.isArray(run.history) ? run : undefined;
+    if (!Array.isArray(run.history)) return undefined;
+    run.sandbox = sandboxOf(run);
+    return run;
   } catch {
     return undefined;
   }

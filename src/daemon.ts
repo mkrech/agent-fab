@@ -9,8 +9,10 @@ import { fabEnv } from "./env.ts";
 import { Backlog } from "./board/backlog.ts";
 import { cleanupLogs } from "./board/log-file.ts";
 import { RunManager } from "./board/manager.ts";
+import type { SandboxProvider } from "./exec/sandbox.ts";
 import { type ControlServer, startControlServer } from "./control/server.ts";
 import type { LockInfo } from "./board/lock.ts";
+import type { VersionInfo } from "./version.ts";
 
 export const DEFAULT_IDLE_MS = 10 * 60_000;
 const IDLE_CHECK_MS = 30_000;
@@ -21,12 +23,20 @@ export interface DaemonOptions {
   /** Default agent (--agent) */
   agent?: string;
   worktreeDir?: string;
+  /** Sandbox provider name for new runs; default from the main checkout's .board/config.json, else none */
+  sandbox?: string;
+  /** Sandbox provider for new runs (tests/custom); overrides sandbox and the config */
+  sandboxProvider?: SandboxProvider;
+  /** Sandbox providers the daemon knows, e.g. for resumed runs (tests/custom) */
+  sandboxProviders?: readonly SandboxProvider[];
   /** Stop after this long without an active run and without a connected TUI; 0 = never */
   idleMs?: number;
   /** Socket path (tests); default: the repo's socket in ~/.agent-fab/boards */
   socket?: string;
   /** A RunManager to serve (tests); default: one for repo with the real executors */
   manager?: RunManager;
+  /** Version reported in hello (tests); default the package's own */
+  version?: VersionInfo;
   log?: (message: string) => void;
 }
 
@@ -100,6 +110,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(options.piCommand ? { piCommand: options.piCommand } : {}),
       ...(options.agent ? { defaultAgent: options.agent } : {}),
       ...(options.worktreeDir ? { worktreeDir: options.worktreeDir } : {}),
+      ...(options.sandbox !== undefined ? { sandbox: options.sandbox } : {}),
+      ...(options.sandboxProvider ? { sandboxProvider: options.sandboxProvider } : {}),
+      ...(options.sandboxProviders ? { sandboxProviders: options.sandboxProviders } : {}),
     });
   manager.setLog(log);
   const tookOver = manager.lock();
@@ -136,6 +149,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       backlog,
       auto,
       ...(options.socket ? { path: options.socket } : {}),
+      ...(options.version ? { version: options.version } : {}),
       daemon: { onShutdown: () => void stop("agent-fab stop") },
     });
   } catch (err) {

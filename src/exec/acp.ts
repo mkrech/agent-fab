@@ -1,20 +1,21 @@
 // Agent backends over the Agent Client Protocol (ACP, protocol version 1: JSON-RPC 2.0 as JSON
 // lines over stdio, https://agentclientprotocol.com). One agent process per session, like pi.
-// opencode is one: `opencode acp` (see createOpencodeBackend).
+// opencode (`opencode acp`, see createOpencodeBackend) and Claude Code (`claude-agent-acp`, see
+// createClaudeBackend) are ACP agents.
 //
 // agent-fab offers the agent no file system or terminal (the agent uses its own tools in the
 // worktree). Permission requests become questions on the board. ACP cannot add a message to a
 // running turn, so steer cancels the turn and sends the text as the next prompt; followUp sends
 // it after the turn.
 
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { type AgentBackend, type LlmResult, type LlmSession, type LlmSessionOptions, ModelError, type RunStats } from "../engine/types.ts";
 import type { ModelRef } from "../workflow/models.ts";
 import { VERSION } from "../version.ts";
-import { stopProcessGroup } from "./process-group.ts";
-import { FAB_MARKER, cleanEnv, fabEnv } from "../env.ts";
+import { FAB_MARKER, fabEnv } from "../env.ts";
+import { opencodeSandboxNetwork, opencodeSandboxRead, prepareOpencodeHome } from "./agent-sandbox.ts";
+import { noneProvider, type Sandbox, type SandboxNetworkRules, type SandboxProcess } from "./sandbox.ts";
 
 const PROTOCOL_VERSION = 1;
 
@@ -37,6 +38,13 @@ export interface AcpAgentOptions {
   /** Command and arguments that start the agent in ACP mode, e.g. opencode acp */
   command: string;
   args: string[];
+  /**
+   * Set the agent's permission mode itself: `auto`, or `acceptEdits` where `auto` is not offered.
+   * `bypassPermissions` is never set. The log names the mode.
+   */
+  permissionMode?: boolean;
+  /** Appended to a start error when the command was not found, e.g. how to install it */
+  installHint?: string;
 }
 
 /** JSON-RPC error of the agent; data carries details such as opencode's errorName */
@@ -52,7 +60,7 @@ class RpcError extends Error {
 
 /** A running agent: JSON-RPC requests both ways and notifications */
 class AcpConnection {
-  private child: ChildProcessWithoutNullStreams | undefined;
+  private proc: SandboxProcess | undefined;
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private nextId = 0;
   private stderr = "";
@@ -66,34 +74,39 @@ class AcpConnection {
     throw new RpcError({ code: -32601, message: `Method not found: ${method}` });
   };
   private readonly agent: AcpAgentOptions;
-  private readonly cwd: string;
+  private readonly sandbox: Sandbox;
   private readonly env: Record<string, string>;
+  private readonly onRefusedHost: ((host: string, port: number) => void) | undefined;
 
-  constructor(agent: AcpAgentOptions, cwd: string, env: Record<string, string> = {}) {
+  constructor(agent: AcpAgentOptions, sandbox: Sandbox, env: Record<string, string> = {}, onRefusedHost?: (host: string, port: number) => void) {
     this.agent = agent;
-    this.cwd = cwd;
+    this.sandbox = sandbox;
     this.env = env;
+    this.onRefusedHost = onRefusedHost;
+  }
+
+  /** The run's working directory as the agent sees it */
+  get cwd(): string {
+    return this.sandbox.cwd;
   }
 
   start(): Promise<void> {
-    const child = spawn(this.agent.command, this.agent.args, {
-      cwd: this.cwd,
+    const proc = this.sandbox.spawn(this.agent.command, this.agent.args, {
       // the marker last: it cannot be overridden (as for pi and commands)
-      env: cleanEnv({ ...process.env, ...this.env, ...FAB_MARKER }),
-      stdio: ["pipe", "pipe", "pipe"],
-      // own process group, so close() also ends what the agent's tools started
-      detached: true,
+      env: { ...this.env, ...FAB_MARKER },
+      agent: this.agent.id,
+      ...(this.onRefusedHost ? { onRefusedHost: this.onRefusedHost } : {}),
     });
-    this.child = child;
-    trace("spawn", `${this.agent.command} ${this.agent.args.join(" ")} (cwd ${this.cwd}, pid ${child.pid})`);
-    child.stderr.on("data", (d: Buffer) => {
+    this.proc = proc;
+    trace("spawn", `${this.agent.command} ${this.agent.args.join(" ")} (cwd ${this.cwd}, pid ${proc.pid ?? "?"})`);
+    proc.stderr.on("data", (d: Buffer) => {
       this.stderr = (this.stderr + d.toString()).slice(-8000);
       trace("stderr", d.toString());
     });
-    child.stdin.on("error", () => {});
+    proc.stdin?.on("error", () => {});
     const decoder = new StringDecoder("utf8");
     let buffer = "";
-    child.stdout.on("data", (chunk: Buffer) => {
+    proc.stdout.on("data", (chunk: Buffer) => {
       buffer += decoder.write(chunk);
       let i: number;
       while ((i = buffer.indexOf("\n")) !== -1) {
@@ -103,17 +116,40 @@ class AcpConnection {
       }
     });
     return new Promise((resolve, reject) => {
-      child.once("spawn", () => resolve());
-      child.once("error", (err) => {
-        this.fail(new Error(`${this.agent.id} could not be started (${this.agent.command}): ${err.message}`));
-        reject(this.exitError);
+      let settled = false;
+      const rejectOnce = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+      void (proc.started ?? Promise.resolve<{ error?: Error }>({})).then(({ error }) => {
+        if (error) {
+          this.fail(this.startError(error));
+          rejectOnce(this.exitError!);
+        } else if (!settled) {
+          settled = true;
+          resolve();
+        }
       });
-      child.once("exit", (code, signal) => {
+      void (proc.exited ?? proc.exit).then(({ code, signal, error }) => {
+        if (error) {
+          if (!this.exitError) this.fail(this.startError(error));
+          rejectOnce(this.exitError!);
+          return;
+        }
         const why = this.stderr.trim().slice(-500);
         trace("exit", `code ${code} signal ${signal}`);
         this.fail(new Error(`${this.agent.id} exited (code ${code ?? "–"}${signal ? `, ${signal}` : ""})${why ? `: ${why}` : ""}`));
+        rejectOnce(this.exitError!);
       });
     });
+  }
+
+  private startError(error: Error): Error {
+    const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+    const hint = missing && this.agent.installHint ? ` ${this.agent.installHint}` : "";
+    return new Error(`${this.agent.id} could not be started (${this.agent.command}): ${error.message}${hint}`);
   }
 
   request(method: string, params: Json): Promise<unknown> {
@@ -130,13 +166,13 @@ class AcpConnection {
   }
 
   async stop(): Promise<void> {
-    if (this.child) await stopProcessGroup(this.child);
+    if (this.proc) await this.proc.stop();
   }
 
   private write(message: Json): void {
     const line = JSON.stringify(message);
     trace("→", line);
-    this.child?.stdin.write(`${line}\n`);
+    this.proc?.stdin?.write(`${line}\n`);
   }
 
   private fail(err: Error): void {
@@ -191,13 +227,24 @@ function findOption(options: ConfigOption[], id: string, category: string): Conf
   return options.find((o) => o.id === id) ?? options.find((o) => o.category === category);
 }
 
-/** The model as the agent names it: provider/model, or the only offered value ending in /model */
+/**
+ * The model as the agent names it: provider/model, or the only offered value ending in /model.
+ * An agent that names its models without a provider (Claude Code: opus) accepts the model with
+ * provider anthropic too.
+ */
 export function acpModelValue(ref: ModelRef, offered: string[]): string | undefined {
-  if (ref.provider && ref.model) return `${ref.provider}/${ref.model}`;
   if (!ref.model) return undefined;
-  if (offered.includes(ref.model)) return ref.model;
   const matches = offered.filter((v) => v.endsWith(`/${ref.model}`));
-  return matches.length === 1 ? matches[0] : ref.model;
+  if (ref.provider) {
+    const prefixed = `${ref.provider}/${ref.model}`;
+    if (offered.length === 0) return prefixed;
+    if (offered.includes(prefixed)) return prefixed;
+    // an agent naming models without a provider (Claude Code: opus); never another provider's model
+    if (offered.includes(ref.model)) return ref.model;
+    return prefixed;
+  }
+  if (offered.includes(ref.model)) return ref.model;
+  return matches.length === 1 ? matches[0]! : ref.model;
 }
 
 /** Text of a content block (text only; images and resources are not logged) */
@@ -209,6 +256,7 @@ function contentText(content: unknown): string {
 export class AcpSession implements LlmSession {
   resume: string | undefined;
   resumed = false;
+  model: string | undefined;
   private sessionId = "";
   private running = false;
   private aborted = false;
@@ -230,8 +278,9 @@ export class AcpSession implements LlmSession {
     this.options = options;
   }
 
-  static async open(agent: AcpAgentOptions, options: LlmSessionOptions): Promise<AcpSession> {
-    const conn = new AcpConnection(agent, options.cwd, options.env);
+  static async open(agent: AcpAgentOptions, options: LlmSessionOptions, sandbox?: Sandbox): Promise<AcpSession> {
+    const resolved = sandbox ?? (await noneProvider.open({ id: options.runId, worktree: options.cwd }));
+    const conn = new AcpConnection(agent, resolved, options.env, options.onRefusedHost);
     const session = new AcpSession(agent, conn, options);
     conn.onNotification = (method, params) => session.handleNotification(method, params);
     conn.onRequest = (method, params) => session.handleRequest(method, params);
@@ -256,7 +305,7 @@ export class AcpSession implements LlmSession {
       throw new Error(`${this.agent.id} speaks ACP version ${init.protocolVersion}, agent-fab needs ${PROTOCOL_VERSION}`);
     }
     const caps = init.agentCapabilities ?? {};
-    const where = { cwd: this.options.cwd, mcpServers: [] };
+    const where = { cwd: this.conn.cwd, mcpServers: [] };
     let configOptions: ConfigOption[] | undefined;
     const token = this.options.resume;
     if (token && (caps.sessionCapabilities?.resume || caps.loadSession)) {
@@ -285,12 +334,26 @@ export class AcpSession implements LlmSession {
     await this.configure(configOptions ?? []);
   }
 
+  /** Remember the model the agent says it uses (currentValue of its model option) */
+  private rememberModel(options: ConfigOption[]): void {
+    const option = findOption(options, "model", "model");
+    const value = option && typeof option.currentValue === "string" ? option.currentValue.trim() : "";
+    this.model = value || undefined;
+  }
+
   private async configure(initial: ConfigOption[]): Promise<void> {
     let options = initial;
+    this.rememberModel(options);
     const set = async (option: ConfigOption, value: string) => {
       const res = (await this.conn.request("session/set_config_option", { sessionId: this.sessionId, configId: option.id, value })) as { configOptions?: ConfigOption[] } | null;
       // the effort values depend on the model
-      if (res?.configOptions) options = res.configOptions;
+      if (res?.configOptions) {
+        options = res.configOptions;
+        this.rememberModel(options);
+      } else {
+        option.currentValue = value;
+        this.rememberModel(options);
+      }
     };
     const model = findOption(options, "model", "model");
     const ref = { ...(this.options.provider ? { provider: this.options.provider } : {}), ...(this.options.model ? { model: this.options.model } : {}) };
@@ -300,7 +363,7 @@ export class AcpSession implements LlmSession {
       if (!model || !value) {
         this.options.onLog({ kind: "info", text: `${this.agent.id} offers no model choice, ${ref.model} ignored` });
       } else if (offered.length > 0 && !offered.includes(value)) {
-        throw new ModelError(`${this.agent.id} does not know the model ${value}`);
+        throw new ModelError(`${this.agent.id} does not know the model ${value} (offered: ${offered.join(", ")})`);
       } else if (model.currentValue !== value) {
         await set(model, value);
       }
@@ -311,6 +374,21 @@ export class AcpSession implements LlmSession {
         if (effort.currentValue !== this.options.thinking) await set(effort, this.options.thinking);
       } else {
         this.options.onLog({ kind: "info", text: `${this.agent.id}: reasoning effort ${this.options.thinking} not offered for this model, ignored` });
+      }
+    }
+    if (this.agent.permissionMode) {
+      const mode = findOption(options, "mode", "mode");
+      if (!mode) {
+        this.options.onLog({ kind: "info", text: `${this.agent.id}: offers no permission mode, questions appear on the board` });
+      } else {
+        const offered = optionValues(mode);
+        const chosen = offered.includes("auto") ? "auto" : offered.includes("acceptEdits") ? "acceptEdits" : undefined;
+        if (!chosen) {
+          this.options.onLog({ kind: "info", text: `${this.agent.id}: offers neither auto nor acceptEdits as permission mode, left at ${mode.currentValue ?? "default"}` });
+        } else {
+          await set(mode, chosen);
+          this.options.onLog({ kind: "info", text: `${this.agent.id}: permission mode ${chosen}` });
+        }
       }
     }
   }
@@ -390,6 +468,11 @@ export class AcpSession implements LlmSession {
           this.lastRetryError = retry.error.message;
           log({ kind: "error", text: `Model error, ${this.agent.id} retries${retry.attempt ? ` (attempt ${retry.attempt})` : ""}: ${retry.error.message}` });
         }
+        break;
+      }
+      case "config_option_update": {
+        const configOptions = update.configOptions;
+        if (Array.isArray(configOptions)) this.rememberModel(configOptions as ConfigOption[]);
         break;
       }
       case "usage_update": {
@@ -489,15 +572,43 @@ export async function checkAcpModel(agent: AcpAgentOptions, ref: ModelRef, cwd: 
   }
 }
 
-export function createAcpBackend(agent: AcpAgentOptions): AgentBackend {
+export function createAcpBackend(
+  agent: AcpAgentOptions,
+  sandbox?: { read?: () => readonly string[]; prepare?: (home: string) => void; network?: () => SandboxNetworkRules },
+): AgentBackend {
   return {
     id: agent.id,
-    openSession: (options) => AcpSession.open(agent, options),
+    ...(sandbox?.read ? { sandboxRead: sandbox.read } : {}),
+    sandboxTools: () => [agent.command],
+    ...(sandbox?.network ? { sandboxNetwork: sandbox.network } : {}),
+    ...(sandbox?.prepare ? { prepareSandbox: sandbox.prepare } : {}),
+    openSession: (options, resolved?: Sandbox) => AcpSession.open(agent, options, resolved),
     checkModel: (ref, cwd) => checkAcpModel(agent, ref, cwd),
   };
 }
 
 /** opencode over ACP (`opencode acp`); command: AGENT_FAB_OPENCODE, otherwise opencode */
 export function createOpencodeBackend(command = fabEnv("OPENCODE") || "opencode"): AgentBackend {
-  return createAcpBackend({ id: "opencode", command, args: ["acp"] });
+  return createAcpBackend(
+    { id: "opencode", command, args: ["acp"] },
+    {
+      read: () => opencodeSandboxRead({ home: "" }),
+      prepare: (home) => prepareOpencodeHome({ home }),
+      network: () => opencodeSandboxNetwork({ home: "" }),
+    },
+  );
+}
+
+/** npm package of the Claude Code ACP adapter; the person installs it, it is not a dependency */
+export const CLAUDE_ACP_PACKAGE = "@agentclientprotocol/claude-agent-acp";
+
+/** Claude Code over ACP (`claude-agent-acp`); command: AGENT_FAB_CLAUDE, otherwise claude-agent-acp */
+export function createClaudeBackend(command = fabEnv("CLAUDE") || "claude-agent-acp"): AgentBackend {
+  return createAcpBackend({
+    id: "claude",
+    command,
+    args: [],
+    permissionMode: true,
+    installHint: `Install it with npm install -g ${CLAUDE_ACP_PACKAGE}, or set AGENT_FAB_CLAUDE to another command.`,
+  });
 }

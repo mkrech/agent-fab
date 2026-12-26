@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { type Autopilot, type Board, type BoardRun, trimLog } from "../board/board.ts";
 import { BOARD_DIR, type ModelCheckState, type UnreadableRunFile, type WorkflowInfo, listWorkflowsOf, mergeTargetOf } from "../board/manager.ts";
 import type { LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
+import { type VersionInfo, formatVersion, versionsCompatible } from "../version.ts";
 import { BoardClient } from "./client.ts";
 import type { BoardCall, BoardEvent, BoardInfo, LogEvent } from "./protocol.ts";
 
@@ -47,16 +48,25 @@ export class RemoteBoard implements Board {
 
   /**
    * Connect to the daemon on a socket and wait for the first board. With version, refuses a
-   * daemon of another agent-fab version (it would serve other code than this TUI expects).
+   * daemon of another agent-fab version, or of another commit of the same version when both are
+   * built packages with a commit (it would serve other code than this TUI expects).
    * autopilot: false for a server that has none (the demo).
    */
-  static async connect(path: string, options: { version?: string; timeoutMs?: number; autopilot?: boolean } = {}): Promise<RemoteBoard> {
+  static async connect(
+    path: string,
+    options: { version?: string | VersionInfo; commit?: string; sources?: boolean; timeoutMs?: number; autopilot?: boolean } = {},
+  ): Promise<RemoteBoard> {
     const client = await BoardClient.connect(path, options.timeoutMs);
     try {
       const info = await client.hello();
-      if (options.version && info.version !== options.version) {
+      const local: VersionInfo | undefined = options.version
+        ? typeof options.version === "string"
+          ? { version: options.version, ...(options.commit ? { commit: options.commit } : {}), ...(options.sources ? { sources: true } : {}) }
+          : options.version
+        : undefined;
+      if (local && !versionsCompatible(local, info)) {
         throw new DaemonVersionError(
-          `The daemon for ${info.repo} runs agent-fab ${info.version ?? "(older)"}, this is ${options.version}. ` +
+          `The daemon for ${info.repo} runs agent-fab ${formatVersion(info.version, info.commit)}, this is ${formatVersion(local.version, local.commit)}. ` +
             "Stop it with agent-fab stop (running runs are interrupted and can be resumed), then start agent-fab again.",
         );
       }
@@ -137,6 +147,14 @@ export class RemoteBoard implements Board {
 
   get models(): ModelCheckState {
     return this.modelState;
+  }
+
+  get sandbox(): string {
+    return this.info.sandbox ?? "none";
+  }
+
+  get sandboxHosts(): readonly string[] {
+    return this.info.sandboxHosts ?? [];
   }
 
   list(): RunState[] {
@@ -260,8 +278,8 @@ export class RemoteBoard implements Board {
     return (await this.call<{ behind: number; conflicts: string[] } | null>("needsUpdate", id)) ?? undefined;
   }
 
-  async merge(id: string): Promise<void> {
-    await this.call("merge", id);
+  async merge(id: string): Promise<string | undefined> {
+    return (await this.call<string | null>("merge", id)) ?? undefined;
   }
 
   async discard(id: string, as: "discarded" | "delivered" = "discarded"): Promise<void> {

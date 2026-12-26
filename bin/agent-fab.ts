@@ -21,14 +21,14 @@ import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
 import { GitError, checkGitVersion, repoRoot } from "../src/exec/git.ts";
 import { runUi } from "../src/ui-process.ts";
-import { VERSION } from "../src/version.ts";
+import { CURRENT, formatVersion } from "../src/version.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { validateAgents } from "../src/workflow/validate.ts";
 import { BUILTIN_AGENTS } from "../src/exec/agents.ts";
 import { fabEnv } from "../src/env.ts";
 import { CLI_COMMANDS, type CliCommand, type CliIo, isView, parseCli, runCli, runView } from "../src/cli.ts";
 
-const HELP = `agent-fab – a board that runs your tickets through workflows with a coding agent (pi, opencode)
+const HELP = `agent-fab – a board that runs your tickets through workflows with a coding agent (pi, opencode, claude)
 
 Usage:
   agent-fab [repo]         open the board for a git repo (default: current directory). The runs
@@ -91,11 +91,14 @@ run and without an open board.
 
 Options:
   --pi <command>             pi command (default: pi, or AGENT_FAB_PI)
-  --agent <pi|opencode>      agent of nodes without an agent attribute (default: AGENT_FAB_AGENT,
+  --agent <pi|opencode|claude>
+                             agent of nodes without an agent attribute (default: AGENT_FAB_AGENT,
                              then "agent" in the repo's .board/config.json, then pi); opencode
-                             runs as opencode acp (command: AGENT_FAB_OPENCODE)
+                             runs as opencode acp (command: AGENT_FAB_OPENCODE), claude as
+                             claude-agent-acp (command: AGENT_FAB_CLAUDE)
   --worktrees <dir>          directory for the worktrees of new runs, absolute or relative to the
                              repo (default: next to the repo, or AGENT_FAB_WORKTREES)
+  -v, --version              the version agent-fab is (no repo or daemon needed)
   -h, --help                 this help
 
 AGENT_FAB_MOUSE=0 leaves the mouse to the terminal.
@@ -292,7 +295,7 @@ async function runLocalBoard(): Promise<number> {
 
 /** Connect to the repo's daemon; start it first if none is running */
 async function connectDaemon(repo: string, options: StartOptions): Promise<RemoteBoard> {
-  const connect = () => RemoteBoard.connect(socketPath(repo), { version: VERSION });
+  const connect = () => RemoteBoard.connect(socketPath(repo), { version: CURRENT });
   try {
     return await connect();
   } catch (err) {
@@ -375,6 +378,10 @@ async function main(): Promise<number> {
   warnOldEnv();
   if (args.includes("-h") || args.includes("--help")) {
     console.log(HELP);
+    return 0;
+  }
+  if (args.includes("--version") || args.includes("-v")) {
+    console.log(formatVersion(CURRENT.version, CURRENT.commit));
     return 0;
   }
   if (args.includes("--no-daemon")) {
@@ -471,10 +478,7 @@ async function main(): Promise<number> {
         return BoardClient.connect(socketPath(repo));
       },
       io,
-      note: (info) =>
-        info.version !== VERSION
-          ? `the daemon runs agent-fab ${info.version ?? "(older)"}, this is ${VERSION}: agent-fab stop, once no run is active, makes the next command start the new one`
-          : agentMismatch(info.agent, agent ?? "pi", agentFrom),
+      note: (info) => agentMismatch(info.agent, agent ?? "pi", agentFrom),
     });
   }
   if (command === "serve") return serve(repo, options);

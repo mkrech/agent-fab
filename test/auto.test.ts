@@ -415,7 +415,7 @@ describe("AutoPilot", () => {
     const pass = await pilot.start("feat");
     await until(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
     const runId = pass.current!;
-    manager.resume(runId);
+    await manager.resume(runId);
     const done = await settled(pilot, pass);
     assert.equal(done.status, "finished");
     assert.deepEqual(results(done), ["01 merged"]);
@@ -586,7 +586,7 @@ describe("AutoPilot", () => {
 
     outage = false;
     paused = true;
-    manager.resume(runId);
+    await manager.resume(runId);
     await until(() => manager.get(runId)?.state.status === "running", "the run resumed by hand");
     await pilot.resume(pass.id);
     const running = pilot.get(pass.id)!;
@@ -616,7 +616,7 @@ describe("AutoPilot", () => {
     const runId = pass.current!;
 
     outage = false;
-    manager.resume(runId);
+    await manager.resume(runId);
     await until(() => manager.get(runId)?.state.status === "succeeded", "the run succeeded by hand");
     let mergeStarted!: () => void;
     let releaseMerge!: () => void;

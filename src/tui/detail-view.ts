@@ -3,7 +3,7 @@
 import type { RunState, StageRecord } from "../engine/types.ts";
 import { columnFor } from "../board/columns.ts";
 import { remainingOf } from "../engine/runner.ts";
-import { deliveryStateBlocker, errorWithResumeHint, prUrlOf, resumableStatus } from "../engine/state.ts";
+import { deliveryStateBlocker, errorWithResumeHint, prUrlOf, resumableStatus, sandboxOf } from "../engine/state.ts";
 import { COLUMN_COLOR, diffText, elapsed, spinner, statusLine } from "./run-status.ts";
 import { box, c, fit, formatDuration, formatRunCost, formatTokens, sanitize, spread, visibleWidth, wrapText } from "./draw.ts";
 import { openPastDiff } from "./diff-view.ts";
@@ -74,6 +74,13 @@ function stageDetails(run: RunState, stage: StageRecord | undefined, width: numb
   if (stage.model) kv("Model", stage.model);
   if (stage.route) kv("Route", `${stage.route}${stage.next ? c.gray(` → ${stage.next}`) : ""}`);
   if (stage.error) kv("Error", c.red(errorWithResumeHint(stage.error, resumableStatus(run))));
+  if (stage.messages && stage.messages.length > 0) {
+    lines.push("", c.gray("Messages from you"));
+    for (const message of stage.messages) {
+      const prefix = message.mode === "steer" ? "steer › " : "follow-up › ";
+      lines.push(...wrapText(sanitize(`${prefix}${message.text}`), width));
+    }
+  }
   const output = stageOutput(run, stage, width);
   if (output) lines.push("", c.gray(output.heading), ...output.lines);
   return lines;
@@ -239,6 +246,7 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   const info = [
     `${c.gray(fit("Goal", 10))} ${run.goal}`,
     ...(model.past ? [] : [`${c.gray(fit("Worktree", 10))} ${run.worktree}`]),
+    `${c.gray(fit("Sandbox", 10))} ${sandboxOf(run)}`,
     ...delivery,
     "",
     ...stageDetails(run, stage, rightWidth - 2, now),

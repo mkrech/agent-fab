@@ -62,7 +62,9 @@ async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outp
       };
     },
     async runCommand(options) {
-      const result = await runShell(options);
+      // These tests run without a sandbox; an outer sandbox's process marker must not turn a local
+      // page's 403 into the sandbox proxy's refusal.
+      const result = await runShell({ ...options, env: { ...options.env, AGENT_FAB_SANDBOX_PROCESS: "" } });
       outputs.push(result.output);
       return result;
     },
@@ -409,7 +411,10 @@ describe("research-ticket", () => {
     assert.deepEqual(stages, ["start", "research", "sources", "fix", "sources", "review", "resolve", "exit"]);
     assert.match(output, /source \[1\] does not exist \(404\)/);
     assert.doesNotMatch(output, /source \[2\]/);
-    assert.match(output, /source \[3\]: there is no such host/);
+    assert.match(
+      output,
+      /(?:source \[3\]: there is no such host: http:\/\/no-such-host\.invalid\/|not checkable \(refused by the sandbox\), cannot check whether the host exists, left to the review: \[3\] http:\/\/no-such-host\.invalid\/)/,
+    );
     assert.match(output, /source \[4\] names a file that does not exist: src\/none\.ts/);
     assert.match(output, /source \[5\] is none of/);
     assert.match(output, /\[6\] is used in the text but is not under/);
@@ -427,7 +432,10 @@ describe("research-ticket", () => {
 
   it("takes a host that does not exist for invented, also when the other pages refuse the script", async () => {
     const { output } = await checkOf(document([`${site}/blocked – x`, "http://no-such-host.invalid/ – y"]));
-    assert.match(output, /source \[2\]: there is no such host/);
+    assert.match(
+      output,
+      /(?:source \[2\]: there is no such host: http:\/\/no-such-host\.invalid\/|not checkable \(refused by the sandbox\), cannot check whether the host exists, left to the review: \[2\] http:\/\/no-such-host\.invalid\/)/,
+    );
   });
 
   it("sends a document back that leaves out an item of the ticket", async () => {

@@ -148,6 +148,22 @@ describe("delivery: pull_request=true", () => {
     assert.equal(final.context.pr_url, undefined);
   });
 
+  it("refuses auto-delivery for a sandboxed run with a message that it is not available yet", async () => {
+    const source = WORK(", pull_request=true");
+    const loaded = loadWorkflowSource(source);
+    assert.ok(loaded.workflow);
+    const state = createRunState({
+      id: "d1", title: "T", workflow: loaded.workflow, workflowPath: "/tmp/w.dot", repo: "", repoName: "", worktree: "/tmp/w",
+      branch: "run/d1", baseBranch: "main", inputs: { task: "T" }, sandbox: "srt",
+    });
+    const { runner, commands } = setup(source, {}, { state });
+    const final = await runner.run();
+    assert.equal(final.status, "failed");
+    assert.match(final.error ?? "", /pull_request=true[\s\S]*sandboxed run[\s\S]*not available yet/);
+    assert.doesNotMatch(final.error ?? "", /ticket \d+/);
+    assert.deepEqual(commands, ["work"], "no delivery command ran in the sandbox");
+  });
+
   it("without pull_request nothing is delivered", async () => {
     const { runner, commands } = setup(WORK(), {});
     const final = await runner.run();

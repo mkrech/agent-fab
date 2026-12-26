@@ -99,6 +99,10 @@ export interface Autopilot {
 
 export interface Board {
   readonly repo: string;
+  /** Sandbox provider new runs of this board use, e.g. "none" or "srt"; a daemon keeps the one it started with */
+  readonly sandbox?: string;
+  /** Hosts from .board/config.json sandboxHosts every process of a run may reach */
+  readonly sandboxHosts?: readonly string[];
   /** Only a daemon's board has one: the autopilot lives in the daemon */
   readonly autopilot?: Autopilot;
   /** State of the model check, for the board's header */
@@ -136,7 +140,8 @@ export interface Board {
   deliver(id: string): MaybePromise<void>;
   mergeBlocker(id: string): MaybePromise<string | undefined>;
   needsUpdate(id: string): Promise<{ behind: number; conflicts: string[] } | undefined>;
-  merge(id: string): Promise<void>;
+  /** Merge the run; returns a notice for the board when hooks were left out, if any */
+  merge(id: string): Promise<string | undefined>;
   discard(id: string, as?: "discarded" | "delivered"): Promise<void>;
   diff(id: string): Promise<string>;
 }

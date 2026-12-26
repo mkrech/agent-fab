@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RunState } from "../src/engine/types.ts";
-import { renderBesideRun } from "../src/tui/detail-view.ts";
+import { renderBesideRun, renderDetail } from "../src/tui/detail-view.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/tui/terminal-text.ts";
 
 const stage = (nodeId: string, status = "succeeded", extra: object = {}) => ({ nodeId, label: nodeId, type: "agent", status, visit: 1, startedAt: 0, endedAt: 5000, ...extra });
@@ -45,5 +45,36 @@ describe("renderBesideRun", () => {
   it("says a run that failed on a model error can be resumed with r", () => {
     const { text } = show(run({ status: "failed", error: "Model call failed: 429 Too Many Requests", modelError: true, history: [stage("review", "failed", { error: "Model call failed: 429 Too Many Requests" })] }));
     assert.match(text, /429 Too Many Requests[\s\S]*resume[\s\S]*with r/);
+  });
+
+  it("shows the model of the selected agent stage, and nothing when it has none", () => {
+    const state = run({
+      status: "succeeded",
+      history: [stage("implement", "succeeded", { model: "prov/actual" }), stage("review", "succeeded")],
+    });
+    const detail = (i: number) =>
+      stripTerminalSequences(renderDetail({ run: state, stageIndex: i, scroll: 0, unvisited: [], now: 60_000 }, 160, 30).join("\n"));
+    assert.match(detail(0), /Model\s+prov\/actual/);
+    assert.doesNotMatch(detail(1), /Model/);
+  });
+
+  it("shortens the model in the status line so tokens and cost stay beside the list at 60 columns", () => {
+    const longModel = "my-lan-server-DeepSeek-V4.1-Flash-1214/DeepSeek-V4.1-Flash-1214";
+    const state = run({
+      status: "running",
+      currentType: "agent",
+      verifyStarted: false,
+      model: longModel,
+      stats: { tokens: 12_000, cost: 0.5 },
+      history: [],
+    });
+    const { text } = show(state, 60, 24);
+    assert.match(text, /DeepSeek-V4\.1-Flash-1214/);
+    assert.match(text, /12k tok · \$0\.50/);
+    assert.doesNotMatch(text, /my-lan-server/);
+    const details = stripTerminalSequences(
+      renderDetail({ run: run({ status: "succeeded", history: [stage("implement", "succeeded", { model: longModel })] }), stageIndex: 0, scroll: 0, unvisited: [], now: 60_000 }, 160, 30).join("\n"),
+    );
+    assert.ok(details.includes(longModel), "the full model stays in the stage's details");
   });
 });

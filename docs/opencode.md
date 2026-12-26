@@ -17,7 +17,7 @@ For a repo that always runs with opencode, put it in the repo instead: `agent-fa
 
 Or per workflow and node, with `agent=opencode` on the graph or a node (see [Agent per run or node](workflows.md#agent-per-run-or-node)). agent-fab starts `opencode acp` in the run's worktree for each session (another command: `AGENT_FAB_OPENCODE`), so the worktree's `opencode.json` applies: model, agents, MCP servers, permissions. Since runs see only committed files, commit `opencode.json`, or set opencode up user-wide.
 
-Models are named as opencode names them (`opencode models` lists them). Without a model in the workflow, opencode's own default model runs:
+Models are named as opencode names them (`opencode models` lists them). Without a model in the workflow, opencode's own default model runs. Set that default in opencode's own settings, either the worktree's committed `opencode.json` or user-wide (`~/.config/opencode/opencode.json`):
 
 ```jsonc
 // opencode.json
@@ -26,6 +26,8 @@ Models are named as opencode names them (`opencode models` lists them). Without 
   "model": "anthropic/claude-sonnet-5-5"
 }
 ```
+
+agent-fab records the model each agent stage really used, as `provider/model` and also when it was opencode's default. It shows it on the run's line on the board, in the details of each agent stage, at the start of the stage in the run's log, in `agent-fab status --json` and `agent-fab log --json`, and in `board_status` and `board_log`. Without a model in the workflow, the recorded default stays a record: resuming, returning or retrying a run lets opencode choose again.
 
 Before runs start, the board checks each model once with a tiny prompt, as for pi. When opencode keeps retrying a model it cannot reach, the board's header names the error (`opencode keeps retrying: ETIMEDOUT …`). `AGENT_FAB_ACP_TRACE=<file>` writes every message between agent-fab and opencode to a file; `node scripts/acp-smoke.ts <repo>` in a agent-fab checkout tries one prompt step by step.
 
@@ -61,7 +63,7 @@ From a checkout, give its path instead: `"plugins": ["/path/to/agent-fab"]`.
 | tool `board_update` | bring a finished run up to date with its base branch; opencode asks for permission first |
 | tool `board_return` | send a finished run back with notes on what should be better, like `R`: commits changes made in the worktree by hand first, continues the agent session at the first agent stage (or `return_to`), and runs checks and reviews again; opencode asks for permission first |
 | tool `board_resume` | resume an interrupted, cancelled or model-error run; opencode asks for permission first |
-| tool `board_steer` | send a running agent a message, now or as a follow-up; opencode asks for permission first |
+| tool `board_steer` | send a running agent a message, now or as a follow-up; opencode asks for permission first. The message is kept with the stage that got it and reaches later stages |
 | tool `board_deliver` | deliver a finished run as a pull/merge request; opencode asks for permission first |
 | tools `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_deliver`, `board_auto_discard` | the [autopilot](autopilot.md); opencode asks for permission first |
 

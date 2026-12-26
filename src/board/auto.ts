@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { formatDuration } from "../duration.ts";
 import { workedMs } from "../engine/runner.ts";
-import { resumableStatus } from "../engine/state.ts";
+import { resumableStatus, sandboxOf } from "../engine/state.ts";
 import type { RunState, RunStats } from "../engine/types.ts";
 import * as gitOps from "../exec/git.ts";
 import { runShell } from "../exec/local.ts";
@@ -519,6 +519,20 @@ export class AutoPilot {
     return this.list().find((p) => p.status === "running");
   }
 
+  /** Did this pass merge a run from a sandbox? */
+  private passHasSandboxedRuns(pass: AutoPass): boolean {
+    return pass.tickets.some((t) => {
+      if (t.result !== "merged" || !t.run) return false;
+      const run = readSavedRun(this.manager.repo, t.run);
+      return run !== undefined && sandboxOf(run) !== "none";
+    });
+  }
+
+  /** Filters must be checked for a sandboxed pass (or when this board runs sandboxed tickets) */
+  private needsFilterCheck(sandboxed: boolean): boolean {
+    return sandboxed || this.manager.sandbox !== "none";
+  }
+
   /** Called on every change of a pass */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -588,6 +602,9 @@ export class AutoPilot {
     options: AutoStartOptions,
   ): Promise<{ maxTickets: number; hours: number; from: string; tickets: Ticket[]; replaces?: AutoPass; only?: string[] }> {
     if (!this.manager.usesGit) throw new Error("The autopilot needs a git repo");
+    // a pass starts no run when the chosen sandbox provider is not available
+    const sandbox = await this.manager.sandboxBlocker();
+    if (sandbox) throw new Error(sandbox);
     const active = this.active;
     if (active) throw new Error(`Pass ${active.id} (${active.feature}) is running; stop it first`);
     // one open pass at a time: a second collection branch made from the same base would conflict
@@ -630,13 +647,19 @@ export class AutoPilot {
     const merged = pass.tickets.filter((t) => t.result === "merged").length;
     if (merged === 0) throw new Error(`Pass ${id} merged no ticket into ${pass.branch}: nothing to take over; discard it instead`);
     const message = `agent-fab: autopilot ${pass.feature} (${merged} ticket(s), pass ${pass.id})`;
+    const sandboxed = this.passHasSandboxedRuns(pass);
+    if (this.needsFilterCheck(sandboxed)) {
+      const why = await this.manager.filterBlocker();
+      if (why) throw new Error(why);
+    }
+    const safety = { noHooks: sandboxed, sandboxed };
     const head = await gitOps.currentBranch(this.manager.repo).catch(() => undefined);
-    if (head === pass.from) await gitOps.mergeRun(this.manager.repo, pass.branch, pass.from, message);
-    else await gitOps.mergeIntoBranch(this.manager.repo, pass.branch, pass.from, message);
-    await gitOps.git(this.manager.repo, ["branch", "-D", pass.branch]);
+    if (head === pass.from) await gitOps.mergeRun(this.manager.repo, pass.branch, pass.from, message, safety);
+    else await gitOps.mergeIntoBranch(this.manager.repo, pass.branch, pass.from, message, safety);
+    await gitOps.deleteBranch(this.manager.repo, pass.branch, safety);
     pass.closed = "merged";
     this.changed(pass);
-    this.log(`pass ${pass.id}: merged ${pass.branch} into ${pass.from}`);
+    this.log(`pass ${pass.id}: merged ${pass.branch} into ${pass.from}${sandboxed ? " (hooks of the repo were left out: the pass had sandboxed runs)" : ""}`);
     // the base of the other finished runs moved
     void this.manager.refreshBaseStatus();
     return pass;
@@ -661,13 +684,18 @@ export class AutoPilot {
     const pass = await this.closable(id, true, true);
     const merged = pass.tickets.filter((t) => t.result === "merged");
     if (merged.length === 0) throw new Error(`Pass ${id} merged no ticket into ${pass.branch}: nothing to deliver; discard it instead`);
+    const sandboxed = this.passHasSandboxedRuns(pass);
+    if (this.needsFilterCheck(sandboxed)) {
+      const why = await this.manager.filterBlocker();
+      if (why) throw new Error(why);
+    }
     const repo = this.manager.repo;
     const dir = mkdtempSync(join(tmpdir(), "agent-fab-deliver-"));
     const worktree = join(dir, "worktree");
     const body = join(dir, "body.md");
     writeFileSync(body, passBody(pass));
     try {
-      await gitOps.git(repo, ["worktree", "add", "--detach", worktree, pass.branch]);
+      await gitOps.addDetachedWorktree(repo, worktree, pass.branch, sandboxed ? { noHooks: true } : {});
       const result = await runShell({
         cwd: worktree,
         script: readFileSync(this.prCreateScript(), "utf8"),
@@ -679,6 +707,7 @@ export class AutoPilot {
           AGENT_FAB_TITLE: `Autopilot: ${pass.feature} (${merged.length} ticket(s))`,
           AGENT_FAB_RUN_ID: pass.id,
           AGENT_FAB_PR_BODY: body,
+          ...(sandboxed ? gitOps.noHooksEnv() : {}),
         },
         signal: new AbortController().signal,
         onOutput: () => {},
@@ -694,11 +723,12 @@ export class AutoPilot {
       pass.prUrl = url;
       this.changed(pass);
       this.log(`pass ${pass.id}: delivered ${pass.branch} as ${url}`);
-      await gitOps.git(repo, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
-      await gitOps.git(repo, ["branch", "-D", pass.branch]).catch((err: Error) => this.log(`pass ${pass.id}: could not delete ${pass.branch}: ${err.message}`));
+      const cleanupSafety = sandboxed ? { noHooks: true } : {};
+      await gitOps.removeWorktree(repo, worktree, pass.branch, false, cleanupSafety).catch(() => undefined);
+      await gitOps.deleteBranch(repo, pass.branch, cleanupSafety).catch((err: Error) => this.log(`pass ${pass.id}: could not delete ${pass.branch}: ${err.message}`));
       return pass;
     } finally {
-      await gitOps.git(repo, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
+      await gitOps.removeWorktree(repo, worktree, pass.branch, false, sandboxed ? { noHooks: true } : {}).catch(() => undefined);
       rmSync(dir, { recursive: true, force: true });
     }
   }
@@ -803,7 +833,7 @@ export class AutoPilot {
     const run = pass.current ? this.manager.get(pass.current)?.state : undefined;
     this.clearRetry(pass);
     if (run && resumableStatus(run)) {
-      this.manager.resume(run.id);
+      await this.manager.resume(run.id);
       const entry = pass.tickets.find((t) => t.run === run.id);
       if (entry) this.update(pass, entry, { result: "running" });
     }
@@ -881,8 +911,14 @@ export class AutoPilot {
 
     const title = `${next.number}: ${next.title}`;
     this.clearRetry(pass);
+    const sandboxedBase = this.passHasSandboxedRuns(pass);
     try {
-      const run = await this.manager.createRun(workflowOf(next, this.manager.listWorkflows()).path, title, { task: title, ticket: next.path }, { base: pass.branch });
+      if (this.needsFilterCheck(sandboxedBase)) {
+        const why = await this.manager.filterBlocker();
+        if (why) throw new Error(why);
+      }
+      const baseOptions = { base: pass.branch, ...(sandboxedBase ? { baseNoHooks: true } : {}) };
+      const run = await this.manager.createRun(workflowOf(next, this.manager.listWorkflows()).path, title, { task: title, ticket: next.path }, baseOptions);
       pass.current = run.id;
       this.record(pass, next, { result: "running", run: run.id, startedAt: run.createdAt });
       this.log(`pass ${pass.id}: ticket ${next.id} runs as ${run.id}`);
@@ -924,7 +960,7 @@ export class AutoPilot {
       this.clearRetry(pass);
       this.changed(pass);
     }
-    if (run.status === "failed" && resumableStatus(run)) return this.settleModelError(pass, entry, run);
+    if (run.status === "failed" && resumableStatus(run)) return await this.settleModelError(pass, entry, run);
     if (run.status !== "succeeded") {
       this.clearRetry(pass);
       if (entry) this.update(pass, entry, { result: "failed", reason: `run ${runId} ${run.status}`, endedAt: run.finishedAt ?? this.now(), ...usageOf(run) });
@@ -943,7 +979,14 @@ export class AutoPilot {
       return false;
     }
     // a run may succeed without finishing its ticket, e.g. versions-ticket when its time is up
-    const unresolved = await this.unresolved(run);
+    let unresolved: string | undefined;
+    try {
+      unresolved = await this.unresolved(run);
+    } catch (err) {
+      if (!this.stillRunning(pass)) return false;
+      this.end(pass, "halted", `Checking run ${runId} (${run.title}) before merging into ${pass.branch} failed: ${(err as Error).message}`);
+      return false;
+    }
     if (!this.stillRunning(pass)) return false;
     if (unresolved) {
       if (entry) this.update(pass, entry, { result: "failed", reason: unresolved, endedAt: run.finishedAt ?? this.now(), ...usageOf(run) });
@@ -972,7 +1015,7 @@ export class AutoPilot {
    * A run that failed on a model error is retried after 5, 15, 30 and then 60 minutes; a stage
    * that succeeded after a retry starts the series again. No retry starts after the deadline.
    */
-  private settleModelError(pass: AutoPass, entry: AutoTicket | undefined, run: RunState): boolean {
+  private async settleModelError(pass: AutoPass, entry: AutoTicket | undefined, run: RunState): Promise<boolean> {
     const now = this.now();
     const error = run.error ?? [...run.history].reverse().find((stage) => stage.status === "failed")?.error ?? "model error";
     const waiting = pass.retry;
@@ -988,7 +1031,7 @@ export class AutoPilot {
       this.changed(pass);
       this.log(`pass ${pass.id}: retrying run ${run.id} after a model error`);
       try {
-        this.manager.resume(run.id);
+        await this.manager.resume(run.id);
         if (entry) this.update(pass, entry, { result: "running" });
       } catch (err) {
         this.clearRetry(pass);
@@ -1058,9 +1101,17 @@ export class AutoPilot {
     const ref = this.manager.mergeTarget(run.id)?.ref ?? run.branch;
     const file = join(run.worktree, path);
     let text: string | undefined;
-    // without versions, the merge takes what is in the worktree, also what was changed there by hand
-    if (!run.versions?.length && existsSync(run.worktree)) text = existsSync(file) ? readFileSync(file, "utf8") : undefined;
-    else text = await gitOps.git(this.manager.repo, ["show", `${ref}:${path}`]).catch(() => undefined);
+    if (sandboxOf(run) !== "none") {
+      // never read a sandboxed run's worktree on the host: commit pending changes in the sandbox
+      // first (when the whole branch is merged), then read the ticket from the run branch
+      if (!run.versions?.length && existsSync(run.worktree)) await this.manager.commitPending(run.id, `agent-fab(${run.id}): changes before merge`);
+      text = await gitOps.git(this.manager.repo, ["show", `${ref}:${path}`]).catch(() => undefined);
+    } else if (!run.versions?.length && existsSync(run.worktree)) {
+      // without versions, the merge takes what is in the worktree, also what was changed there by hand
+      text = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    } else {
+      text = await gitOps.git(this.manager.repo, ["show", `${ref}:${path}`]).catch(() => undefined);
+    }
     if (text === undefined) return `its ticket ${path} is gone`;
     const { status } = parseTicket(text, "", "");
     return isDone({ status }) ? undefined : `its ticket is not resolved (${status ? `Status ${status}` : "no Status"})`;

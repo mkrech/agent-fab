@@ -63,7 +63,7 @@ describe(".board/config.json", () => {
     const unknown = repoWith("unknown", '{ "agent": "nope" }');
     const r = spawnSync(process.execPath, [BIN, "serve", unknown], { encoding: "utf8", env });
     assert.equal(r.status, 2, r.stdout + r.stderr);
-    assert.match(r.stderr, /Unknown agent "nope" from \.board\/config\.json \(available: pi, opencode\)/);
+    assert.match(r.stderr, /Unknown agent "nope" from \.board\/config\.json \(available: pi, opencode, claude\)/);
 
     const broken = repoWith("broken", "{");
     const b = spawnSync(process.execPath, [BIN, "serve", broken], { encoding: "utf8", env });

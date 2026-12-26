@@ -15,6 +15,24 @@ export interface NewRunOptions {
   baseBranch: string;
   inputs: Record<string, string>;
   vars?: Record<string, string>;
+  sandbox?: string;
+}
+
+/** Sandbox provider of a run; run files from before sandboxes count as none */
+export function sandboxOf(run: Pick<RunState, "sandbox">): string {
+  return run.sandbox ?? "none";
+}
+
+/** Delivering a sandboxed run from the host is not available yet */
+export const SANDBOX_DELIVERY_REFUSED =
+  "Delivering a sandboxed run as a pull/merge request is not available yet. Merge it locally with m instead, or run it with \"sandbox\": \"none\".";
+
+/** pull_request=true cannot deliver a sandboxed run; the message says so */
+export function sandboxPullRequestRefused(sandbox: string): string {
+  return (
+    `pull_request=true: delivering a sandboxed run (${sandbox}) as a pull/merge request is not available yet. ` +
+    'Use a workflow without pull_request=true and merge locally with m, or set "sandbox": "none" in .board/config.json.'
+  );
 }
 
 /** Render the graph's goal; without a goal attribute the title (the task) is the goal */
@@ -38,6 +56,7 @@ export function createRunState(options: NewRunOptions): RunState {
     baseBranch: options.baseBranch,
     inputs: options.inputs,
     goal: resolveGoal(options.workflow, options.title, options.inputs, options.vars),
+    sandbox: options.sandbox ?? "none",
     status: "running",
     verifyStarted: false,
     history: [],

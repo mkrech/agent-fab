@@ -12,7 +12,7 @@ pi update --extensions          # later, after a new agent-fab release (pi updat
 | footer | `◆ <repo>: 2 running · 1 waiting` for the running boards |
 | notification | every new question: `agent-fab <repo> #<run> waits: Accept plan? (<title>)` |
 | `/board [repo]` | one line per run of the running boards, waiting runs first with their question, then the [backlog](backlog.md) (● = startable) |
-| tool `board_status` | the same for the model, with the backlog; per run its changes (files, ±lines), whether its base branch moved, why it cannot be merged yet and whether its worktree is gone; with `run` also its branch and worktree and the full context of a question (e.g. the plan), with `ticket` one ticket in full |
+| tool `board_status` | the same for the model, with the backlog; per run its model, changes (files, ±lines), whether its base branch moved, why it cannot be merged yet and whether its worktree is gone; with `run` also its branch and worktree and the full context of a question (e.g. the plan), with `ticket` one ticket in full |
 | tool `board_answer` | answer a run's open question: `choice` (shortcut or option text) and/or `text` (free text, or a note along with the choice); pi asks you to confirm first |
 | tool `board_start_ticket` | start a run for a ready ticket (`calc/03`, `03` or its path), like `s` on the board; pi asks you to confirm first |
 | tool `board_create_ticket` | add a ticket to the backlog, like `n` on the board: title, what to build, acceptance criteria, blockers (numbers), feature; agent-fab writes the format, takes the next number and commits only that file; pi asks you to confirm first |
@@ -22,7 +22,7 @@ pi update --extensions          # later, after a new agent-fab release (pi updat
 | tool `board_update` | bring a finished run up to date with its base branch, like `u`: the base is merged into the run's branch (an agent resolves conflicts), checks and review run again; pi asks you to confirm first |
 | tool `board_resume` | resume an interrupted, cancelled or model-error run where it stopped, like `r`; pi asks you to confirm first |
 | tool `board_return` | send a finished run back with notes on what should be better, like `R`: the notes become a stage of their own, changes made in the worktree by hand are committed first, its agent continues the session at the first agent stage (or `return_to`), and checks and reviews run again; pi asks you to confirm first |
-| tool `board_steer` | send the agent of a running run a message, like the watch view: `mode=steer` (default) right away, `followUp` after its current turn; pi asks you to confirm first |
+| tool `board_steer` | send the agent of a running run a message, like the watch view: `mode=steer` (default) right away, `followUp` after its current turn; pi asks you to confirm first. The message is kept with the stage that got it and reaches later stages |
 | tool `board_deliver` | deliver a finished run as a pull/merge request, like `p`: push, open the request, wait for CI (an agent fixes a red one); pi asks you to confirm first |
 | tools `board_auto_start`, `board_auto_stop`, `board_auto_resume`, `board_auto_merge`, `board_auto_deliver`, `board_auto_discard` | the [autopilot](autopilot.md): work through a feature's tickets one after another on a collection branch, then merge it, deliver it as a PR/MR or drop it; pi asks you to confirm first |
 | tool `board_diff` | a run's changes against its base branch, like `D` on the board (cut after 20k characters); `stat=true` gives only files and ±lines |

@@ -11,6 +11,7 @@ import type { RunState } from "../src/engine/types.ts";
 import { BoardApp } from "../src/tui/app.ts";
 import { SELECTED_BG, STRIPE_BG, withBg } from "../src/tui/draw.ts";
 import { BANNER, buildRows, type ListInput, type ListRow, lastEvent, listHeader, listKeys, nextWanting, renderList, rowDetail, rowWindow, zebraStripes } from "../src/tui/list-view.ts";
+import { CURRENT, formatVersion } from "../src/version.ts";
 
 function ticket(feature: string, number: string, title: string, over: Partial<Ticket> = {}): Ticket {
   return {
@@ -241,6 +242,29 @@ describe("the banner", () => {
       assert.match(lines[0]!, /^ ◆ agent-fab {2}~\/aoc/);
     }
   });
+
+  it("shows the version in the large and the small layout, and drops it first on a narrow screen", () => {
+    const versioned = { ...head, version: "0.19.1 (af1455b)", models: { state: "checking" as const } };
+    const large = listHeader(versioned, 100, 30).map((l) => stripTerminalSequences(l));
+    assert.match(large[3]!, /^ ~\/aoc {2}◌ checking models … {2}0\.19\.1 \(af1455b\) {3}\/ search/);
+    const small = listHeader(versioned, 100, 20).map((l) => stripTerminalSequences(l));
+    assert.match(small[0]!, /^ ◆ agent-fab {2}~\/aoc {2}◌ checking models … {2}0\.19\.1 \(af1455b\) +0 running · 0 waiting · \$0\.00/);
+    const narrow = listHeader(versioned, 71, 30).map((l) => stripTerminalSequences(l));
+    assert.match(narrow[0]!, /^ ◆ agent-fab {2}~\/aoc {2}◌ checking models … +0 running · 0 waiting · \$0\.00/);
+    assert.doesNotMatch(narrow[0]!, /0\.19\.1/, "the version gives way before repo, counts and the model check");
+  });
+
+  it("passes the package's version to the board's header", () => {
+    const app = new BoardApp({
+      manager: { list: () => [], repo: "/tmp/r", sandbox: "none", models: { state: "ok", models: [], at: 0 }, unreadableRuns: () => [] } as unknown as Board,
+      tui: { requestRender() {} },
+      terminal: { rows: 30, columns: 100 },
+      demo: true,
+      onQuit: () => {},
+    });
+    const header = app.render(100).map((l) => stripTerminalSequences(l)).join("\n");
+    assert.ok(header.includes(formatVersion(CURRENT.version, CURRENT.commit)), "the board's header shows its version");
+  });
 });
 
 describe("zebra lines", () => {
@@ -452,6 +476,11 @@ describe("the detail line and the ticker", () => {
     assert.match(text(rows.find((r) => r.kind === "run")), /^#r7 · implement-ticket · \? Accept plan\? · run-r7 ← main · 07: Stocking$/);
     const budgeted = run("r8", "running", { createdAt: 0, versions: [{ n: 2, tag: "t", commit: "c", at: 0 }], budgetMs: 720_000, diff: { files: 2, added: 120, removed: 8 } } as unknown as Partial<RunState>);
     assert.match(stripTerminalSequences(rowDetail({ kind: "run", id: "run:r8", run: budgeted }, 180_000)), /^#r8 · .*v2 · ⏱12m · run-r8 ← main · \+120 -8 ·/, "the last version, the time left and the changed lines");
+    const modelled = run("r9", "succeeded", { agent: "pi", model: "prov/latest" });
+    assert.match(text({ kind: "run", id: "run:r9", run: modelled }), /· pi prov\/latest ·/, "the line shows the latest model");
+    const longModel = "my-lan-server-DeepSeek-V4.1-Flash-1214/DeepSeek-V4.1-Flash-1214";
+    const longNamed = run("r10", "succeeded", { agent: "pi", model: longModel });
+    assert.ok(text({ kind: "run", id: "run:r10", run: longNamed }).includes(`pi ${longModel}`), "the detail line keeps the full model name");
     assert.match(stripTerminalSequences(lastEvent([asking], [pass({ startedAt: 2_000 })], 10_000)), /^\d\d:\d\d {2}#r7 07: Stocking asks: Accept plan\?$/);
     assert.equal(lastEvent([], [], 0), "");
     assert.match(stripTerminalSequences(lastEvent([asking], [], 2 * 86_400_000)), /^(Jan 1|Dec 31) {2}#r7/, "a day ago: the day, not the time");

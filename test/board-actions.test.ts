@@ -77,6 +77,7 @@ const executors = (run: RunState): Executors => ({
   async openSession(options) {
     let abort = () => {};
     return {
+      model: "prov/board",
       async prompt() {
         writeFileSync(join(options.cwd, `${run.title}.txt`), `${run.title}\n`);
         if (!run.title.startsWith("held")) return { text: "done", aborted: false };
@@ -231,7 +232,7 @@ describe("board_discard", () => {
     // only a run delivered as a request finishes as delivered
     await assert.rejects(call("board_discard", { run: delta.id, as: "delivered" }), /was not delivered as a pull\/merge request: discard it instead/);
     await assert.rejects(call("board_discard", { run: delta.id, as: "deleted" }), /as is "discarded" or "delivered", not "deleted"/);
-    manager.deliver(delta.id);
+    await manager.deliver(delta.id);
     await waitFor(() => status(delta.id) === "succeeded" && manager.get(delta.id)?.state.context.pr_url === PR_URL);
 
     // discarding it names the request, finishing it as delivered too
@@ -300,13 +301,15 @@ describe("board_diff, board_log and board_status", () => {
     assert.match(log, new RegExp(`^agent-fab app\\n  #${run.id} \\[Merge\\] epsilon — Mini › exit \\(succeeded\\)`));
     assert.match(log, /     goal: epsilon\n     workflow: .*mini\.dot\n     time: \d+s active, finished \d{4}-\d\d-\d\d \d\d:\d\d UTC · cost \$0\.00, 0 tokens/);
     assert.match(log, new RegExp(`     branch: ${run.branch} \\(from main\\) in ${run.worktree}`));
-    assert.match(log, /Stages \(3\):\n  ✓ start — start, visit 1, \d+s.*\n  ✓ implement — agent, visit 1, \d+s.*\n  ✓ exit — exit/);
+    assert.match(log, /Stages \(3\):\n  ✓ start — start, visit 1, \d+s.*\n  ✓ implement — agent, visit 1, \d+s.*prov\/board.*\n  ✓ exit — exit/);
+    assert.match(log, /     model: prov\/board/);
     assert.match(log, /Last agent response \(implement\):\ndone/);
     assert.match(await call("board_log", { run: run.id, stages: 1 }), /Stages \(the last 1 of 3\):\n  ✓ exit/);
 
     // one run in board_status: branch, diff, base once checked, and where to look further
     await manager.needsUpdate(run.id);
     const one = await call("board_status", { run: run.id });
+    assert.match(one, /     model: prov\/board/);
     assert.match(one, new RegExp(`     branch: ${run.branch} \\(from main\\) in ${run.worktree}`));
     assert.match(one, /     diff: 1 file\(s\), \+1 −0\n     up to date with main\n     board_log shows its stages and last output, board_diff its changes/);
 
@@ -481,6 +484,11 @@ describe("formatRun", () => {
     assert.doesNotMatch(text({ status: "running", column: "verify", base: { branch: "main", behind: 2, conflicts: [] } }), /main/);
     assert.doesNotMatch(text({ prUrl: "https://github.com/o/r/pull/1" }), /up to date/);
     assert.doesNotMatch(text({ base: undefined }), /up to date|moved/);
+  });
+
+  it("names the latest model of a run, and nothing when no agent told one", () => {
+    assert.match(text({ model: "prov/actual" }), /model: prov\/actual/);
+    assert.doesNotMatch(text({}), /model:/);
   });
 });
 

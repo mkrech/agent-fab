@@ -17,13 +17,26 @@ function stageLine(stage: StageRecord): string {
   return `- ${stage.nodeId} (${stage.type}): ${stage.status}${extra}`;
 }
 
-/** Notes the person sent a run back with, verbatim and in full (stage type "note") */
-function noteSections(stages: readonly StageRecord[]): string[] {
+/**
+ * Notes the person sent a run back with (stage type "note"), and messages they sent a running
+ * stage, verbatim and in full. The stage that got the messages is named.
+ */
+function personSections(stages: readonly StageRecord[]): string[] {
   const out: string[] = [];
   for (const stage of stages) {
-    if (stage.type !== "note" || !stage.notes?.trim()) continue;
-    const heading = stage.summary ? `The run was ${stage.summary} with these notes from the person:` : "The run was returned with these notes from the person:";
-    out.push("", heading, stage.notes);
+    if (stage.type === "note" && stage.notes?.trim()) {
+      const heading = stage.summary ? `The run was ${stage.summary} with these notes from the person:` : "The run was returned with these notes from the person:";
+      out.push("", heading, stage.notes);
+    }
+    if (stage.messages && stage.messages.length > 0) {
+      out.push(
+        "",
+        `The person sent ${stage.nodeId} these messages while it ran (messages from the person count more than the ticket where they differ):`,
+      );
+      for (const message of stage.messages) {
+        out.push(`${message.mode === "steer" ? "steer" : "follow-up"} › ${message.text}`);
+      }
+    }
   }
   return out;
 }
@@ -65,7 +78,7 @@ export function buildPreamble(state: RunState, fidelity: string, sub?: { name: s
   if (done.length > 0) {
     lines.push("", "Stages so far:");
     for (const stage of done) lines.push(stageLine(stage));
-    lines.push(...noteSections(done));
+    lines.push(...personSections(done));
   }
 
   const ctx = Object.entries(state.context).filter(([k]) => !HIDDEN_PREFIXES.some((p) => k.startsWith(p)));
@@ -95,7 +108,7 @@ export function buildDelta(state: RunState, sinceIndex: number, currentIndex: nu
   if (between.length === 0) return undefined;
   const lines = ["## New since your last stage"];
   for (const stage of between) lines.push(stageLine(stage));
-  lines.push(...noteSections(between));
+  lines.push(...personSections(between));
   const lastCommand = [...between].reverse().find((s) => s.type === "command");
   const output = state.context["command.output"];
   if (lastCommand && typeof output === "string" && output.trim()) {

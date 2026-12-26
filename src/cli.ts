@@ -20,7 +20,7 @@ import { BoardClient, type FoundBoard, NoAnswerError, findBoards, notListening }
 import { type BoardInfo, type RunSummary, type TicketSummary, boardLabels, socketPath } from "./control/protocol.ts";
 import { startedByFab } from "./env.ts";
 import { splitPatch } from "./exec/git.ts";
-import { VERSION } from "./version.ts";
+import { type VersionInfo, CURRENT, formatVersion, versionsCompatible } from "./version.ts";
 
 const RUN_ACTIONS = ["merge", "deliver", "discard", "cancel", "update", "resume", "return"] as const;
 const PASS_ACTIONS = ["auto-stop", "auto-resume", "auto-merge", "auto-deliver", "auto-discard"] as const;
@@ -320,6 +320,8 @@ export interface ViewOptions {
   dir?: string;
   /** Ends watch, which does not end by itself */
   signal?: AbortSignal;
+  /** Version to compare the daemon with (tests); default this agent-fab */
+  localVersion?: VersionInfo;
 }
 
 /** Show the running boards; returns the exit code */
@@ -344,6 +346,7 @@ async function boardOn(path: string): Promise<FoundBoard[]> {
 
 async function showStatus(command: ViewCommand, options: ViewOptions): Promise<number> {
   const { io } = options;
+  const local = options.localVersion ?? CURRENT;
   const found = command.all ? await findBoards(options.dir) : await boardOn(socketOf(options));
   const names = boardLabels(found.map((b) => b.info));
   const boards: { name: string; info: BoardInfo; runs: RunSummary[]; autopilot: AutoPass[] }[] = [];
@@ -364,10 +367,12 @@ async function showStatus(command: ViewCommand, options: ViewOptions): Promise<n
   }
   if (!command.json) for (const { name, info, runs, autopilot } of boards) {
     const since = new Date(info.startedAt).toLocaleString();
-    io.out(`agent-fab ${info.version ?? "?"} ${info.daemon ? "daemon" : "demo board"} for ${info.demo ? name : info.repo}, PID ${info.pid}, since ${since}${info.agent ? `, agent ${info.agent}` : ""}`);
-    if (info.version !== VERSION) io.out(`  this agent-fab is ${VERSION}: agent-fab stop, then agent-fab, to run it`);
+    const version = info.version ? formatVersion(info.version, info.commit) : "?";
+    const thisAgent = formatVersion(local.version, local.commit);
+    io.out(`agent-fab ${version} ${info.daemon ? "daemon" : "demo board"} for ${info.demo ? name : info.repo}, PID ${info.pid}, since ${since}${info.agent ? `, agent ${info.agent}` : ""}`);
+    if (!versionsCompatible(local, info)) io.out(`  this agent-fab is ${thisAgent}: agent-fab stop, then agent-fab, to run it`);
     if (runs.length === 0) io.out("  no runs");
-    for (const r of runs) io.out(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.question ? `  (waits: ${r.question.title})` : ""}`);
+    for (const r of runs) io.out(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.model ? `  ${r.model}` : ""}${r.question ? `  (waits: ${r.question.title})` : ""}`);
     if (autopilot.length > 0) io.out("  autopilot:");
     for (const p of autopilot) for (const line of formatPass(p)) io.out(`  ${line}`);
   }
@@ -413,7 +418,7 @@ const NOT_FOR_RUNS = "The agent of a run cannot use the board it runs on";
 /** Carry out a command on the repo's daemon; returns the exit code */
 export async function runCli(
   command: DaemonCommand,
-  options: { connect: () => Promise<BoardClient>; io: CliIo; pollMs?: number; note?: (info: BoardInfo) => string | undefined },
+  options: { connect: () => Promise<BoardClient>; io: CliIo; pollMs?: number; note?: (info: BoardInfo) => string | undefined; localVersion?: VersionInfo },
 ): Promise<number> {
   const { io } = options;
   const pollMs = options.pollMs ?? 2000;
@@ -421,6 +426,12 @@ export async function runCli(
   const client = await options.connect();
   try {
     const info = await client.hello();
+    const local = options.localVersion ?? CURRENT;
+    if (!versionsCompatible(local, info)) {
+      throw new Error(
+        `the daemon runs agent-fab ${formatVersion(info.version, info.commit)}, this is ${formatVersion(local.version, local.commit)}: agent-fab stop, once no run is active, makes the next command start the new one`,
+      );
+    }
     const note = options.note?.(info);
     if (note) io.err(`Note: ${note}`);
     const json = (value: unknown) => io.out(JSON.stringify(value, null, 2));

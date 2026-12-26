@@ -10,7 +10,7 @@ import type { RunManager } from "../board/manager.ts";
 import { findTicketWorkflow, workflowFileName, workflowOf, workflowProblem } from "../board/ticket-workflow.ts";
 import { DEFAULT_FEATURE, createTicket, ticketFeatures } from "../board/new-ticket.ts";
 import type { QuestionAnswer, RunState } from "../engine/types.ts";
-import { VERSION } from "../version.ts";
+import { type VersionInfo, CURRENT } from "../version.ts";
 import {
   type AnswerParams,
   BOARD_CALLS,
@@ -52,6 +52,8 @@ export interface ControlServerOptions {
   demo?: boolean;
   /** Socket path; default socketPath(manager.repo) */
   path?: string;
+  /** Version the server reports in hello (tests); default the package's own */
+  version?: VersionInfo;
   /** The board's backlog; without it backlog returns no tickets and start_ticket is refused */
   backlog?: Backlog;
   /** The ticket autopilot (the daemon's); without it the auto_ requests are refused */
@@ -109,8 +111,9 @@ export async function createTicketOnBoard(
   await backlog.refresh();
   const ticket = findTicket(backlog.all(), created.id);
   const runs = manager.list();
+  const blocker = ticketStartBlocker(ticket, runs) ?? (await manager.sandboxBlocker());
   return {
-    ticket: summarizeTicket(ticket, runs, ticketStartBlocker(ticket, runs), true),
+    ticket: summarizeTicket(ticket, runs, blocker, true),
     committed: created.committed,
     ...(created.notCommittedReason ? { notCommittedReason: created.notCommittedReason } : {}),
   };
@@ -122,7 +125,7 @@ export async function startTicket(manager: RunManager, backlog: Backlog, query: 
   const ticket = findTicket(backlog.all(), query);
   // merged in an open pass, or one a running pass takes in turn: not by hand
   const elsewhere = new Map([...((await auto?.held()) ?? []), ...((await auto?.planned()) ?? [])]);
-  const blocker = ticketStartBlocker(ticket, manager.list(), elsewhere);
+  const blocker = ticketStartBlocker(ticket, manager.list(), elsewhere) ?? (await manager.sandboxBlocker());
   if (blocker) throw new Error(blocker);
   const workflow = ticketsWorkflow(ticket, manager);
   const title = `${ticket.number}: ${ticket.title}`;
@@ -187,6 +190,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
     unlinkSync(path);
   }
 
+  const version = options.version ?? CURRENT;
   const info: BoardInfo = {
     protocol: PROTOCOL_VERSION,
     repo: manager.repo,
@@ -195,9 +199,13 @@ export async function startControlServer(manager: RunManager, options: ControlSe
     pid: process.pid,
     startedAt: Date.now(),
     demo: options.demo ?? false,
-    version: VERSION,
+    ...(version.version ? { version: version.version } : {}),
+    ...(version.commit ? { commit: version.commit } : {}),
+    ...(version.sources ? { sources: true } : {}),
     daemon: options.daemon !== undefined,
     ...(!options.demo && manager.defaultAgent ? { agent: manager.defaultAgent } : {}),
+    sandbox: manager.sandbox,
+    ...(manager.sandboxHosts.length > 0 ? { sandboxHosts: [...manager.sandboxHosts] } : {}),
   };
   /** Is the run's worktree on disk? undefined where there are none (the demo) */
   const worktreeExists = (s: RunState) => (manager.usesGit ? existsSync(s.worktree) : undefined);
@@ -313,10 +321,13 @@ export async function startControlServer(manager: RunManager, options: ControlSe
               const runs = manager.list();
               const held = await options.auto?.held();
               const workflows = manager.listWorkflows();
+              const sandbox = await manager.sandboxBlocker();
               const blocker = (t: Ticket) => {
                 const why = ticketStartBlocker(t, runs, held);
                 const problem = why ? undefined : workflowProblem(t, workflows);
-                return problem ? `Ticket ${t.number}: ${problem}` : why;
+                if (problem) return `Ticket ${t.number}: ${problem}`;
+                if (why) return why;
+                return sandbox;
               };
               const tickets = which ? [findTicket(backlog.all(), which)] : backlog.open();
               send(socket, { id, result: tickets.map((t) => summarizeTicket(t, runs, blocker(t), which !== undefined)) });

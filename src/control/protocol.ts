@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { DONE_STATUSES, runForTicket, type Ticket } from "../board/backlog.ts";
 import { columnFor, type Column } from "../board/columns.ts";
-import { mergeStateBlocker, prUrlOf } from "../engine/state.ts";
+import { mergeStateBlocker, prUrlOf, sandboxOf } from "../engine/state.ts";
 import type { LogEntry, PendingQuestion, RunState, StageRecord } from "../engine/types.ts";
 import type { ModelCheckState, UnreadableRunFile } from "../board/manager.ts";
 import { fabEnv } from "../env.ts";
@@ -47,12 +47,20 @@ export interface BoardInfo {
   pid: number;
   startedAt: number;
   demo: boolean;
-  /** agent-fab version of the serving process (since protocol 2) */
+  /** agent-fab version number of the serving process (since protocol 2) */
   version?: string;
+  /** Commit the serving process was built from, with "+" when tracked files had changes; absent for a release or without git */
+  commit?: string;
+  /** The serving process runs from the sources (a checkout), not from a built package */
+  sources?: boolean;
   /** Served by a daemon (agent-fab serve) that a TUI connects to, not by a TUI (since protocol 2) */
   daemon?: boolean;
   /** Agent of nodes without an agent attribute (since 0.9.0; not for the demo) */
   agent?: string;
+  /** Sandbox provider new runs use, e.g. "none" or "srt" */
+  sandbox?: string;
+  /** Hosts from .board/config.json sandboxHosts every process of a run may reach */
+  sandboxHosts?: string[];
 }
 
 /**
@@ -136,6 +144,10 @@ export interface RunSummary {
   branch?: string;
   baseBranch?: string;
   worktree?: string;
+  /** Sandbox provider the run uses; run files without the field count as "none" */
+  sandbox?: string;
+  /** Model of the latest agent stage as provider/model, when one was reported or named */
+  model?: string;
   /** The last published version (runs with versions merge it, not the whole branch), e.g. "v2 (run/a3d7d8/v2)" */
   version?: string;
   createdAt: number;
@@ -197,12 +209,14 @@ export function summarizeRun(s: RunState, worktreeExists?: boolean): RunSummary 
     branch: s.branch,
     baseBranch: s.baseBranch,
     worktree: s.worktree,
+    sandbox: sandboxOf(s),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
   const last = s.versions?.at(-1);
   if (last) summary.version = `v${last.n} (${last.tag})`;
   if (s.currentNode) summary.node = s.currentNode;
+  if (s.model) summary.model = s.model;
   if (s.error) summary.error = s.error;
   if (s.diff) summary.diff = { ...s.diff };
   const pr = prUrlOf(s);

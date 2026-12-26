@@ -4,10 +4,11 @@ The board from the shell, for scripts, cron and agents without a plugin. The com
 
 | Command | Effect |
 |---|---|
+| `agent-fab --version`, `-v` | the version agent-fab is, e.g. `0.19.1 (af1455b)` with `+` after the commit when tracked files had changes; a release or a build without git shows only the number. Needs no repo and starts no daemon |
 | `agent-fab tickets [feature]` | the open tickets, with their state and workflow |
 | `agent-fab start <ticket>` | start the run of a ticket (`calc/03`, `03` or its path), like `s` on the board |
 | `agent-fab auto <feature>` | start the [autopilot](autopilot.md) over the ready tickets of a feature, like `A` |
-| `agent-fab status [repo]` | the repo's daemon, its runs and the autopilot |
+| `agent-fab status [repo]` | the repo's daemon, its version and runs and the autopilot (`--json` has the version number and commit in fields of their own); works with a daemon of any version or commit |
 | `agent-fab log <run>` | a run's stages, the last agent response and the last command output |
 | `agent-fab diff <run>` | a run's changes against its base branch, as a patch for `git apply` (binary files included); whose they are and their size go to stderr |
 | `agent-fab watch [repo]` | the runs now and after every change, a line for each with its question, until `^C`; also from before the daemon starts until after it stopped |
@@ -23,7 +24,7 @@ What acts on a run, a pass or the backlog asks first:
 | `agent-fab cancel <run>`, `agent-fab resume <run>` | stop an active run, continue an interrupted, cancelled or model-error run where it stopped, like `x` and `r` |
 | `agent-fab return <run> "<notes>"` | send a finished run back with notes on what should be better, like `R`: commits changes made in the worktree by hand first, keeps its worktree and session, and runs checks and reviews again from the first agent stage (or `return_to`). Notes may span several lines and must not be empty |
 | `agent-fab answer <run> <option>` | answer its question with the key or text of an option. `--text` adds a note, or is the answer where free text is asked for |
-| `agent-fab steer <run> "<message>"` | tell its agent something now, with `--follow-up` after its current turn |
+| `agent-fab steer <run> "<message>"` | tell its agent something now, with `--follow-up` after its current turn; kept with the stage that got it and given to later stages in their context |
 | `agent-fab new "<title>"` | write a ticket and commit it, like `n`: `--feature`, `--what`, `--criterion` (once for each), `--blocked-by 02,03`, `--workflow` |
 | `agent-fab auto-stop`, `auto-resume`, `auto-merge`, `auto-deliver`, `auto-discard` `[pass]` | act on an [autopilot](autopilot.md) pass; without its id, the only one it applies to |
 
@@ -79,12 +80,15 @@ A program that asks the person itself runs the command twice: with `--dry-run --
 `status --json` and `watch --json` give the boards in the same form, so a program can show them without knowing agent-fab's socket:
 
 ```json
-{ "format": 1, "boards": [{ "name": "app", "info": { "repo": "/Users/me/code/app", "version": "…" }, "runs": [], "autopilot": [] }] }
+{ "format": 1, "boards": [{ "name": "app", "info": { "repo": "/Users/me/code/app", "version": "0.19.1", "commit": "af1455b" }, "runs": [], "autopilot": [] }] }
 ```
 
 - **`format`** counts up when a field goes or changes its meaning. New fields come without that, so ignore the ones you do not know
 - **`boards`** is empty when none runs. `name` tells repos with the same name apart
-- **`runs`** are the board's runs, with `status`, `node` and, while one waits, its `question`
+- **`info.version`** is the version number, **`info.commit`** the commit the daemon was built from (with `+` when tracked files had changes); a release or a build without git has no `commit`. From the sources the commit is the checked-out one. `info.sources` marks a daemon running from the sources
+
+A command that needs the daemon refuses one of another version, or another commit of the same version when both are built packages, with a message naming both (`agent-fab stop`, then `agent-fab`). Without a commit, or when either side runs from the sources, only the numbers count. `stop` and `status` work with a daemon of any version or commit.
+- **`runs`** are the board's runs, with `status`, `node`, the latest `model` (when an agent reported one or the workflow named one) and, while one waits, its `question`
 - **`autopilot`** only comes with `status`
 - **`watch`** ends when nobody reads its output any more, at the next change. With `--until-eof` it also ends with its stdin, so it does not outlive the program that started it
 - **Every line of `watch` has all of it**, not what changed: keep the last one. A change can be as small as a run's tokens, at most four lines a second per board

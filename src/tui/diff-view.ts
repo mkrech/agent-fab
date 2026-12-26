@@ -1,6 +1,6 @@
 // The diff of a run: its keys, opening it (live, or from a saved run's merge commit) and its text.
 
-import { prUrlOf } from "../engine/state.ts";
+import { prUrlOf, sandboxOf } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
 import { mergedRunDiff } from "../exec/git.ts";
 import { c, fit, spread } from "./draw.ts";
@@ -21,7 +21,7 @@ export async function openDiff(host: BoardHost, runId: string | undefined): Prom
 /** D on a saved run: its branch is gone, so from its merge commit */
 export async function openPastDiff(host: BoardHost, view: Extract<View, { kind: "detail" }>, run: RunState): Promise<void> {
   await host.attempt(async () => {
-    const text = await mergedRunDiff(host.manager.repo, run.id);
+    const text = await mergedRunDiff(host.manager.repo, run.id, { sandboxed: sandboxOf(run) !== "none" });
     if (text === undefined) {
       const pr = prUrlOf(run);
       throw new Error(`The merge commit of run ${run.id} is not in this repo${pr ? `: it was delivered as ${pr}` : " (any more)"}`);
