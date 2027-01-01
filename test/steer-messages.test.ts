@@ -2,9 +2,9 @@
 // them, shown there, persisted, and given to later stages in their context.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { RunManager } from "../src/board/manager.ts";
 import { formatRunLog, formatStage } from "../src/control/board-tools.ts";
 import { runDetails } from "../src/control/protocol.ts";
@@ -13,16 +13,8 @@ import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
 import type { Executors, LlmSessionOptions, RunState, StageRecord } from "../src/engine/types.ts";
 import { renderDetail } from "../src/tui/detail-view.ts";
-import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import { loadWorkflowSource } from "../src/workflow/load.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const root of roots) rmSync(root, { recursive: true, force: true });
-});
-
-const strip = (text: string) => stripTerminalSequences(text);
+import { strip, tempDir, waitFor } from "./helpers.ts";
 
 interface PromptRecord {
   nodeId: string;
@@ -101,14 +93,6 @@ function setup(source: string, overrides: Partial<RunState> = {}) {
   });
   Object.assign(state, overrides);
   return { workflow, state };
-}
-
-async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
 }
 
 function deferred<T>() {
@@ -403,8 +387,7 @@ describe("messages to a running agent", () => {
   });
 
   it("keeps the messages after a restart of the daemon", async () => {
-    const repo = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-messages-")));
-    roots.push(repo);
+    const repo = tempDir("agent-fab-messages-");
     const workflowPath = join(repo, "one.dot");
     writeFileSync(workflowPath, ONE);
     let release = () => {};

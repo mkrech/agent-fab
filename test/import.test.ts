@@ -2,25 +2,19 @@
 // at load time, with no boundary at run time.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
 import type { CommandOptions, Executors, RunState } from "../src/engine/types.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { type Workflow, str } from "../src/workflow/model.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
+import { tempDir } from "./helpers.ts";
 
 function files(map: Record<string, string>): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-import-")));
-  roots.push(d);
+  const d = tempDir("agent-fab-import-");
   for (const [name, text] of Object.entries(map)) writeFileSync(join(d, name), text);
   return d;
 }

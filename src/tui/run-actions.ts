@@ -4,6 +4,7 @@
 import { deliveredTicket } from "../board/backlog.ts";
 import { nextBudget } from "../board/manager.ts";
 import type { MaybePromise } from "../board/board.ts";
+import { boxGoneMessage, filesKind, filesOf, worktreeNoBoxMessage } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
 import { ConfirmDialog, InputDialog, NotesDialog, QuestionDialog } from "./dialogs.ts";
 import type { BoardHost } from "./host.ts";
@@ -110,7 +111,7 @@ function askMerge(host: BoardHost, runId: string): void {
     : "";
   host.dialog = new ConfirmDialog(
     "Merge",
-    `Merge ${target.label} into ${run.baseBranch} with --no-ff and remove the worktree ${run.worktree}?${note}`,
+    `Merge ${target.label} into ${run.baseBranch} with --no-ff and remove the ${filesOf(run)}?${note}`,
     () => {
       host.dialog = undefined;
       if (host.view.kind !== "board") host.view = { kind: "board" };
@@ -161,7 +162,7 @@ export function confirmDiscard(host: BoardHost, runId: string | undefined): void
   if (delivered) {
     host.dialog = new ConfirmDialog(
       "Done",
-      `Run ${run.id} is delivered: ticket ${delivered.number} is ${delivered.status} in ${run.baseBranch}. Remove worktree ${run.worktree} and the local branch ${run.branch}? The pull/merge request and the pushed branch stay as they are.`,
+      `Run ${run.id} is delivered: ticket ${delivered.number} is ${delivered.status} in ${run.baseBranch}. Remove ${run.box ? "its " : ""}${filesOf(run)} and the local branch ${run.branch}? The pull/merge request and the pushed branch stay as they are.`,
       () => {
         host.dialog = undefined;
         if (host.view.kind !== "board") host.view = { kind: "board" };
@@ -175,7 +176,7 @@ export function confirmDiscard(host: BoardHost, runId: string | undefined): void
   }
   host.dialog = new ConfirmDialog(
     "Discard",
-    `Discard run ${run.id}? Worktree ${run.worktree} and branch ${run.branch} will be deleted. This cannot be undone.`,
+    `Discard run ${run.id}? ${run.box ? "Its box" : `Worktree ${run.worktree}`} and branch ${run.branch} will be deleted. This cannot be undone.`,
     () => {
       host.dialog = undefined;
       if (host.view.kind !== "board") host.view = { kind: "board" };
@@ -200,7 +201,7 @@ function askReturn(host: BoardHost, runId: string): void {
   if (!run) return;
   const open = (initial: { notes?: string; error?: string } = {}): NotesDialog => new NotesDialog(
     "Return run",
-    `Send run ${run.id} (${run.title}) back with what should be better. Changes made in the worktree by hand are committed first; its agent continues its session, and checks and review run again.`,
+    `Send run ${run.id} (${run.title}) back with what should be better. Changes made in the ${filesKind(run)} by hand are committed first; its agent continues its session, and checks and review run again.`,
     (notes) => {
       host.dialog = undefined;
       if (host.view.kind !== "board") host.view = { kind: "board" };
@@ -229,7 +230,7 @@ export function confirmAbort(host: BoardHost, runId: string | undefined): void {
   if (!run || (run.status !== "running" && run.status !== "waiting")) return;
   host.dialog = new ConfirmDialog(
     "Cancel",
-    `Cancel run ${run.id} (${run.title})? pi is stopped, the worktree is kept.`,
+    `Cancel run ${run.id} (${run.title})? pi is stopped, the ${filesKind(run)} is kept.`,
     () => {
       host.dialog = undefined;
       void host.attempt(() => host.manager.cancel(run.id), `Run ${run.id} cancelled`);
@@ -239,6 +240,21 @@ export function confirmAbort(host: BoardHost, runId: string | undefined): void {
     },
     true,
   );
+}
+
+/** S: a shell in the run's box, opened for it and closed again when the shell ends */
+export function openShell(host: BoardHost, runId: string | undefined): void {
+  const run = runId ? host.manager.get(runId)?.state : undefined;
+  if (!run) return;
+  if (!run.box) {
+    host.notify(worktreeNoBoxMessage(run), "error");
+    return;
+  }
+  if (run.box.gone) {
+    host.notify(boxGoneMessage(run), "error");
+    return;
+  }
+  host.shell(run.id);
 }
 
 export function resumeRun(host: BoardHost, runId: string | undefined): void {

@@ -1,6 +1,6 @@
 {
   "name": "agent-fab",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Terminal board that runs your tickets through coding-agent workflows (pi, opencode, Claude Code): worktrees, human gates, PRs",
   "keywords": [
     "pi-package",
@@ -36,6 +36,7 @@
     "bin/",
     "dist/",
     "src/",
+    "Dockerfile",
     "extension/",
     "opencode-plugin/",
     "plugin-shared/",

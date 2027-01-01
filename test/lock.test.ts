@@ -1,21 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { existsSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { LockError, acquireLock, lockPath, readLock, takeoverGuardPath } from "../src/board/lock.ts";
-
-const dirs: string[] = [];
-after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+import { tempDir } from "./helpers.ts";
 
 function boardDir(): string {
-  const d = mkdtempSync(join(tmpdir(), "agent-fab-lock-"));
-  dirs.push(d);
-  return join(d, ".board");
+  return join(tempDir("agent-fab-lock-"), ".board");
 }
 
 /** PID of a process that is guaranteed to have exited */

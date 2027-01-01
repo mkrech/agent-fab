@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
 import { columnFor } from "../src/board/columns.ts";
+import { waitFor } from "./helpers.ts";
 
 interface Script {
   /** Answers per node ID, in order */
@@ -128,14 +129,6 @@ function setup(source: string, script: Script, inputs: Record<string, string> = 
   const logs: LogEntry[] = [];
   const runner = new WorkflowRunner(workflow, state, wrap ? wrap(executors) : executors, { onLog: (e) => logs.push(e) });
   return { runner, workflow: workflow!, state, executors, rec, logs };
-}
-
-async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout while waiting");
-    await new Promise((r) => setTimeout(r, 5));
-  }
 }
 
 const FEATURE = `

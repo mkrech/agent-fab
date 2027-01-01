@@ -1,7 +1,7 @@
 // The daemon of a repo (agent-fab serve): owns its RunManager, the runners and their pi processes,
 // and serves them on the repo's control socket, to the TUI (RemoteBoard) and the pi extension.
 // Quitting a TUI only disconnects it; the runs keep going until the daemon stops (agent-fab stop,
-// Q on the board, SIGTERM, or idle: no active run and no TUI for idleMs).
+// Q on the board, SIGTERM, or idle: no active run, no TUI and no shell in a box for idleMs).
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { AutoPilot } from "./board/auto.ts";
@@ -157,7 +157,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     throw err;
   }
   log(`serving ${manager.repo} on ${control.path} (PID ${process.pid})`);
-  // as the board did when it started: base status of finished runs, models of all workflows
+  // as the board did when it started: boxes, base status of finished runs, models of all workflows
+  void manager.checkBoxes();
   void manager.refreshBaseStatus();
   void manager.checkAllModels();
 
@@ -166,7 +167,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let idleSince = Date.now();
     idleTimer = setInterval(
       () => {
-        const busy = control!.boardClients > 0 || auto.active !== undefined || manager.list().some((s) => isActive(s.status));
+        const busy = control!.boardClients > 0 || manager.shellOpen || auto.active !== undefined || manager.list().some((s) => isActive(s.status));
         if (busy) idleSince = Date.now();
         else if (Date.now() - idleSince >= idleMs) void stop(`idle for ${Math.round(idleMs / 60_000)} min`);
       },

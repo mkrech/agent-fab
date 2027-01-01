@@ -3,11 +3,10 @@
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { fabEnv } from "../env.ts";
 import type { AgentBackend } from "../engine/types.ts";
 import type { AgentInfo } from "../workflow/validate.ts";
 import { PI_RESOURCE_ATTRS, describePiResources, piResourceArgs, resolvePiResources } from "../workflow/pi-resources.ts";
-import { piAgentDir, piSandboxNetwork, piSandboxRead, piSessionsDir, preparePiHome } from "./agent-sandbox.ts";
+import { piAgentDir, piSandboxNetwork, piSessionsDir, preparePiHome } from "./agent-sandbox.ts";
 import { PiSession, checkModel } from "./pi-rpc.ts";
 import type { Sandbox } from "./sandbox.ts";
 
@@ -24,10 +23,8 @@ export interface PiBackendOptions {
 export function createPiBackend(options: PiBackendOptions): AgentBackend {
   return {
     ...PI_AGENT,
-    sandboxRead: () => piSandboxRead({ home: "" }),
-    sandboxTools: () => [options.command ?? fabEnv("PI") ?? "pi"],
     sandboxNetwork: () => piSandboxNetwork({ home: "" }),
-    prepareSandbox: (home) => preparePiHome({ home }),
+    prepareSandbox: (home, log) => preparePiHome({ home }, log),
     async openSession(sessionOptions, sandbox?: Sandbox) {
       const home = sandbox?.home;
       // in a sandbox the sessions live in the run's private home (prepared when the sandbox
@@ -37,7 +34,8 @@ export function createPiBackend(options: PiBackendOptions): AgentBackend {
       const resources = resolvePiResources(sessionOptions.attrs?.node ?? {}, sessionOptions.attrs?.graph ?? {});
       const env = {
         ...(sessionOptions.env ?? {}),
-        ...(home ? { PI_CODING_AGENT_DIR: piAgentDir(home) } : {}),
+        // offline: pi asks no server for its updates and packages; its models it reaches all the same
+        ...(home ? { PI_CODING_AGENT_DIR: piAgentDir(home), PI_OFFLINE: "1" } : {}),
       };
       const session = await PiSession.open({ ...sessionOptions, ...(Object.keys(env).length > 0 ? { env } : {}) }, dir, options.command, piResourceArgs(resources), sandbox);
       session.settings = describePiResources(resources) || undefined;

@@ -1,21 +1,20 @@
 // The repo's .board/config.json: its agent, and the order --agent > AGENT_FAB_AGENT > config > pi.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { agentMismatch, chooseAgent, readBoardConfig, writeBoardConfig } from "../src/board/config.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git, tempDir } from "./helpers.ts";
 
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-config-")));
-after(() => rmSync(root, { recursive: true, force: true }));
+const root = tempDir("agent-fab-config-");
 const BIN = resolve(import.meta.dirname, "../bin/agent-fab.ts");
 
 function repoWith(name: string, config?: string): string {
   const repo = join(root, name);
   mkdirSync(join(repo, ".board"), { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  git(repo, "init", "-q", "-b", "main");
   if (config !== undefined) writeFileSync(join(repo, ".board", "config.json"), config);
   return repo;
 }
@@ -84,7 +83,7 @@ describe(".board/config.json", () => {
     const env: NodeJS.ProcessEnv = { ...process.env, AGENT_FAB_SOCKET_DIR: join(root, "sockets2"), AGENT_FAB_IDLE_MINUTES: "0" };
     delete env.AGENT_FAB_AGENT;
     const repo = repoWith("daemon", '{ "agent": "opencode" }');
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
     const statusWith = async (extra: NodeJS.ProcessEnv): Promise<string> => {
       const daemon = spawn(process.execPath, [BIN, "serve", repo], { env: { ...env, ...extra }, stdio: "ignore" });
       try {

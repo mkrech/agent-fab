@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -9,30 +9,14 @@ import { socketPath, runDetails } from "../src/control/protocol.ts";
 import { RemoteBoard } from "../src/control/remote-board.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import type { Executors } from "../src/engine/types.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { tempDir, waitFor } from "./helpers.ts";
 
-const roots: string[] = [];
 const servers: ControlServer[] = [];
 after(async () => {
   for (const s of servers) await s.close();
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(join(SHORT_TMP, prefix)));
-  roots.push(d);
-  return d;
-}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function waitFor(check: () => boolean, ms = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await sleep(10);
-  }
-}
 
 const COMMAND_WORKFLOW = `digraph Log {
   graph [goal="{{ inputs.task }}"]

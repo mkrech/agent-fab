@@ -27,9 +27,9 @@ digraph QuickTicket {
 
 | In the workflow | In agent-fab |
 |---|---|
-| `box` (agent) | pi with tools in the worktree |
+| `box` (agent) | pi with tools in the worktree or box |
 | `tab` (prompt) | pi with `--no-tools`, own session |
-| `parallelogram` / `script=` | shell in the worktree, exit code 0 = `succeeded` |
+| `parallelogram` / `script=` | shell in the worktree or box, exit code 0 = `succeeded` |
 | `hexagon` (human) | the run waits for your answer; options from edge labels (`[A] Approve`), `freeform=true` for free text |
 | `diamond` (conditional) | evaluates `condition=`; see [Conditions](#conditions) |
 | `import="file.dot"` | copies another workflow in at this point; see [Imports](#imports) |
@@ -41,11 +41,11 @@ digraph QuickTicket {
 | `{{ goal }}`, `{{ inputs.X }}` | placeholders; `inputs.task` is the ticket's number and title, `inputs.ticket` its path; every other `inputs.X` becomes a field of its own in the dialog of `s` (the autopilot and `board_start_ticket` cannot fill such a field) |
 | `prompt="@file.md"`, `script="@file.sh"` | file relative to the workflow file, read in at load time; in scripts, placeholders are shell-quoted, so write them without quotes (`spec={{ inputs.spec }}`, not `"{{ inputs.spec }}"`); `agent-fab check` warns about quoted ones |
 | `phase="plan"`, `"work"`, `"verify"` (agent-fab) | where `board_status` says the run stands while the node runs: `plan` and `work` are Working, `verify` is Verify; from the first `verify` the run stays in Verify, except for `plan`. Without it: command nodes are `verify`, all others `work` |
-| `pull_request=true` on the graph (agent-fab) | after a successful run, deliver it as a pull/merge request automatically; see [Pull requests](pull-requests.md) |
+| `pull_request=true` on the graph (agent-fab) | after a successful run without a box, deliver it as a pull/merge request automatically; a sandboxed run cannot be delivered (`pull_request=true` and `p` are refused: merge locally or use `"sandbox": "none"`); see [Pull requests](pull-requests.md) |
 | `update=true` on the graph (agent-fab) | marks `lib/update.dot`, the building block for `u`; see [Updating a run](board.md#updating-a-run) |
 | `return_to="node"` on the graph (agent-fab) | the agent stage `R` returns a finished run to; without it the first agent stage of the workflow. `agent-fab check` reports a `return_to` that names no agent stage; see [Returning a run with notes](board.md#returning-a-run-with-notes) |
 
-Command nodes and pi see the environment variables `AGENT_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`. Checkpoints, version tags and the final commit before a merge run no git hook, neither from `.git/hooks` nor from `core.hooksPath`; the merge into the checked-out branch runs them as usual, as does a commit the person or the agent makes. For a sandboxed run the merge leaves the repo's hooks out too (the board says so), and configured git filters/merge/diff programs must be allowed (`git-lfs`, `git lfs`, `git-crypt` or listed in `sandboxFilters`) and are checked before merge; see [Sandbox](getting-started.md#sandbox).
+Command nodes and pi see the environment variables `AGENT_FAB=1`, `AGENT_FAB_RUN_ID`, `AGENT_FAB_TITLE`, `AGENT_FAB_BRANCH` and `AGENT_FAB_BASE_BRANCH`. Because agent-fab commits a checkpoint after every stage, a plain `git diff` is usually empty; the changes of a run are shown by `git diff "$AGENT_FAB_BASE_BRANCH"...HEAD`. Checkpoints, version tags and the final commit before a merge run no git hook, neither from `.git/hooks` nor from `core.hooksPath`; the merge into the checked-out branch runs them as usual, as does a commit the person or the agent makes. For a sandboxed run the merge leaves the repo's hooks out too (the board says so), and only allowed git filter, merge and diff programs may be configured; see [Sandbox](sandbox.md#what-it-protects-and-what-not).
 
 Bundled in `examples/workflows/`:
 
@@ -123,7 +123,7 @@ Up to 0.7, agent-fab also had sub-workflows with a boundary at run time (`shape=
 
 ## Checks
 
-The example workflows check with `.board/check.sh` in the run's worktree (via `scripts/check.sh`). What a project checks is thus in the repo, not in the workflow. Without the file, `npm test` still runs when `package.json` exists; otherwise the check fails with "No check configured".
+The example workflows check with `.board/check.sh` in the run's worktree or box (via `scripts/check.sh`). What a project checks is thus in the repo, not in the workflow. Without the file, `npm test` still runs when `package.json` exists; otherwise the check fails with "No check configured".
 
 Convention for `check.sh`:
 
@@ -195,7 +195,7 @@ review [prompt="…", agent=pi, model="kiro/claude-opus-5-5"]
 
 ### opencode
 
-agent-fab runs opencode through the Agent Client Protocol: `opencode acp`, one process per session, in the run's worktree (another command: `AGENT_FAB_OPENCODE`). Sign in first (`opencode auth login`); the worktree's opencode configuration (agents, MCP servers, permissions) applies.
+agent-fab runs opencode through the Agent Client Protocol: `opencode acp`, one process per session, in the run's worktree or box (another command: `AGENT_FAB_OPENCODE`). Sign in first (`opencode auth login`); the run's opencode configuration (agents, MCP servers, permissions) applies.
 
 - Models as opencode names them, `provider/model` (`opencode models` lists them): `model="anthropic/claude-sonnet-5-5"`, or `provider` and `model` separately. A model without a provider works when exactly one provider offers it. `reasoning_effort` picks one of the model's variants; one the model does not have is ignored (the log says so).
 - opencode's permission requests show up on the board as a question ("opencode asks"), like a human gate.
@@ -206,7 +206,7 @@ agent-fab runs opencode through the Agent Client Protocol: `opencode acp`, one p
 
 ### Claude Code
 
-agent-fab runs Claude Code through the same Agent Client Protocol backend as opencode: `claude-agent-acp`, one process per session, in the run's worktree (another command: `AGENT_FAB_CLAUDE`). Install the adapter and sign in to Claude Code first; models, permissions, limits and cost are described in [Claude Code](claude-code.md).
+agent-fab runs Claude Code through the same Agent Client Protocol backend as opencode: `claude-agent-acp`, one process per session, in the run's worktree or box (another command: `AGENT_FAB_CLAUDE`). Install the adapter and sign in to Claude Code first; models, permissions, limits and cost are described in [Claude Code](claude-code.md).
 
 - Models: `default`, `opus`, `fable`, `sonnet`, `haiku`; `model="opus"` works with `provider="anthropic"` and without a provider. An unknown model lists the offered ones.
 - agent-fab sets the permission mode to `auto`, or `acceptEdits` where `auto` is not offered; `bypassPermissions` is never set, and the run's log names the mode. What Claude still asks appears as a question on the board.
@@ -228,4 +228,4 @@ review    [prompt="…", pi.extensions="builtin:mcp, ./ext/guard.ts"]
 | `pi.skills` | `all` (default), `none`, list of paths | `--no-skills`, per entry `--skill` |
 | `pi.mcp` | `true` (default), `false` | `--no-mcp` |
 
-Paths are relative to the worktree, i.e. to the repo. In a thread, nodes share one pi session; the setting of the first executed node applies. Note: if the provider or the subagent tool comes from an extension (e.g. `pi-provider-kiro`, `pi-subagents`), it must be listed under `pi.extensions`.
+Paths are relative to the run's root (its worktree or box), i.e. to the repo. In a thread, nodes share one pi session; the setting of the first executed node applies. Note: if the provider or the subagent tool comes from an extension (e.g. `pi-provider-kiro`, `pi-subagents`), it must be listed under `pi.extensions`.

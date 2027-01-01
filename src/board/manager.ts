@@ -7,8 +7,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, appendFileS
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WorkflowRunner } from "../engine/runner.ts";
-import { DELIVERY_NODE_KEY, SANDBOX_DELIVERY_REFUSED, UPDATE_NODE_KEY, createRunState, deliveryStateBlocker, inDelivery, inUpdate, mergeStateBlocker, prUrlOf, resumableStatus, sandboxOf, sandboxPullRequestRefused } from "../engine/state.ts";
-import type { AgentBackend, Executors, LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
+import { DELIVERY_NODE_KEY, SANDBOX_DELIVERY_REFUSED, UPDATE_NODE_KEY, createRunState, deliveryStateBlocker, inDelivery, inUpdate, mergeStateBlocker, prUrlOf, resumableStatus, boxGoneMessage, sandboxOf, sandboxPullRequestRefused, worktreeNoBoxMessage } from "../engine/state.ts";
+import { SetupError, type AgentBackend, type Executors, type LogEntry, type QuestionAnswer, type RunState } from "../engine/types.ts";
+import { describeLfs, missingLfs, takeCommits, takeLfs } from "../exec/box-git.ts";
+import { type CopiedFiles, assertNewFolder, copyFilesFromBox } from "../exec/box-files.ts";
 import * as gitOps from "../exec/git.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { appendLogEntry, type Board, trimLog } from "./board.ts";
@@ -16,20 +18,25 @@ import { RunLogFile, logFileOf, readLogFile } from "./log-file.ts";
 import { type LockInfo, acquireLock } from "./lock.ts";
 import { createLocalExecutors, pickBackend } from "../exec/local.ts";
 import { createBuiltinBackends } from "../exec/agents.ts";
-import { opensLocalBinding } from "../exec/srt.ts";
+import { DEFAULT_LIMITS, parseMemory } from "../exec/sandbox-env.ts";
+import { isLoopbackHost, splitHostAndPort } from "../exec/sandbox-hosts.ts";
 import {
-  ensurePrivateRunDirs,
   missingSandboxEnv,
   noneProvider,
-  removePrivateRunDirs,
+  REMOVED_SANDBOX_PROVIDERS,
+  removedRunSandboxMessage,
+  removedSandboxMessage,
   sandboxProviders as builtinSandboxProviders,
   sandboxUnavailableMessage,
+  type BoxProvider,
   type Sandbox,
+  type SandboxLimits,
   type SandboxNetworkRules,
+  type SandboxProcess,
   type SandboxProvider,
   type SandboxRun,
 } from "../exec/sandbox.ts";
-import { readBoardConfig, resolveSandboxReadPath } from "./config.ts";
+import { readBoardConfig } from "./config.ts";
 import { DELIVERY_UNAVAILABLE, type LoadResult, UPDATE_UNAVAILABLE, deliveryUnavailableReason, isFile, loadRunWorkflow, loadWorkflowFile } from "../workflow/load.ts";
 import { hasErrors, validateAgents } from "../workflow/validate.ts";
 import { placeholders } from "../workflow/template.ts";
@@ -65,6 +72,32 @@ export interface UnreadableRunFile {
   file: string;
   /** Why it could not be read */
   error: string;
+}
+
+/** A run's open sandbox and how many work in it: its runner, a diff, a commit */
+interface OpenSandbox {
+  runId: string;
+  opening: Promise<Sandbox>;
+  users: number;
+  /** Aborts opening the sandbox when it is closed while the provider still prepares or waits */
+  controller: AbortController;
+  /** Set once it is being closed, so it takes no new users; resolves whether the provider can stop one (Sandbox.stopAll) */
+  closing?: Promise<boolean>;
+  /** Resolves when it is closed, or could not be opened */
+  closed: PromiseWithResolvers<void>;
+}
+
+/** A shell in a run's box; `exit` and `stop` also wait until it is noted what the shell left open there */
+export type RunShell = Pick<SandboxProcess, "stdin" | "stdout" | "stderr" | "exit" | "stop">;
+
+/** One user of a run's sandbox (see RunManager.useSandbox) */
+interface SandboxUse {
+  sandbox(): Promise<Sandbox>;
+  git(): Promise<gitOps.GitTarget>;
+  /** If it was opened: take the run's commits out of the box and note whether something else is open in it. Never rejects */
+  settle(): Promise<void>;
+  /** Done with it; resolves when the sandbox is closed, or at once while others use it. Never rejects */
+  done(): Promise<void>;
 }
 
 export interface ManagerOptions {
@@ -133,8 +166,9 @@ function markInterrupted(state: RunState): void {
     state.activeMs = (state.activeMs ?? 0) + Math.max(0, end - state.activeSince);
     delete state.activeSince;
   }
+  // one that lost its box says why
+  if (!state.lost) state.error = "agent-fab was quit while the run was active";
   state.status = "interrupted";
-  state.error = "agent-fab was quit while the run was active";
   state.finishedAt = end;
   delete state.pending;
   const last = state.history.at(-1);
@@ -189,6 +223,17 @@ export function nextBudget(currentMs: number | undefined, spec: string): number 
   const sign = m![1];
   const current = currentMs ?? 0;
   return Math.max(60_000, sign === "+" ? current + amount : sign === "-" ? current - amount : amount);
+}
+
+/** Agent backend ids the LLM nodes of a workflow (including attached delivery and update) may use */
+function workflowAgents(workflow: Workflow, defaultAgent: string | undefined): string[] {
+  const agents = new Set<string>();
+  for (const node of workflow.nodes.values()) {
+    if (!isLlmNode(node)) continue;
+    const agent = agentOf(node.attrs, graphAttrs(workflow, node)) ?? defaultAgent;
+    if (agent) agents.add(agent);
+  }
+  return [...agents];
 }
 
 /**
@@ -263,16 +308,22 @@ export class RunManager implements Board {
   private readonly newRunSandbox: string;
   /** Names of host variables from .board/config.json sandboxEnv */
   private readonly sandboxEnvNames: readonly string[];
-  /** Host paths from .board/config.json sandboxRead */
-  private readonly sandboxReadPaths: readonly string[];
   /** Driver names from .board/config.json sandboxFilters allowed to run on the host for sandboxed runs */
   private readonly sandboxFilters: readonly string[];
   /** Hosts from .board/config.json sandboxHosts every process of a run may reach */
   private readonly sandboxHostNames: readonly string[];
-  /** The sandbox the current runner and host-side git share; replaced when a run restarts */
-  private readonly activeSandboxes = new Map<string, Promise<Sandbox>>();
-  /** Every sandbox opened per run, including ones replaced by a restarted runner, so closing stops them all */
-  private readonly sandboxes = new Map<string, Promise<Sandbox>[]>();
+  /** What a sandboxed run may take, from .board/config.json sandboxMemory and sandboxCpus */
+  private readonly sandboxLimits: SandboxLimits;
+  /** Runs off the board whose box could not be deleted (loadPersisted found them); checkBoxes tries again */
+  private readonly leftBoxes: RunState[] = [];
+  /** The last look of each sandbox provider for boxes of runs that are gone: true when it could be asked */
+  private readonly leftLooks = new Map<string, Promise<boolean>>();
+  /** Runs that lost their box and are about to go on by themselves, with what cancels that try */
+  private readonly goingOn = new Map<string, AbortController>();
+  /** The open sandboxes of all runs: opened when something needs one, closed when nothing does (none has no entry) */
+  private readonly sandboxes = new Set<OpenSandbox>();
+  /** How many shells are open in a run's box, by run; until the last one ends, something may change there */
+  private readonly openShells = new Map<string, number>();
 
   constructor(options: ManagerOptions) {
     this.options = options;
@@ -292,12 +343,18 @@ export class RunManager implements Board {
     // The main checkout's configuration, read once when the daemon (this board) starts. Never a run's branch.
     const config = readBoardConfig(this.repo, this.providerIds);
     this.sandboxEnvNames = config.sandboxEnv ?? [];
-    this.sandboxReadPaths = config.sandboxRead ?? [];
     this.sandboxFilters = config.sandboxFilters ?? [];
     this.sandboxHostNames = config.sandboxHosts ?? [];
+    this.sandboxLimits = {
+      memory: (config.sandboxMemory && parseMemory(config.sandboxMemory)) || DEFAULT_LIMITS.memory,
+      cpus: config.sandboxCpus ?? DEFAULT_LIMITS.cpus,
+    };
     if (options.sandboxProvider) {
       this.newRunSandbox = options.sandboxProvider.id;
     } else if (options.sandbox !== undefined) {
+      if (REMOVED_SANDBOX_PROVIDERS.includes(options.sandbox)) {
+        throw new Error(removedSandboxMessage(options.sandbox));
+      }
       if (!byId.has(options.sandbox)) {
         throw new Error(`Unknown sandbox "${options.sandbox}" (available: ${this.providerIds.join(", ")})`);
       }
@@ -326,7 +383,7 @@ export class RunManager implements Board {
   }
 
   /** Why the run cannot be acted on right now: an async action is running on it */
-  private busyBlocker(id: string): string | undefined {
+  busyBlocker(id: string): string | undefined {
     const what = this.busy.get(id);
     return what ? `The run is busy with ${what}; wait until that is done and try again` : undefined;
   }
@@ -439,13 +496,17 @@ export class RunManager implements Board {
     const dir = join(this.boardDir, "runs");
     if (!existsSync(dir)) return;
     this.unreadable.length = 0;
+    this.leftBoxes.length = 0;
     for (const file of readdirSync(dir).sort()) {
       if (!file.endsWith(".json")) continue;
       const path = join(dir, file);
       try {
         const state = JSON.parse(readFileSync(path, "utf8")) as RunState;
         if (!state || typeof state !== "object" || typeof state.id !== "string") throw new Error("not a run state");
-        if (state.merged) continue;
+        if (state.merged) {
+          if (state.box?.left) this.leftBoxes.push(state);
+          continue;
+        }
         // run files from before sandboxes count as none
         state.sandbox = sandboxOf(state);
         // also repair "interrupted": older state left the last stage on "running"
@@ -479,7 +540,7 @@ export class RunManager implements Board {
       if (!exclude) return;
       mkdirSync(dirname(exclude), { recursive: true });
       const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-      const wanted = ["/.board/runs/", "/.board/sessions/", "/.board/sandboxes/", "/.board/auto/", "/.board/lock", "/.board/lock.takeover", "/.board/daemon.log"];
+      const wanted = ["/.board/runs/", "/.board/sessions/", "/.board/auto/", "/.board/lock", "/.board/lock.takeover", "/.board/daemon.log"];
       // a worktree directory inside the repo must not show up as untracked in the main checkout
       const dir = this.worktreeDir;
       if (dir) {
@@ -552,7 +613,7 @@ export class RunManager implements Board {
   // ---------------------------------------------------------------- Creating and controlling runs
 
   /**
-   * Start a run of the workflow in a new worktree. `base`: the branch it starts from and merges into;
+   * Start a run of the workflow in a new worktree, or in a box with only a branch here. `base`: the branch it starts from and merges into;
    * by default the branch checked out in the repo.
    */
   async createRun(workflowPath: string, title: string, inputs: Record<string, string>, options: { base?: string; baseNoHooks?: boolean } = {}): Promise<RunState> {
@@ -583,12 +644,15 @@ export class RunManager implements Board {
       throw new Error(`pull_request=true, but the delivery as PR/MR is unavailable: ${deliveryUnavailableReason(load)}`);
     }
     // no fallback to none: a run does not start when its chosen sandbox provider is not available
-    const sandbox = await this.requireSandbox(this.newRunSandbox);
+    const sandbox = await this.requireSandbox(this.newRunSandbox, base);
     // the board may have stopped while the provider was asked: create no worktree and start no runner
     this.assertBoardRunning();
     if (bool(workflow.attrs, "pull_request") && sandbox.id !== "none") {
       throw new Error(sandboxPullRequestRefused(sandbox.id));
     }
+    const agentBlocker = await sandbox.agentBlocker?.(workflowAgents(workflow, this.defaultAgent));
+    this.assertBoardRunning();
+    if (agentBlocker) throw new Error(agentBlocker);
     // the models were checked when the board started; only after a failure is a run refused, and
     // the check repeated first, so a renewed login works without restarting the board
     if (this.modelState.state === "failed") {
@@ -602,19 +666,25 @@ export class RunManager implements Board {
 
     const id = shortId();
     const branch = `run/${id}`;
+    // a provider that keeps the files gets no folder on the host, only the branch
+    const inBox = sandbox.keepsFiles === true && !this.options.noGit;
     let worktree = this.repo;
     let baseBranch = base ?? "main";
     if (!this.options.noGit) {
       if (!(await gitOps.hasCommits(this.repo))) throw new Error("The repo has no commit yet; please create an initial commit first");
       if (base === undefined) baseBranch = await gitOps.currentBranch(this.repo);
       else if (!(await gitOps.branchExists(this.repo, base))) throw new Error(`The base branch "${base}" does not exist`);
-      const dir = this.worktreeDir;
-      if (dir) {
-        if (existsSync(dir) && !statSync(dir).isDirectory()) throw new Error(`The worktree directory is a file, not a directory: ${dir}`);
-        mkdirSync(dir, { recursive: true });
+      if (inBox) {
+        await gitOps.createRunBranch(this.repo, branch, baseBranch);
+      } else {
+        const dir = this.worktreeDir;
+        if (dir) {
+          if (existsSync(dir) && !statSync(dir).isDirectory()) throw new Error(`The worktree directory is a file, not a directory: ${dir}`);
+          mkdirSync(dir, { recursive: true });
+        }
+        worktree = gitOps.worktreePathFor(this.repo, id, dir);
+        await gitOps.createWorktree(this.repo, worktree, branch, baseBranch, baseNoHooks ? { noHooks: true } : {});
       }
-      worktree = gitOps.worktreePathFor(this.repo, id, dir);
-      await gitOps.createWorktree(this.repo, worktree, branch, baseBranch, baseNoHooks ? { noHooks: true } : {});
     }
 
     const state = createRunState({
@@ -624,7 +694,7 @@ export class RunManager implements Board {
       workflowPath: resolve(workflowPath),
       repo: this.repo,
       repoName: this.repoName,
-      worktree,
+      ...(inBox ? {} : { worktree }),
       branch,
       baseBranch,
       inputs,
@@ -687,12 +757,154 @@ export class RunManager implements Board {
     return this.modelCheck;
   }
 
+  /** Why an open run from a removed sandbox provider cannot go on: undefined for other runs */
+  private removedRunBlocker(run: RunState): string | undefined {
+    const id = sandboxOf(run);
+    return REMOVED_SANDBOX_PROVIDERS.includes(id) ? removedRunSandboxMessage(id, run.id, run.worktree) : undefined;
+  }
+
+  /**
+   * Are this run's files still there? For none the disk answers; for a box, what its provider said
+   * when it was asked last (askForBox). True in the demo, which has no files.
+   */
+  filesThere(run: RunState): boolean {
+    if (this.options.noGit) return true;
+    return run.box ? !run.box.gone : existsSync(run.worktree);
+  }
+
+  /** Why nothing can go on in the run's files; `more`: what to do then, for none (a box says it itself) */
+  private filesBlocker(run: RunState, more = ""): string | undefined {
+    if (this.filesThere(run)) return undefined;
+    return run.box ? boxGoneMessage(run) : `The worktree ${run.worktree} no longer exists${more}`;
+  }
+
+  /**
+   * Ask the provider whether the run's box is still there, note the answer for filesThere, and say
+   * in the run's log when it is gone. A box that was never made is not missing. Rejects when the
+   * provider cannot tell. True for none, whose files need no asking.
+   */
+  private async askForBox(run: RunState): Promise<boolean> {
+    if (!run.box?.made) return true;
+    const provider = this.sandboxProviderOf(sandboxOf(run));
+    const there = provider.keepsFiles === true && (await provider.exists({ id: run.id }));
+    if (there === !run.box.gone) return there;
+    if (there) delete run.box.gone;
+    else run.box.gone = true;
+    const managed = this.runs.get(run.id);
+    if (managed?.state === run) {
+      if (!there) this.appendLog(managed, { t: Date.now(), nodeId: "", kind: "error", text: boxGoneMessage(run) });
+      this.persistNow(run);
+      this.notify();
+    }
+    return there;
+  }
+
+  /**
+   * When the board starts: look which runs lost their box while it was closed, stop what a daemon that
+   * died left working in the others, and delete the boxes of merged and discarded runs that could not
+   * be deleted then, and of runs that are gone.
+   */
+  async checkBoxes(): Promise<void> {
+    const left = this.leftBoxes.splice(0);
+    const check = async (run: RunState) => {
+      if (!(await this.askForBox(run))) return;
+      await this.stopLeftBox(run).catch((err: Error) => this.log(`could not stop what was left in the box of run ${run.id}: ${err.message}`));
+    };
+    await Promise.all([
+      ...this.list().map((run) => check(run).catch((err: Error) => this.log(`could not ask for the box of run ${run.id}: ${err.message}`))),
+      ...left.map((run) => this.removeSandbox(run)),
+    ]);
+    await this.removeLeftBoxes(this.newRunSandbox);
+  }
+
+  /** Nothing goes on working in the box of a run nobody works on; an opening that comes meanwhile waits */
+  private async stopLeftBox(run: RunState): Promise<void> {
+    const provider = this.sandboxProviderOf(sandboxOf(run));
+    // an opening ends what was left before it, too
+    if (!provider.keepsFiles || !provider.stopLeft || !run.box?.made || this.sandboxesOf(run.id).length > 0) return;
+    const closed = Promise.withResolvers<void>();
+    const stopping: OpenSandbox = { runId: run.id, users: 0, controller: new AbortController(), opening: new Promise(() => {}), closing: closed.promise.then(() => false), closed };
+    this.sandboxes.add(stopping);
+    try {
+      await provider.stopLeft({ id: run.id });
+    } finally {
+      this.sandboxes.delete(stopping);
+      closed.resolve();
+    }
+  }
+
+  /** Once, as soon as the provider can be asked: when the board starts, or else when the first box opens */
+  private async removeLeftBoxes(id: string): Promise<void> {
+    const provider = this.providersById.get(id);
+    if (!provider?.keepsFiles || !provider.removeLeft || this.options.noGit) return;
+    // a run's file is written before its box is made
+    const isKnown = (run: string) => this.runs.has(run) || existsSync(join(this.boardDir, "runs", `${run}.json`));
+    const look = () =>
+      provider.removeLeft!({ repo: this.repo, isKnown, log: this.log }).catch((err: Error) => {
+        this.log(`could not look for boxes of runs that are gone: ${err.message}`);
+        return false;
+      });
+    const looked = (this.leftLooks.get(id) ?? Promise.resolve(false)).then((asked) => asked || look());
+    this.leftLooks.set(id, looked);
+    await looked;
+  }
+
+  /** Is the run, whose box was lost, about to go on by itself? */
+  recovering(id: string): boolean {
+    return this.goingOn.has(id);
+  }
+
+  /** What the stage of a run works in is gone: the run is interrupted, and goes on once by itself */
+  private boxLost(state: RunState, why: string): void {
+    const managed = this.runs.get(state.id);
+    if (managed?.state !== state || !managed.runner || this.shuttingDown) return;
+    if (state.status !== "running" && state.status !== "waiting") return;
+    if (!managed.runner.interrupt(`The run lost its box: ${why}`)) return;
+    const trying = new AbortController();
+    this.goingOn.set(state.id, trying);
+    void this.goOn(managed, trying);
+  }
+
+  /** Resume a run that lost its box, which starts the gateway and Docker again; if that fails it waits for r */
+  private async goOn(managed: ManagedRun, trying: AbortController): Promise<void> {
+    const { state } = managed;
+    const { id } = state;
+    // the person may have resumed, cancelled or discarded it meanwhile
+    const waits = () => !this.shuttingDown && this.runs.get(id) === managed && state.status === "interrupted" && state.lost === true && !trying.signal.aborted;
+    let failed = false;
+    try {
+      await managed.finished;
+      // the person may already be resuming or discarding it; that action does the work
+      if (!waits() || this.busy.has(id)) return;
+      const since = state.box?.wentOnAt;
+      if (since !== undefined && !state.history.slice(since).some(({ status }) => status !== "cancelled")) {
+        throw new Error("it was lost again before a stage ended");
+      }
+      if (state.box) state.box.wentOnAt = state.history.length;
+      this.appendLog(managed, { t: Date.now(), nodeId: state.currentNode ?? "", kind: "info", text: `${state.error}. Trying once to go on` });
+      await this.resumeUnless(id, trying.signal);
+    } catch (err) {
+      if (!waits()) return;
+      failed = true;
+      state.error = `${state.error}. It did not go on by itself: ${(err as Error).message}. When that is solved, resume with r`;
+      this.appendLog(managed, { t: Date.now(), nodeId: state.currentNode ?? "", kind: "error", text: state.error });
+    } finally {
+      if (this.goingOn.get(id) === trying) this.goingOn.delete(id);
+      if (!this.shuttingDown && this.runs.get(id) === managed) this.persistNow(state);
+      this.notify(); // an autopilot pass waited for this
+    }
+    // it may still not answer, so nothing waits for this; opening the box ends what works in it, too
+    if (failed) await this.stopLeftBox(state).catch(() => {});
+  }
+
   /** Can this run be resumed? Otherwise returns the reason */
   resumeBlocker(id: string): string | undefined {
     const busy = this.busyBlocker(id);
     if (busy) return busy;
     const run = this.runs.get(id);
     if (!run) return "Run not found";
+    const removed = this.removedRunBlocker(run.state);
+    if (removed) return removed;
     const s = run.state;
     if (!resumableStatus(s)) {
       if (s.status !== "failed") return "Only interrupted or cancelled runs can be resumed";
@@ -703,7 +915,8 @@ export class RunManager implements Board {
       return `Only interrupted or cancelled runs can be resumed (or runs that failed on a model error): this run failed: ${why}`;
     }
     if (!s.currentNode) return "The run has not reached a node yet";
-    if (!this.options.noGit && !existsSync(s.worktree)) return `The worktree ${s.worktree} no longer exists`;
+    const gone = this.filesBlocker(s);
+    if (gone) return gone;
     if (!existsSync(s.workflowPath)) return `The workflow file ${s.workflowPath} no longer exists`;
     // interrupted in the delivery: it needs the delivery file to continue
     if (inDelivery(s)) {
@@ -732,6 +945,11 @@ export class RunManager implements Board {
    * node. The workflow is reloaded, so changes to it apply from here on.
    */
   resume(id: string): Promise<void> {
+    return this.resumeUnless(id);
+  }
+
+  /** Resumes the run, unless `signal` is aborted before its runner starts */
+  private resumeUnless(id: string, signal?: AbortSignal): Promise<void> {
     const blocker = this.resumeBlocker(id);
     if (blocker) throw new Error(blocker);
     const run = this.runs.get(id)!;
@@ -744,7 +962,7 @@ export class RunManager implements Board {
       throw new Error(sandboxPullRequestRefused(sandboxOf(run.state)));
     }
     this.ensureBoardDirs();
-    const start = () => this.startRunnerChecked(run, workflow);
+    const start = () => this.startRunnerChecked(run, workflow, {}, signal);
     // none needs no wait; other providers ask about availability first, and the run stays busy meanwhile
     return this.sandboxProviderOf(sandboxOf(run.state)) === noneProvider ? start() : this.withBusy(id, "a resume", start);
   }
@@ -763,6 +981,8 @@ export class RunManager implements Board {
   private returnBlockerNow(id: string): string | undefined {
     const run = this.runs.get(id);
     if (!run) return "Run not found";
+    const removed = this.removedRunBlocker(run.state);
+    if (removed) return removed;
     const s = run.state;
     if (s.status === "running" || s.status === "waiting") {
       return "The run is still active: wait until it finishes, or steer its agent with s (board_steer) to change its course";
@@ -773,10 +993,10 @@ export class RunManager implements Board {
     }
     const pr = prUrlOf(s);
     if (pr) return `The run was delivered as a pull/merge request (${pr}); make the changes there, or discard it with d and start again`;
-    if (!this.options.noGit && !existsSync(s.worktree)) {
-      return `The worktree ${s.worktree} no longer exists; discard the run with d and start the ticket again`;
-    }
-    if (!this.options.noGit && gitOps.mergeInProgressSync(this.hostGitTargetFor(s))) {
+    const gone = this.filesBlocker(s, "; discard the run with d and start the ticket again");
+    if (gone) return gone;
+    // a box is asked when the run is returned (commitInBox)
+    if (!this.options.noGit && !s.box && gitOps.mergeInProgressSync(s.worktree)) {
       return `The worktree ${s.worktree} has an unfinished merge of ${s.baseBranch} (a failed update): resolve and commit it there, or abort it with git merge --abort, then return again; or u tries the update again`;
     }
     if (!existsSync(s.workflowPath)) return `The workflow file ${s.workflowPath} no longer exists; discard the run with d and start again`;
@@ -805,10 +1025,10 @@ export class RunManager implements Board {
     await this.withBusy(id, "a return", async () => {
       const run = this.runs.get(id);
       if (!run) throw new Error("Run not found");
-      // changes the person made in the worktree by hand are committed first and are not lost
-      if (!this.options.noGit && existsSync(run.state.worktree)) {
-        await gitOps.commitAll(await this.gitTargetFor(run.state), `agent-fab(${id}): changes before return`);
-      }
+      // changes the person made by hand are committed first and are not lost
+      const message = `agent-fab(${id}): changes before return`;
+      if (run.state.box) await this.commitInBox(run.state, message);
+      else await this.commitPending(id, message);
       // recheck after the await: the run or its worktree may have changed meanwhile
       const after = this.returnBlockerNow(id);
       if (after) throw new Error(after);
@@ -852,8 +1072,13 @@ export class RunManager implements Board {
         if (why) throw new Error(why);
       }
       // a failed update left its merge in progress: start the next one from the run's last commit
-      const gitTarget = await this.gitTargetFor(check.run.state);
-      if (await gitOps.mergeInProgress(gitTarget)) await gitOps.abortMerge(gitTarget);
+      if (await this.hasOpenFiles(check.run.state)) {
+        await this.withGit(check.run.state, async (target) => {
+          if (await gitOps.mergeInProgress(target)) await gitOps.abortMerge(target);
+          // the workflow merges the base in, which refuses to touch changed files
+          else if (target.sandboxed) await gitOps.commitAll(target, `agent-fab(${id}): changes before update`);
+        });
+      }
       const again = this.checkUpdateNow(id);
       if ("blocker" in again) throw new Error(again.blocker);
       delete again.run.state.baseStatus;
@@ -871,6 +1096,8 @@ export class RunManager implements Board {
   private checkUpdateNow(id: string): { blocker: string } | { run: ManagedRun; workflow: Workflow } {
     const run = this.runs.get(id);
     if (!run) return { blocker: "Run not found" };
+    const removed = this.removedRunBlocker(run.state);
+    if (removed) return { blocker: removed };
     const s = run.state;
     if (this.options.noGit) return { blocker: "No git in the demo: nothing to update" };
     if (s.status === "running" || s.status === "waiting") return { blocker: "The run is still active" };
@@ -878,7 +1105,8 @@ export class RunManager implements Board {
     if ((s.versions?.length ?? 0) > 0) return { blocker: "Runs with versions merge their last version; updating would mix later work into it" };
     const retry = s.status === "failed" && (inUpdate(s) || inDelivery(s));
     if (s.status !== "succeeded" && !retry) return { blocker: "Only successfully finished runs can be updated (or a failed update tried again)" };
-    if (!existsSync(s.worktree)) return { blocker: `The worktree ${s.worktree} no longer exists` };
+    const gone = this.filesBlocker(s);
+    if (gone) return { blocker: gone };
     if (!existsSync(s.workflowPath)) return { blocker: `The workflow file ${s.workflowPath} no longer exists` };
     const load = this.loadRun(s.workflowPath);
     if (!load.workflow || hasErrors(load.diagnostics)) {
@@ -898,7 +1126,7 @@ export class RunManager implements Board {
    */
   async refreshBaseStatus(): Promise<void> {
     if (this.options.noGit) return;
-    const finished = [...this.runs.values()].map((r) => r.state).filter((s) => s.status === "succeeded" && !prUrlOf(s) && !s.merged && existsSync(s.worktree));
+    const finished = [...this.runs.values()].map((r) => r.state).filter((s) => s.status === "succeeded" && !prUrlOf(s) && !s.merged && this.filesThere(s));
     // merge-tree runs configured merge drivers, so a sandboxed run's base check needs safe filters too
     const filterProblem = finished.some((s) => sandboxOf(s) !== "none") ? await this.filterBlocker() : undefined;
     await Promise.all(
@@ -957,7 +1185,7 @@ export class RunManager implements Board {
 
   /**
    * The rules for p: those of the run state (deliveryStateBlocker, also used for the keys), plus
-   * what needs files: worktree, workflow, delivery file, and a non-empty diff. A failed delivery
+   * what needs files: the run's, workflow, delivery file, and a non-empty diff. A failed delivery
    * is retried from its start (prepareDelivery), so its node may have a different ID by now.
    */
   private checkDelivery(id: string, options: { skipSandboxDelivery?: boolean } = {}): { blocker: string } | { run: ManagedRun; workflow: Workflow } {
@@ -966,10 +1194,13 @@ export class RunManager implements Board {
     const run = this.runs.get(id);
     if (!run) return { blocker: "Run not found" };
     const s = run.state;
+    const removed = this.removedRunBlocker(s);
+    if (removed) return { blocker: removed };
     const blocker = deliveryStateBlocker(s);
     if (blocker) return { blocker };
     if (!options.skipSandboxDelivery && sandboxOf(s) !== "none") return { blocker: SANDBOX_DELIVERY_REFUSED };
-    if (!this.options.noGit && !existsSync(s.worktree)) return { blocker: `The worktree ${s.worktree} no longer exists` };
+    const gone = this.filesBlocker(s);
+    if (gone) return { blocker: gone };
     // asked from git like pull_request=true does (state.diff may be stale); the demo has no git
     const noChanges = `The run has no changes against ${s.baseBranch}: nothing to create a pull/merge request for`;
     if (this.options.noGit) {
@@ -1001,9 +1232,12 @@ export class RunManager implements Board {
   /**
    * Why a run cannot start with this sandbox provider (undefined: it can): the provider is not
    * available on this machine or is not known, or the repo uses reftable (whose branches cannot
-   * be protected one by one). No fallback to none.
+   * be protected one by one). No fallback to none. `start`: a run is about to start, so the provider
+   * may start what is stopped, and must have room; `run`: that run, if it had a sandbox before;
+   * `base`: the branch a new run starts from, by default the one checked out in the repo.
    */
-  async sandboxBlocker(id: string = this.newRunSandbox): Promise<string | undefined> {
+  async sandboxBlocker(id: string = this.newRunSandbox, start?: { run?: string; base?: string }): Promise<string | undefined> {
+    if (REMOVED_SANDBOX_PROVIDERS.includes(id)) return removedSandboxMessage(id);
     const provider = this.providersById.get(id);
     if (!provider) return sandboxUnavailableMessage(id, "it is not one of the providers this agent-fab knows", this.providerIds);
     if (id !== "none") {
@@ -1020,12 +1254,22 @@ export class RunManager implements Board {
       }
       const reftable = await gitOps.reftableBlocker(this.repo);
       if (reftable) return reftable;
+      const shallow = provider.keepsFiles ? await gitOps.shallowBlocker(this.repo) : undefined;
+      if (shallow) return shallow;
+      const run = start?.run ? this.runs.get(start.run)?.state : undefined;
+      const branches = run ? [run.branch, run.baseBranch] : start?.base ? [start.base] : [];
+      const drivers = await gitOps.repoDriverBlocker(this.repo, branches.length > 0 ? branches.map((name) => `refs/heads/${name}`) : ["HEAD"]);
+      if (drivers) return drivers;
       const filter = await this.filterBlocker();
       if (filter) return filter;
     }
     let why: string | undefined;
     try {
-      why = await provider.unavailable();
+      why = await provider.unavailable({ start: start !== undefined });
+      if (!why && start) {
+        const limits = (start.run ? this.runs.get(start.run)?.state.box?.limits : undefined) ?? this.sandboxLimits;
+        return await provider.roomBlocker?.(limits, start.run);
+      }
     } catch (err) {
       why = (err as Error).message;
     }
@@ -1033,13 +1277,13 @@ export class RunManager implements Board {
   }
 
   /** The provider for a new run, throwing the message shown when it is not available */
-  private async requireSandbox(id: string): Promise<SandboxProvider> {
-    const blocker = await this.sandboxBlocker(id);
+  private async requireSandbox(id: string, base: string | undefined): Promise<SandboxProvider> {
+    const blocker = await this.sandboxBlocker(id, base === undefined ? {} : { base });
     if (blocker) throw new Error(blocker);
     return this.sandboxProviderOf(id);
   }
 
-  /** A board that is stopping starts no run */
+  /** A board that is stopping starts no run and opens no sandbox */
   private assertBoardRunning(): void {
     if (this.shuttingDown) throw new Error("The board is stopping");
   }
@@ -1051,7 +1295,7 @@ export class RunManager implements Board {
   }
 
   /** Start a run again with the provider recorded in its state (a resumed run keeps it, also after the setting changed) */
-  private startRunnerChecked(managed: ManagedRun, workflow: Workflow, extra: { deliver?: boolean; update?: boolean; returnNotes?: string } = {}): Promise<void> {
+  private startRunnerChecked(managed: ManagedRun, workflow: Workflow, extra: { deliver?: boolean; update?: boolean; returnNotes?: string } = {}, signal?: AbortSignal): Promise<void> {
     const id = sandboxOf(managed.state);
     const provider = this.sandboxProviderOf(id);
     this.assertRunCanStart(managed);
@@ -1060,7 +1304,7 @@ export class RunManager implements Board {
       this.startRunner(managed, workflow, extra, provider);
       return Promise.resolve();
     }
-    return this.startRunnerCheckedAsync(managed, workflow, extra, provider);
+    return this.startRunnerCheckedAsync(managed, workflow, extra, provider, signal);
   }
 
   private async startRunnerCheckedAsync(
@@ -1068,137 +1312,392 @@ export class RunManager implements Board {
     workflow: Workflow,
     extra: { deliver?: boolean; update?: boolean; returnNotes?: string },
     provider: SandboxProvider,
+    signal: AbortSignal | undefined,
   ): Promise<void> {
-    const blocker = await this.sandboxBlocker(provider.id);
+    const blocker = (await this.sandboxBlocker(provider.id, { run: managed.state.id })) ?? (await provider.agentBlocker?.(workflowAgents(workflow, this.defaultAgent)));
     this.assertRunCanStart(managed);
     if (blocker) throw new Error(blocker);
+    if (!(await this.askForBox(managed.state))) throw new Error(boxGoneMessage(managed.state));
+    this.assertRunCanStart(managed);
+    signal?.throwIfAborted();
     this.startRunner(managed, workflow, extra, provider);
   }
 
-  /** Remove the sandbox with the provider recorded in the run's state */
+  /**
+   * Close the run's sandboxes and delete its box, with the provider recorded in its state. The run is
+   * closed all the same when that fails: its file says that the box is left, and checkBoxes tries
+   * again when the board starts the next time.
+   */
   private async removeSandbox(state: RunState): Promise<void> {
     const id = sandboxOf(state);
-    const openings = [...(this.sandboxes.get(state.id) ?? [])];
-    this.sandboxes.delete(state.id);
-    this.activeSandboxes.delete(state.id);
-    await this.stopSandboxOpenings(state.id, openings);
-    const provider = this.providersById.get(id);
-    if (!provider) {
-      this.log(`could not remove sandbox of run ${state.id}: unknown sandbox provider "${id}"`);
-      try {
-        removePrivateRunDirs(state.repo, state.id);
-      } catch (err) {
-        this.log(`could not remove private directories of run ${state.id}: ${(err as Error).message}`);
-      }
-      return;
+    await this.closeSandboxes(state.id);
+    if (REMOVED_SANDBOX_PROVIDERS.includes(id)) return;
+    if (state.box) {
+      state.box.left = true;
+      this.persistNow(state);
     }
-    await provider.remove({ id: state.id }).catch((err: Error) => this.log(`could not remove sandbox of run ${state.id}: ${err.message}`));
-    if (id !== "none") {
-      try {
-        removePrivateRunDirs(state.repo, state.id);
-      } catch (err) {
-        // the run is closed all the same; the daemon log names the path that stayed
-        this.log(`could not remove private directories of run ${state.id}: ${(err as Error).message}`);
+    try {
+      await this.sandboxProviderOf(id).remove({ id: state.id });
+      if (state.box) {
+        delete state.box.left;
+        this.persistNow(state);
       }
+    } catch (err) {
+      this.log(`could not remove the sandbox of run ${state.id}${state.box ? ", trying again at the next start" : ""}: ${(err as Error).message}`);
     }
+  }
+
+  /** The agents that can run in a sandbox: the workflow's, or none when it is only for git */
+  private agentsInSandbox(workflow: Workflow | undefined, gitOnly: boolean): Set<string> {
+    return new Set(workflow && !gitOnly ? workflowAgents(workflow, this.defaultAgent) : []);
   }
 
   /**
-   * Prepare a run's sandbox: for any provider but none, create its private home and temporary
-   * directory, prepare the agent settings there and collect the host paths the sandbox may read
-   * and may write in `.git`.
+   * Agent network rules of the backends the run uses. Under a provider with one network for the
+   * whole sandbox only the workflow's agents count, and a git-only sandbox runs no agent; under
+   * other providers every backend keeps its own rules as before.
    */
-  private sandboxRunFor(state: RunState, provider: SandboxProvider): SandboxRun {
-    const killGrace = this.options.killGraceMs !== undefined ? { killGraceMs: this.options.killGraceMs } : {};
-    if (provider.id === "none") return { id: state.id, worktree: state.worktree, ...killGrace };
-    const dirs = ensurePrivateRunDirs(state.repo, state.id);
-    const read = new Set<string>();
-    const tools = new Set<string>();
-    const agentNetworks: Record<string, SandboxNetworkRules> = {};
-    for (const path of this.sandboxReadPaths) read.add(resolveSandboxReadPath(path, state.repo));
+  private agentNetworkRules(provider: SandboxProvider, workflow: Workflow | undefined, gitOnly: boolean, state: RunState): Record<string, SandboxNetworkRules> {
+    const onlyUsed = provider.singleNetworkForAllProcesses === true ? this.agentsInSandbox(workflow, gitOnly) : undefined;
+    const models =
+      workflow && !gitOnly ? workflowModels(workflow, { goal: state.goal, inputs: state.inputs, vars: {} }, { includeScoped: true }) : [];
+    const networks: Record<string, SandboxNetworkRules> = {};
     for (const backend of this.backends) {
-      backend.prepareSandbox?.(dirs.home);
-      for (const path of backend.sandboxRead?.() ?? []) read.add(path);
-      for (const tool of backend.sandboxTools?.() ?? []) tools.add(tool);
-      const network = backend.sandboxNetwork?.();
-      if (network) agentNetworks[backend.id] = network;
+      if (onlyUsed && !onlyUsed.has(backend.id)) continue;
+      const network = backend.sandboxNetwork?.(models.filter((ref) => (ref.agent ?? this.defaultAgent) === backend.id));
+      if (network) networks[backend.id] = network;
     }
+    return networks;
+  }
+
+  /** What a provider gets to open the run's box */
+  private boxRunFor(state: RunState, provider: BoxProvider, gitOnly: boolean, workflow: Workflow | undefined, signal: AbortSignal): SandboxRun {
+    const agentNetworks = this.agentNetworkRules(provider, workflow, gitOnly, state);
+    const log = (message: string) => {
+      const run = this.runs.get(state.id);
+      if (run) this.appendLog(run, { t: Date.now(), nodeId: state.currentNode ?? "", kind: "info", text: message });
+    };
+    const logOnce = (message: string) => {
+      const run = this.runs.get(state.id);
+      if (run) this.logOnce(run, message, state.currentNode ?? "");
+    };
+    const used = this.agentsInSandbox(workflow, gitOnly);
     return {
       id: state.id,
-      worktree: state.worktree,
       repo: state.repo,
-      home: dirs.home,
-      tmpdir: dirs.tmpdir,
+      branch: state.branch,
+      base: state.baseBranch,
+      prepareHome: async (folder) => {
+        // keys of an agent the run does not use have no business in its box
+        for (const backend of this.backends) if (used.has(backend.id)) await backend.prepareSandbox?.(folder, logOnce);
+      },
       sandboxEnv: this.sandboxEnvNames,
-      sandboxRead: [...read],
+      limits: state.box?.limits ?? this.sandboxLimits,
+      gitOnly,
+      agents: [...used],
       ...(this.sandboxHostNames.length > 0 ? { sandboxHosts: this.sandboxHostNames } : {}),
-      ...(tools.size > 0 ? { sandboxTools: [...tools] } : {}),
       ...(Object.keys(agentNetworks).length > 0 ? { agentNetworks } : {}),
-      git: gitOps.sandboxGitPaths(state.repo, state.worktree),
-      ...killGrace,
+      // git alone says itself what went wrong
+      ...(gitOnly ? {} : { onLost: (why: string) => this.boxLost(state, why) }),
+      log,
+      signal,
+      ...this.killGrace(),
     };
   }
 
-  /** Open a run's sandbox once and share it between the runner and host-side git */
-  private sandboxFor(state: RunState, provider: SandboxProvider = this.sandboxProviderOf(sandboxOf(state))): Promise<Sandbox> {
-    if (provider.id === "none") return provider.open(this.sandboxRunFor(state, provider));
-    const existing = this.activeSandboxes.get(state.id);
-    if (existing) return existing;
-    const pending = Promise.resolve().then(() => provider.open(this.sandboxRunFor(state, provider)));
-    this.activeSandboxes.set(state.id, pending);
-    const list = this.sandboxes.get(state.id);
-    if (list) list.push(pending);
-    else this.sandboxes.set(state.id, [pending]);
-    void pending.catch(() => {
-      const entries = this.sandboxes.get(state.id);
-      if (entries) this.sandboxes.set(state.id, entries.filter((entry) => entry !== pending));
-      if (this.activeSandboxes.get(state.id) === pending) this.activeSandboxes.delete(state.id);
-    });
-    return pending;
+  private killGrace(): { killGraceMs?: number } {
+    return this.options.killGraceMs !== undefined ? { killGraceMs: this.options.killGraceMs } : {};
   }
 
-  /** Stop the given sandboxes of a run; true when at least one had processes to stop */
-  private async stopSandboxOpenings(id: string, openings: readonly Promise<Sandbox>[]): Promise<boolean> {
-    let stopped = false;
-    await Promise.all(
-      openings.map(async (opening) => {
-        const sandbox = await opening.catch(() => undefined);
-        if (!sandbox?.stopAll) return;
-        stopped = true;
-        await sandbox.stopAll().catch((err: Error) => this.log(`could not stop sandbox processes of run ${id}: ${err.message}`));
+  /**
+   * Use a run's sandbox: opened when first needed and closed when the last one is done. A git-only
+   * user shares an open box of the run. A runner always opens it anew: after a new agent version or a
+   * changed setup.sh an open one may be the old sandbox, and opening brings the base's new commits
+   * in. A box is open once at a time, so a new opening waits until the others are closed.
+   */
+  private useSandbox(state: RunState, provider: SandboxProvider, gitOnly = false, workflow?: Workflow): SandboxUse {
+    let mine: OpenSandbox | undefined;
+    const sandbox = async (): Promise<Sandbox> => {
+      if (!provider.keepsFiles) return provider.open({ id: state.id, worktree: state.worktree, ...this.killGrace() });
+      this.assertBoardRunning();
+      const used = (mine ??= this.shareSandbox(state, provider, gitOnly, workflow));
+      try {
+        return await used.opening;
+      } catch (err) {
+        // if opening failed, the next call tries again
+        if (mine === used) mine = undefined;
+        // a cancelled or closed opening is not a setup error
+        if (err instanceof SetupError || used.controller.signal.aborted) throw err;
+        throw new SetupError((err as Error).message);
+      }
+    };
+    return {
+      sandbox,
+      git: async () => {
+        const target = this.hostGitTargetFor(state);
+        return target.sandboxed ? { ...target, sandbox: await sandbox() } : target;
+      },
+      settle: async () => {
+        if (mine && !mine.closing) await this.settleBox(state, mine);
+      },
+      done: async () => {
+        const used = mine;
+        mine = undefined;
+        if (used && --used.users === 0) await this.closeSandbox(used);
+      },
+    };
+  }
+
+  /**
+   * Before a box is closed: take out commits the run made itself, and note whether something in it is
+   * not on the branch, so that a later diff or merge knows if it needs the box. While the run works,
+   * while a shell is open in it, and when the box does not answer, the note stays: something may be open.
+   */
+  private async settleBox(state: RunState, opened: OpenSandbox): Promise<void> {
+    if (!state.box) return;
+    try {
+      const target = { ...this.hostGitTargetFor(state), sandbox: await opened.opening };
+      if (await takeCommits(target.sandbox, target.repo, target.branch, target)) void this.refreshDiff(state);
+      const changing = () => state.status === "running" || state.status === "waiting" || this.openShells.has(state.id);
+      if (changing()) return;
+      const open = await gitOps.hasOpenChanges(target);
+      if (changing() || open === (state.box.open === true)) return;
+      if (open) state.box.open = true;
+      else delete state.box.open;
+      if (this.runs.get(state.id)?.state === state && !this.shuttingDown) this.persistNow(state);
+    } catch (err) {
+      if (!opened.closing) this.log(`could not look for open changes in the box of run ${state.id}: ${(err as Error).message}`);
+    }
+  }
+
+  /** The run's open sandbox with one more user (git-only), or a new one */
+  private shareSandbox(state: RunState, provider: BoxProvider, gitOnly: boolean, workflow?: Workflow): OpenSandbox {
+    const others = this.sandboxesOf(state.id);
+    const shared = gitOnly ? others.findLast((other) => !other.closing) : undefined;
+    if (shared) {
+      shared.users++;
+      return shared;
+    }
+    const managed = this.runs.get(state.id);
+    if (managed && !gitOnly && this.openShells.has(state.id)) {
+      this.appendLog(managed, { t: Date.now(), nodeId: state.currentNode ?? "", kind: "info", text: "Sandbox: a shell is open in the run's box; the run goes on when it ends" });
+    }
+    const controller = new AbortController();
+    const opened: OpenSandbox = {
+      runId: state.id,
+      users: 1,
+      controller,
+      closed: Promise.withResolvers<void>(),
+      opening: Promise.all(others.map((other) => other.closed.promise)).then(async () => {
+        this.assertBoardRunning();
+        // closed while it waited (cancel, discard): do not start a sandbox only to stop it. A closed run
+        // gets none any more: nothing would delete its box
+        if (opened.closing || state.merged) throw new Error("The sandbox was stopped");
+        const run = this.boxRunFor(state, provider, gitOnly, workflow, controller.signal);
+        const sandbox = await provider.open(run);
+        if (state.box) {
+          state.box.made = true;
+          state.box.limits ??= run.limits;
+          if (!gitOnly) state.box.open = true;
+          this.persistNow(state);
+        }
+        void this.removeLeftBoxes(provider.id);
+        return sandbox;
       }),
-    );
-    return stopped;
+    };
+    this.sandboxes.add(opened);
+    void opened.opening.catch(() => {
+      this.sandboxes.delete(opened);
+      opened.closed.resolve();
+    });
+    return opened;
   }
 
-  /** Stop every sandbox opened for a run, including ones replaced by a restarted runner */
-  private stopRunSandboxes(id: string): Promise<boolean> {
-    return this.stopSandboxOpenings(id, [...(this.sandboxes.get(id) ?? [])]);
+  private sandboxesOf(id: string): OpenSandbox[] {
+    return [...this.sandboxes].filter((opened) => opened.runId === id);
   }
 
-  /** Where git of a run runs: on the host worktree for none, or in its sandbox with refs in the main repo */
-  private async gitTargetFor(state: RunState, provider: SandboxProvider = this.sandboxProviderOf(sandboxOf(state))): Promise<gitOps.GitTarget> {
-    const sandboxed = provider.id !== "none";
-    const target = { repo: state.repo, worktree: state.worktree, branch: state.branch, id: state.id, sandboxed };
-    if (!sandboxed) return target;
-    return { ...target, sandbox: await this.sandboxFor(state, provider) };
+  /**
+   * Close a run's sandboxes with everything that runs in them, also while they are used (cancel,
+   * merge, discard); false when there was none or the provider cannot stop one.
+   */
+  private async closeSandboxes(id: string): Promise<boolean> {
+    const stopped = await Promise.all(this.sandboxesOf(id).map((opened) => this.closeSandbox(opened)));
+    return stopped.includes(true);
   }
 
-  /** A git target for host-only checks (no sandbox needed): branch checks for sandboxed runs, worktree for none */
+  private closeSandbox(opened: OpenSandbox): Promise<boolean> {
+    opened.closing ??= (async () => {
+      opened.controller.abort();
+      const sandbox = await opened.opening.catch(() => undefined);
+      await sandbox?.stopAll?.().catch((err: Error) => this.log(`could not stop sandbox processes of run ${opened.runId}: ${err.message}`));
+      this.sandboxes.delete(opened);
+      opened.closed.resolve();
+      return sandbox?.stopAll !== undefined;
+    })();
+    return opened.closing;
+  }
+
+  /**
+   * One git action in a run's files: in the worktree on the host for none, or in the run's box. A box
+   * opened for it is closed again after it, in the background.
+   */
+  private async withGit<T>(state: RunState, action: (target: gitOps.GitTarget) => Promise<T>): Promise<T> {
+    const use = this.useSandbox(state, this.sandboxProviderOf(sandboxOf(state)), true);
+    try {
+      const result = await action(await use.git());
+      await use.settle();
+      return result;
+    } finally {
+      void use.done();
+    }
+  }
+
+  /** A git target for what needs no open sandbox: the branch of a run in a box, the worktree for none */
   private hostGitTargetFor(state: RunState): gitOps.GitTarget {
-    return { repo: state.repo, worktree: state.worktree, branch: state.branch, id: state.id, sandboxed: sandboxOf(state) !== "none" };
+    return {
+      repo: state.repo,
+      worktree: state.worktree,
+      branch: state.branch,
+      sandboxed: state.box !== undefined,
+      baseBranch: state.baseBranch,
+      log: (message) => {
+        const run = this.runs.get(state.id);
+        if (run?.state === state) this.logOnce(run, message);
+      },
+    };
   }
 
-  /** Commit pending changes of a run inside its sandbox (or worktree for none); true if it committed */
+  /** May something of the run not be on its branch, and can it still be had? For none git in the worktree tells */
+  private async hasOpenFiles(run: RunState): Promise<boolean> {
+    return run.box ? run.box.open === true && (await this.askForBox(run)) : this.filesThere(run);
+  }
+
+  /** Before a return or a merge: commit what is open in the run's box; throws at an unfinished merge there */
+  private async commitInBox(run: RunState, message: string): Promise<void> {
+    if (!(await this.hasOpenFiles(run))) return;
+    await this.withGit(run, async (target) => {
+      if (await gitOps.mergeInProgress(target)) {
+        throw new Error(
+          `The run has an unfinished merge of ${run.baseBranch} in its box (the update stopped at conflicts). ` +
+            `Resolve it there with \`agent-fab shell ${run.id}\`, or let an agent try again with u, or discard the run with d`,
+        );
+      }
+      await gitOps.commitAll(target, message);
+    });
+  }
+
+  /**
+   * Before a merge of `ref`, which deletes the box: the content of all its new LFS files must be on the
+   * host. What did not come out with the commits is taken now, as it may have been put right since.
+   */
+  private async requireLfs(run: RunState, ref: string): Promise<void> {
+    const missing = await missingLfs(this.repo, ref, run.baseBranch);
+    if (missing.length === 0) return;
+    const there = await this.askForBox(run);
+    const problems = there
+      ? await this.withGit(run, (target) => takeLfs(target.sandbox!, this.repo, missing))
+      : missing.map(({ files }) => ({ files, reason: "its content was only in the run's box, which is gone" }));
+    if (problems.length === 0) return;
+    const repair = `Put it right and merge again (a content missing in the box: write the file there with \`agent-fab shell ${run.id}\` and \`git add\` it), or discard`;
+    throw new Error(
+      `The host does not have the content of new LFS files of the run: ${describeLfs(problems)}. Nothing was merged${there ? " and the box is kept" : ""}. ` +
+        `${there ? repair : "Discard"} the run with d and start it again`,
+    );
+  }
+
+  /** A run whose box can be looked into, and its provider; throws without a box or when it is gone */
+  private async boxToLookInto(id: string): Promise<{ state: RunState; provider: BoxProvider }> {
+    const state = this.runs.get(id)?.state;
+    if (!state) throw new Error(`Run ${id} not found`);
+    if (this.options.noGit) throw new Error("The demo board has no files and no box to look into");
+    const removed = this.removedRunBlocker(state);
+    if (removed) throw new Error(removed);
+    const provider = this.sandboxProviderOf(sandboxOf(state));
+    if (!state.box || !provider.keepsFiles) throw new Error(worktreeNoBoxMessage(state));
+    if (!(await this.askForBox(state))) throw new Error(boxGoneMessage(state));
+    return { state, provider };
+  }
+
+  /** Is a shell open in the box of any run? */
+  get shellOpen(): boolean {
+    return this.openShells.size > 0;
+  }
+
+  /** Open a shell in the run's box, in its working directory; the caller reads and writes its streams */
+  async openShell(id: string): Promise<RunShell> {
+    const { state, provider } = await this.boxToLookInto(id);
+    const use = this.useSandbox(state, provider, true);
+    this.openShells.set(id, (this.openShells.get(id) ?? 0) + 1);
+    const ended = () => {
+      const left = this.openShells.get(id)! - 1;
+      if (left > 0) this.openShells.set(id, left);
+      else this.openShells.delete(id);
+    };
+    let proc: SandboxProcess;
+    try {
+      proc = (await use.sandbox()).spawn("bash", []);
+    } catch (err) {
+      ended();
+      void use.done();
+      throw err;
+    }
+    proc.stdin?.on("error", () => {}); // the shell ended; its exit says so
+    if (!state.box!.open) {
+      state.box!.open = true;
+      this.persistNow(state);
+    }
+    const exit = proc.exit.then(async (result) => {
+      ended();
+      await use.settle();
+      void use.done();
+      return result;
+    });
+    return {
+      stdin: proc.stdin,
+      stdout: proc.stdout,
+      stderr: proc.stderr,
+      exit,
+      stop: async () => {
+        await proc.stop();
+        await exit;
+      },
+    };
+  }
+
+  /** Write the run's current files into the new folder (default: next to the repo) */
+  async files(id: string, folder?: string): Promise<CopiedFiles> {
+    const { state, provider } = await this.boxToLookInto(id);
+    const target = resolve(folder ?? join(dirname(state.repo), `${state.repoName}-files-${id}`));
+    assertNewFolder(target); // before a box is opened for nothing
+    const use = this.useSandbox(state, provider, true);
+    try {
+      return await copyFilesFromBox(await use.sandbox(), target);
+    } finally {
+      void use.done();
+    }
+  }
+
+  /** Commit pending changes of a run in its box (or worktree for none); true if it committed */
   async commitPending(id: string, message: string): Promise<boolean> {
     const run = this.runs.get(id);
-    if (!run || this.options.noGit || !existsSync(run.state.worktree)) return false;
-    return gitOps.commitAll(await this.gitTargetFor(run.state), message);
+    if (!run || this.options.noGit) return false;
+    if (!this.filesThere(run.state)) return false;
+    const removed = this.removedRunBlocker(run.state);
+    if (removed) throw new Error(removed);
+    if (run.state.box && !(await this.hasOpenFiles(run.state))) return false;
+    return this.withGit(run.state, (target) => gitOps.commitAll(target, message));
   }
 
   /** Why sandboxed host operations cannot run now because of the repo's git filter/merge/diff config (undefined: okay) */
   async filterBlocker(): Promise<string | undefined> {
     return gitOps.sandboxFilterBlocker(this.repo, this.sandboxFilters);
+  }
+
+  /** Say something in the run's log once; a later call with the same text does nothing */
+  private logOnce(managed: ManagedRun, text: string, nodeId = ""): void {
+    if (managed.log.some((entry) => entry.text === text)) return;
+    this.appendLog(managed, { t: Date.now(), nodeId, kind: "info", text });
   }
 
   /** Report sandboxEnv names whose variable is not set on the host once in the run's log */
@@ -1220,34 +1719,41 @@ export class RunManager implements Board {
   /** Tell once in the run's log when sandboxHosts is ["*"], so every host is reachable */
   private reportAllSandboxHosts(managed: ManagedRun): void {
     if (!this.sandboxHostNames.includes("*")) return;
-    const text = "Sandbox: sandboxHosts is [\"*\"], so every process of the run may reach every host (all hosts)";
-    if (managed.log.some((entry) => entry.text === text)) return;
-    this.appendLog(managed, { t: Date.now(), nodeId: "", kind: "info", text });
+    this.logOnce(managed, "Sandbox: sandboxHosts is [\"*\"], so every process of the run may reach every host (all hosts)");
   }
 
-  /** Tell once in the run's log when a bare loopback host lets every process reach every server on this machine */
-  private reportLocalBindingHost(managed: ManagedRun): void {
-    const local = this.sandboxHostNames.find(opensLocalBinding);
-    if (!local) return;
-    const text = `Sandbox: sandboxHosts names ${local} without a port, which gives allowLocalBinding, so every process of the run reaches every server on this machine (also a database or another agent on 127.0.0.1)`;
-    if (managed.log.some((entry) => entry.text === text)) return;
-    this.appendLog(managed, { t: Date.now(), nodeId: "", kind: "info", text });
+  /** Tell once in the run's log when loopback entries with a port open nothing on the host */
+  private reportLoopbackEntries(managed: ManagedRun, provider: SandboxProvider): void {
+    const loopback = this.sandboxHostNames.filter((entry) => {
+      const { host, port } = splitHostAndPort(entry);
+      return port !== undefined && isLoopbackHost(host);
+    });
+    if (loopback.length === 0) return;
+    this.logOnce(managed, `Sandbox: sandboxHosts names ${loopback.join(", ")} on loopback, which opens nothing on the host under ${provider.id}: localhost, 127.0.0.1 and ::1 in the sandbox are the sandbox itself`);
   }
 
-  /** Tell once in the run's log that opencode reaches every server on this machine under srt */
-  private reportOpencodeLocalBinding(managed: ManagedRun, workflow: Workflow): void {
-    const opencode = this.backends.find((backend) => backend.id === "opencode");
-    const network = opencode?.sandboxNetwork?.();
-    if (!network?.allowLocalBinding) return;
-    // include the attached delivery and update: any stage of the run may use opencode
-    const usesOpencode = [...workflow.nodes.values()].some(
-      (node) => isLlmNode(node) && (agentOf(node.attrs, graphAttrs(workflow, node)) ?? this.defaultAgent) === "opencode",
-    );
-    if (!usesOpencode) return;
-    const text =
-      "Sandbox: opencode gets allowLocalBinding because it does not start without it, so opencode reaches every server on this machine (also a database or another agent on 127.0.0.1)";
-    if (managed.log.some((entry) => entry.text === text)) return;
-    this.appendLog(managed, { t: Date.now(), nodeId: "", kind: "info", text });
+  /** Tell once in the run's log which hosts the agents opened for the whole sandbox */
+  private reportAgentHostsForWholeSandbox(managed: ManagedRun, workflow: Workflow, provider: SandboxProvider): void {
+    if (!provider.singleNetworkForAllProcesses) return;
+    const hosts = new Set<string>();
+    const ports = new Set<number>();
+    for (const network of Object.values(this.agentNetworkRules(provider, workflow, false, managed.state))) {
+      for (const host of network.hosts ?? []) {
+        const trimmed = host.trim();
+        if (trimmed) hosts.add(trimmed);
+      }
+      for (const port of network.localPorts ?? []) {
+        if (Number.isInteger(port) && port > 0) ports.add(port);
+      }
+    }
+    const hostList = [...hosts].sort();
+    const portList = [...ports].sort((a, b) => a - b);
+    if (hostList.length === 0 && portList.length === 0) return;
+    const opened = [
+      ...(hostList.length > 0 ? [`hosts ${hostList.join(", ")}`] : []),
+      ...(portList.length > 0 ? [`loopback ports ${portList.join(", ")} of the host`] : []),
+    ];
+    this.logOnce(managed, `Sandbox: ${provider.id} has one network for the whole sandbox and opens the agents' ${opened.join("; ")} for every process of the run, including command stages`);
   }
 
   /** Start the runner for a run and connect it to persistence, diff and log */
@@ -1256,15 +1762,14 @@ export class RunManager implements Board {
     if (provider.id !== "none") {
       this.reportMissingSandboxEnv(managed);
       this.reportAllSandboxHosts(managed);
-      this.reportLocalBindingHost(managed);
-      this.reportOpencodeLocalBinding(managed, workflow);
-      // each runner opens a fresh sandbox; the old one stays recorded so closing stops its processes too
-      this.activeSandboxes.delete(state.id);
+      this.reportLoopbackEntries(managed, provider);
+      this.reportAgentHostsForWholeSandbox(managed, workflow, provider);
     }
+    const use = this.useSandbox(state, provider, false, workflow);
     const executors = this.options.executors?.(state) ?? createLocalExecutors({
       backends: this.backends,
-      sandbox: () => this.sandboxFor(state, provider),
-      git: () => this.gitTargetFor(state, provider),
+      sandbox: use.sandbox,
+      git: use.git,
     });
     let lastHistoryLength = 0;
     const runner = new WorkflowRunner(workflow, state, executors, {
@@ -1286,6 +1791,7 @@ export class RunManager implements Board {
     this.persistNow(state);
     this.notify();
     const runPromise = runner.run();
+    // at the end the sandbox is closed with the runner, unless a diff still works in it
     managed.finished = runPromise.then(
       (final) => {
         if (!this.shuttingDown) {
@@ -1299,7 +1805,10 @@ export class RunManager implements Board {
         return final;
       },
       () => managed.state,
-    );
+    ).finally(async () => {
+      if (!state.lost) await use.settle(); // a box that is lost cannot be asked
+      await use.done();
+    });
     void managed.finished;
   }
 
@@ -1322,12 +1831,12 @@ export class RunManager implements Board {
   }
 
   private async refreshDiff(state: RunState): Promise<void> {
-    if (this.options.noGit || !existsSync(state.worktree)) return;
+    if (this.options.noGit || !(state.box || this.filesThere(state))) return;
     try {
-      state.diff = await gitOps.diffStat(this.hostGitTargetFor(state), state.baseBranch, { commitPending: false });
+      state.diff = await gitOps.diffStat(this.hostGitTargetFor(state), state.baseBranch);
       this.notify();
     } catch {
-      // worktree may already be removed, or the sandbox could not be opened
+      // worktree may already be removed
     }
   }
 
@@ -1353,18 +1862,34 @@ export class RunManager implements Board {
     if (run) await this.cancelRun(run);
   }
 
+  /** A run that lost its box was cancelled before it went on by itself: it does not wait for r as an interrupted one */
+  private cancelLost(state: RunState): void {
+    if (state.status !== "interrupted" || this.shuttingDown) return;
+    state.status = "cancelled";
+    delete state.lost;
+    delete state.error;
+    delete state.pending;
+    state.finishedAt = Date.now();
+    this.persistNow(state);
+    this.notify();
+  }
+
   /**
    * Cancel a run and wait until it has ended and all its sandbox processes are gone: the runner
    * closes its sessions/commands, and stopping the sandbox also unblocks an agent still starting
    * or a git command in the worktree.
    */
   private async cancelRun(managed: ManagedRun): Promise<void> {
-    const cancelling = managed.runner?.cancel();
-    const stoppedSandbox = await this.stopRunSandboxes(managed.state.id);
+    const trying = this.goingOn.get(managed.state.id);
+    trying?.abort();
+    if (trying) this.cancelLost(managed.state);
+    // the runner to wait for: once it ended, the run may be resumed and have the next one
+    const { runner, finished } = managed;
+    const cancelling = runner?.cancel();
+    const stoppedSandbox = await this.closeSandboxes(managed.state.id);
     await cancelling;
-    if (stoppedSandbox && managed.finished) await managed.finished.catch(() => undefined);
-    // a stopped sandbox rejects new processes: the next diff or commit opens a fresh one
-    if (stoppedSandbox) this.activeSandboxes.delete(managed.state.id);
+    if (stoppedSandbox || trying) await finished?.catch(() => undefined);
+    if (trying) this.cancelLost(managed.state); // the loss was still ending above
   }
 
   /** Soft stop: stop after the current version */
@@ -1387,13 +1912,19 @@ export class RunManager implements Board {
     return next;
   }
 
-  /** A run's changes against its base branch; forApply: as a patch for git apply */
+  /**
+   * A run's changes against its base branch; forApply: as a patch for git apply. For a run in a box
+   * what is on its branch, after committing what is open in the box.
+   */
   async diff(id: string, forApply = false): Promise<string> {
     const run = this.runs.get(id);
     if (!run) return "";
+    const removed = this.removedRunBlocker(run.state);
+    if (removed) throw new Error(removed);
     if (this.options.noGit) return "(demo: no git)";
-    if (!existsSync(run.state.worktree)) return "(worktree no longer exists)";
-    return gitOps.diffText(await this.gitTargetFor(run.state), run.state.baseBranch, forApply);
+    if (run.state.box) await this.commitPending(id, `agent-fab(${id}): changes before diff`);
+    else if (!this.filesThere(run.state)) return "(worktree no longer exists)";
+    return gitOps.diffText(this.hostGitTargetFor(run.state), run.state.baseBranch, forApply);
   }
 
   /** Merge the run branch into the base branch and remove the worktree along with the branch */
@@ -1413,7 +1944,9 @@ export class RunManager implements Board {
    */
   async needsUpdate(id: string): Promise<{ behind: number; conflicts: string[] } | undefined> {
     const s = this.runs.get(id)?.state;
-    if (!s || this.options.noGit || (s.versions?.length ?? 0) > 0 || !existsSync(s.worktree)) return undefined;
+    if (!s || this.options.noGit || (s.versions?.length ?? 0) > 0 || !this.filesThere(s)) return undefined;
+    const removed = this.removedRunBlocker(s);
+    if (removed) throw new Error(removed);
     if (sandboxOf(s) !== "none") {
       const why = await this.filterBlocker();
       if (why) throw new Error(why);
@@ -1430,10 +1963,11 @@ export class RunManager implements Board {
     const busy = this.busyBlocker(id);
     if (busy) return busy;
     const s = this.runs.get(id)?.state;
-    return s ? mergeStateBlocker(s) : "Run not found";
+    if (!s) return "Run not found";
+    return this.removedRunBlocker(s) ?? mergeStateBlocker(s);
   }
 
-  /** Does the board work with git (worktrees on disk)? The demo does not */
+  /** Does the board work with git? The demo does not */
   get usesGit(): boolean {
     return !this.options.noGit;
   }
@@ -1453,17 +1987,22 @@ export class RunManager implements Board {
         if (why) throw new Error(why);
       }
       if (!this.options.noGit) {
-        const exists = existsSync(s.worktree);
-        const gitTarget = exists ? await this.gitTargetFor(s) : this.hostGitTargetFor(s);
-        // a failed update leaves its merge of the base half done in the worktree: finish or abort it first
-        if (exists && (await gitOps.mergeInProgress(gitTarget))) {
-          throw new Error(
-            `The worktree ${s.worktree} has an unfinished merge of ${s.baseBranch} (the update stopped at conflicts). ` +
-              `Resolve and commit it there, or abort it with git merge --abort, then m again; or u to let an agent try again`,
-          );
+        const final = `agent-fab(${s.id}): final changes`;
+        if (s.box) {
+          // a published version is merged as it is, whatever else is in the box
+          if (!s.versions?.length) await this.commitInBox(s, final);
+        } else if (this.filesThere(s)) {
+          // a failed update leaves its merge of the base half done in the worktree: finish or abort it first
+          if (gitOps.mergeInProgressSync(s.worktree)) {
+            throw new Error(
+              `The worktree ${s.worktree} has an unfinished merge of ${s.baseBranch} (the update stopped at conflicts). ` +
+                `Resolve and commit it there, or abort it with git merge --abort, then m again; or u to let an agent try again`,
+            );
+          }
+          // without versions the whole branch is merged, so commit pending changes first
+          if (!s.versions?.length) await this.commitPending(id, final);
         }
-        // without versions the whole branch is merged, so commit pending changes first (in the sandbox)
-        if (!s.versions?.length && exists) await gitOps.commitAll(gitTarget, `agent-fab(${s.id}): final changes`);
+        if (s.box) await this.requireLfs(s, target.ref);
         const what = s.versions?.length ? `, ${target.label}` : "";
         const message = `agent-fab: ${s.title} (${s.workflowName}, run ${s.id}${what})`;
         // a base checked out in the repo is merged there, so the checkout follows; any other branch
@@ -1472,15 +2011,15 @@ export class RunManager implements Board {
         const safety = { noHooks: sandboxed, sandboxed };
         if (head === s.baseBranch) await gitOps.mergeRun(this.repo, target.ref, s.baseBranch, message, safety);
         else await gitOps.mergeIntoBranch(this.repo, target.ref, s.baseBranch, message, safety);
-        await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true, safety);
+        await this.removeFiles(s, safety);
         if (sandboxed) {
           notice = `Hooks of the repo were left out: a sandboxed run's hooks are never run; ${target.label} merged into ${s.baseBranch}`;
           this.appendLog(run, { t: Date.now(), nodeId: "", kind: "info", text: notice });
         }
       }
-      await this.removeSandbox(s);
       s.merged = true;
       s.closed = "merged";
+      await this.removeSandbox(s);
       this.logFiles.get(id)?.close();
       this.logFiles.delete(id);
       this.persistNow(s);
@@ -1493,7 +2032,7 @@ export class RunManager implements Board {
   }
 
   /**
-   * Discard a run: delete worktree and branch (finished runs only). `delivered`: the same clean-up
+   * Discard a run: delete its worktree or box and its branch (finished runs only). `delivered`: the same clean-up
    * for a run whose pull/merge request was merged (its ticket is done in the base branch); the
    * request and the pushed branch on the forge are not touched.
    */
@@ -1507,12 +2046,12 @@ export class RunManager implements Board {
     await this.withBusy(id, "a discard", async () => {
       if (!this.options.noGit) {
         const safety = { noHooks: sandboxOf(s) !== "none" };
-        await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true, safety);
+        await this.removeFiles(s, safety);
         await gitOps.deleteTags(this.repo, `run/${s.id}/`, safety).catch(() => []);
       }
-      await this.removeSandbox(s);
       s.merged = true; // no longer shown
       s.closed = as;
+      await this.removeSandbox(s);
       const logFile = this.logFiles.get(id);
       if (as === "discarded") logFile?.remove();
       else logFile?.close();
@@ -1523,9 +2062,10 @@ export class RunManager implements Board {
     });
   }
 
-  /** Stop every sandbox still recorded for a run, including finished runs with a pending close */
-  private async stopSandboxes(): Promise<void> {
-    await Promise.all([...this.sandboxes.keys()].map((id) => this.stopRunSandboxes(id)));
+  /** Remove what the host has of a closed run: its branch, and its worktree unless its files are in a box */
+  private async removeFiles(s: RunState, safety: gitOps.MergeSafetyOptions): Promise<void> {
+    if (s.box) await gitOps.deleteBranch(this.repo, s.branch, safety).catch(() => {});
+    else await gitOps.removeWorktree(this.repo, s.worktree, s.branch, true, safety);
   }
 
   /** On quit: cancel active runs and save them as interrupted */
@@ -1536,8 +2076,8 @@ export class RunManager implements Board {
     const all = [...this.runs.values()];
     const active = all.filter((r) => r.state.status === "running" || r.state.status === "waiting");
     await Promise.all(active.map((r) => this.cancelRun(r)));
-    // also a finished run may still have a timeout close or a detached descendant in its sandbox
-    await this.stopSandboxes();
+    // also a finished run may still have a sandbox: its runner is closing its sessions, or a diff is made
+    await Promise.all([...this.sandboxes].map((opened) => this.closeSandbox(opened)));
     await Promise.all(all.map((r) => r.runner?.waitForCloses().catch(() => {})));
     for (const r of this.runs.values()) {
       if (active.includes(r)) markInterrupted(r.state);

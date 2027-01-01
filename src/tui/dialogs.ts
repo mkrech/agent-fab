@@ -387,7 +387,7 @@ export class StartTicketDialog implements Dialog {
     }
     if (this.error) lines.push("", ...wrapText(c.red(this.error), inner));
     lines.push("");
-    if (this.starting) lines.push(c.orange("Starting … (creating the worktree)"));
+    if (this.starting) lines.push(c.orange("Starting … (creating the worktree or box)"));
     lines.push(c.gray(this.starting ? "esc close (the run still starts)" : "←→ select workflow · tab/↑↓ field · ⏎ next/start · esc cancel"));
     return box(lines.map((l) => ` ${l}`), w, { border: c.lightBlue, title: c.white("Start ticket") });
   }
@@ -1032,7 +1032,7 @@ export class AutopilotDialog implements Dialog {
     const foot = [
       ...discards,
       ...gray(
-        `Retries a run that fails on a model error (5, 15, 30 and then every 60 minutes, until its deadline), halts at another failure; afterwards merge the branch into ${plan.from} or drop it.`,
+        `Retries a run that fails on a model error or lost its box (5, 15, 30 and then every 60 minutes, until its deadline), halts at another failure; afterwards merge the branch into ${plan.from} or drop it.`,
       ),
     ];
     const keys = "y start · n cancel";

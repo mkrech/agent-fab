@@ -2,7 +2,7 @@
 
 **Your tickets go in. Reviewed, mergeable code comes out. You go to bed.**
 
-agent-fab is a board in the terminal that runs your tickets through workflows powered by a coding agent: [pi](https://pi.dev), [opencode](https://opencode.ai) or [Claude Code](https://claude.com/claude-code). Every run gets its own git worktree and its own agent sessions. agent-fab was called pi-fab up to version 0.6. You see each ticket of a feature on a line with its run, step in where a human decision is needed, and merge the result or open it as a PR. Everything else happens without you, also after you close the board: the runs belong to a daemon per repo.
+agent-fab is a board in the terminal that runs your tickets through workflows powered by a coding agent: [pi](https://pi.dev), [opencode](https://opencode.ai) or [Claude Code](https://claude.com/claude-code). Every run gets its own worktree or box and its own agent sessions. agent-fab was called pi-fab up to version 0.6. You see each ticket of a feature on a line with its run, step in where a human decision is needed, and merge the result or open it as a PR. Everything else happens without you, also after you close the board: the runs belong to a daemon per repo.
 
 ![agent-fab in Herdr: the list above with an autopilot pass over the tickets of aoc2015, five merged and one running, a pi session below that started it](https://raw.githubusercontent.com/mkrech/agent-fab/main/docs/demo.png)
 
@@ -12,8 +12,8 @@ agent-fab is a board in the terminal that runs your tickets through workflows po
 
 - **A backlog that starts work.** The board reads Markdown tickets from `.scratch/<feature>/issues/`. One key starts a run for a ticket.
 - **Workflows as graphs.** You describe each process as a Graphviz DOT graph: agent stages, shell checks, branches, loops, imports of other workflows and human gates. Every stage can use its own model.
-- **Isolated, parallel runs.** Each run works in its own worktree, so several tickets can be in progress at once without getting in each other's way.
-- **Runs in a sandbox, if you want.** On macOS, `"sandbox": "srt"` in `.board/config.json` runs pi, opencode and the checks under Anthropic's [Sandbox Runtime](https://github.com/anthropic-experimental/sandbox-runtime): a run writes only to its own worktree and private folders, reads nothing from your home but your agent's settings and login, the tools it runs and what you name, and reaches only your model and the hosts you name (opencode also the servers on your machine). Off by default. See [Sandbox](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md).
+- **Isolated, parallel runs.** Each run works in its own worktree or box, so several tickets can be in progress at once without getting in each other's way.
+- **A box for each run, if you want.** With `"sandbox": "openshell"` the agents and command checks work in a container of their own, without your files or open network and with your settings keys kept out (macOS, new). By default a run's processes work with your permissions and environment. See [Sandbox](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md).
 - **You stay in control.** You can watch any run live, steer it, answer its questions, look at the diff, and merge, discard or cancel it, or send it back with notes.
 - **From run to PR.** Finished runs are merged with `--no-ff` or delivered as GitHub PRs or GitLab MRs. The board waits for CI and fixes failures.
 - **Built for unattended operation.** Runs live in a daemon per repo and keep going when you close the board or the terminal. They have time budgets, can be resumed after a restart and are versioned (`v1`, `v2`, …). Status goes to herdr.
@@ -49,14 +49,14 @@ agent-fab status ~/calc            # the repo's daemon and its runs
 agent-fab stop ~/calc              # stop the daemon (or Q on the board)
 ```
 
-`agent-fab init` asks before it changes anything: it creates the repo if needed, copies the example workflows to `.board/workflows/`, writes a `.board/check.sh` for your stack and commits `.board/`. Runs work in worktrees and see only committed files, so commit tickets, specs and workflows before a run. Details in [Getting started](https://github.com/mkrech/agent-fab/blob/main/docs/getting-started.md).
+`agent-fab init` asks before it changes anything: it creates the repo if needed, copies the example workflows to `.board/workflows/`, writes a `.board/check.sh` for your stack and commits `.board/`. Runs work in a worktree or box and see only committed files, so commit tickets, specs and workflows before a run. Details in [Getting started](https://github.com/mkrech/agent-fab/blob/main/docs/getting-started.md).
 
 The runs live in a daemon per repo, which `agent-fab` starts on demand. The board only shows them: close it or the terminal, and they keep going; `agent-fab` opens it again, from a second terminal too. The daemon stops after 10 minutes without an active run and without an open board, or with `agent-fab stop`, which saves active runs as interrupted. More in [Runs in the background](https://github.com/mkrech/agent-fab/blob/main/docs/board.md#runs-in-the-background).
 
 ## How it works
 
 1. **Write tickets.** `n` on the board, `/to-tickets` from [Matt Pocock's skills](https://github.com/mattpocock/skills), or ask pi. They are Markdown files in `.scratch/<feature>/issues/` and show up in the backlog.
-2. **Start a run.** `s` on a ready ticket runs `implement-ticket` in its own worktree: implement, checks with fix loop, review against the acceptance criteria. A line `Workflow: quick-ticket` in the ticket picks another [workflow](#workflows). Close the board whenever you like; the run goes on.
+2. **Start a run.** `s` on a ready ticket runs `implement-ticket` in its own worktree or box: implement, checks with fix loop, review against the acceptance criteria. A line `Workflow: quick-ticket` in the ticket picks another [workflow](#workflows). Close the board whenever you like; the run goes on.
 3. **Step in where needed.** A run waiting for an answer is marked `?` (`tab` goes to the next line that waits for you, `a` answers), `⏎` watches a run live and steers it, `D` shows its diff.
 4. **Merge or deliver.** `m` merges a finished run into your branch, `p` opens it as a GitHub PR or GitLab MR and waits for CI. The workflow resolves the ticket on the run's branch, so it joins the feature's done tickets once the run is merged.
 
@@ -81,7 +81,7 @@ All keys are in [The board](https://github.com/mkrech/agent-fab/blob/main/docs/b
 
 ## Workflows
 
-A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships six, and each ticket can name the one it runs:
+A workflow is a Graphviz DOT graph: agent stages run pi in the run's worktree or box, script stages run shell checks, edges branch on the outcome and loop back for fixes. agent-fab ships six, and each ticket can name the one it runs:
 
 | Workflow | For | Flow |
 |---|---|---|
@@ -115,15 +115,15 @@ The default, the one for work where a mistake is expensive, the one for larger w
 | [Backlog](https://github.com/mkrech/agent-fab/blob/main/docs/backlog.md) | ticket format, starting and creating tickets, done tickets, from spec to code |
 | [Workflows](https://github.com/mkrech/agent-fab/blob/main/docs/workflows.md) | DOT syntax, bundled workflows, imports, checks, versions and time budget, models, pi resources |
 | [Pull and merge requests](https://github.com/mkrech/agent-fab/blob/main/docs/pull-requests.md) | delivering runs as PR/MR, CI wait and fix |
-| [Sandbox](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md) | running runs under srt: setup, closed files and network, what it does not protect against |
+| [Sandbox](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md) | a box for each run: what it protects, setup, configuration, what is in it, network, keys, limits, looking in, failures and removal |
 | [Autopilot](https://github.com/mkrech/agent-fab/blob/main/docs/autopilot.md) | working through a feature's tickets unattended on a collection branch |
 | [Command line](https://github.com/mkrech/agent-fab/blob/main/docs/command-line.md) | the board from the shell, for scripts and cron: start tickets, look at runs, merge, answer and more, with exit codes and JSON |
 | [Control from pi](https://github.com/mkrech/agent-fab/blob/main/docs/control-from-pi.md) | the pi extension: board status, answering gates, starting and creating tickets, merging, discarding and cancelling runs from a pi chat |
 | [opencode](https://github.com/mkrech/agent-fab/blob/main/docs/opencode.md) | running stages with opencode, and the opencode plugin: board tools, status line and `/board` in opencode |
-| [Claude Code](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md) | running stages with Claude Code: installation, login, models, permissions, limits and cost (new, and not yet in a sandbox); controlling the board from Claude Code through `CLAUDE.md` and permission rules |
+| [Claude Code](https://github.com/mkrech/agent-fab/blob/main/docs/claude-code.md) | running stages with Claude Code: installation, login, models, permissions, limits and cost (new); controlling the board from Claude Code through `CLAUDE.md` and permission rules |
 | [Development](https://github.com/mkrech/agent-fab/blob/main/docs/development.md) | architecture, tests, source layout |
 | [Decisions](https://github.com/mkrech/agent-fab/blob/main/docs/decisions.md) | where agent-fab differs from Fabro, and why |
 
 ## Security
 
-Without a sandbox, which is the default, the agent runs with your normal permissions in the worktree, and command nodes execute shell commands from the workflow. Both can then read and write outside the worktree, e.g. in the home directory. On macOS a [sandbox](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md) limits that; it is a set of rules on the same system, not a virtual machine. Only start workflows you trust. The daemon's control socket (`~/.agent-fab/boards`, readable only by your user) can start and merge runs: whoever can use it can run your workflows. The delivery as PR/MR pushes to `origin` and opens requests with your `gh`/`glab` login: after `p` and its confirmation, or automatically in workflows with `pull_request=true`. Isolation (own VM, microVM per run) is described in [docs/ideas.md](https://github.com/mkrech/agent-fab/blob/main/docs/ideas.md).
+Without a sandbox, which is the default, the agent runs with your normal permissions in the worktree, and command nodes execute shell commands from the workflow. Both can then read and write outside the worktree, e.g. in the home directory. With `"sandbox": "openshell"` they work in a [box](https://github.com/mkrech/agent-fab/blob/main/docs/sandbox.md) instead; all boxes share one Linux kernel, which that page explains. Only start workflows you trust. The daemon's control socket (`~/.agent-fab/boards`, readable only by your user) can start and merge runs: whoever can use it can run your workflows. The delivery as PR/MR pushes to `origin` and opens requests with your `gh`/`glab` login: after `p` and its confirmation, or automatically in workflows with `pull_request=true`. Ideas for stricter isolation than a shared kernel are in [docs/ideas.md](https://github.com/mkrech/agent-fab/blob/main/docs/ideas.md).

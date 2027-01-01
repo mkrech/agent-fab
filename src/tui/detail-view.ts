@@ -245,7 +245,17 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   }
   const info = [
     `${c.gray(fit("Goal", 10))} ${run.goal}`,
-    ...(model.past ? [] : [`${c.gray(fit("Worktree", 10))} ${run.worktree}`]),
+    ...(model.past
+      ? []
+      : [
+          run.box
+            ? `${c.gray(fit("Files", 10))} ${
+                run.box.gone
+                  ? c.red(`the run's box is gone; its commits are on ${run.branch}`)
+                  : `in the run's box · agent-fab shell ${run.id} · agent-fab files ${run.id} [folder]`
+              }`
+            : `${c.gray(fit("Worktree", 10))} ${run.worktree}`,
+        ]),
     `${c.gray(fit("Sandbox", 10))} ${sandboxOf(run)}`,
     ...delivery,
     "",
@@ -266,7 +276,8 @@ export function renderDetail(model: DetailModel, width: number, height: number):
   const merge = `${prUrlOf(run) ? "" : "  m merge"}${deliveryStateBlocker(run) === undefined && run.diff?.files !== 0 ? "  p PR" : ""}`;
   const ticket = model.ticket ? "  i ticket" : "";
   const returning = !model.past && !prUrlOf(run) && (run.status === "succeeded" || run.status === "failed") ? "  R return" : "";
-  const act = model.past ? "  w log  D diff" : `  w watch  s steer  a answer  D diff${merge}${returning}  r resume  f finish  b budget  x abort`;
+  const shell = !model.past && run.box && !run.box.gone ? "  S shell" : "";
+  const act = model.past ? "  w log  D diff" : `  w watch  s steer  a answer  D diff${merge}${returning}${shell}  r resume  f finish  b budget  x abort`;
   out.push(fit(c.gray(` ↑↓ stage  ${SCROLL_HINT} scroll${ticket}${act}  esc back`), width));
   return out.slice(0, height).map((l) => fit(l, width));
 }

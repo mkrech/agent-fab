@@ -88,7 +88,7 @@
   <text x="751" y="678.0" class="t" font-size="12.5px" style="fill:#79c0ff">● Merge</text>
   <text x="751" y="693.0" class="l">D · m · p</text>
   <rect x="30" y="717" width="26" height="16" rx="4" ry="4" fill="#122338" stroke="#58a6ff" stroke-width="1.5"/>
-  <text x="64" y="730" class="s">pi agent stage (box), in the run's worktree</text>
+  <text x="64" y="730" class="s">pi agent stage (box), in the run's worktree or box</text>
   <polygon points="346,717 366,717 360,733 340,733" fill="#13261a" stroke="#3fb950" stroke-width="1.5"/>
   <text x="374" y="730" class="s">shell script (parallelogram), exit code 0 = succeeded</text>
 </svg>

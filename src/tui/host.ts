@@ -32,6 +32,8 @@ export interface BoardHost {
   split: boolean;
   notify(text: string, level?: "info" | "error"): void;
   attempt(action: () => Promise<unknown>, success?: string): Promise<void>;
+  /** Open a shell in the run's box (key S); without a terminal it says why */
+  shell(runId: string): void;
   becameOf(run: RunState): string;
   ticketOf(run: RunState): Ticket | undefined;
 }

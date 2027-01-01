@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { before, describe, it } from "node:test";
 import type { LlmSessionOptions } from "../src/engine/types.ts";
 import { createPiBackend } from "../src/exec/pi-backend.ts";
 import { loadWorkflowSource } from "../src/workflow/load.ts";
+import { tempDir } from "./helpers.ts";
 
 // A fake pi that writes its arguments to ARGS_FILE and answers every command with success
 const FAKE_PI = `#!/usr/bin/env node
@@ -23,7 +23,7 @@ let dir: string;
 let fakePi: string;
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "agent-fab-backend-"));
+  dir = tempDir("agent-fab-backend-");
   fakePi = join(dir, "fake-pi.mjs");
   writeFileSync(fakePi, FAKE_PI);
   chmodSync(fakePi, 0o755);

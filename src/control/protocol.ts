@@ -57,7 +57,7 @@ export interface BoardInfo {
   daemon?: boolean;
   /** Agent of nodes without an agent attribute (since 0.9.0; not for the demo) */
   agent?: string;
-  /** Sandbox provider new runs use, e.g. "none" or "srt" */
+  /** Sandbox provider new runs use, e.g. "none" */
   sandbox?: string;
   /** Hosts from .board/config.json sandboxHosts every process of a run may reach */
   sandboxHosts?: string[];
@@ -140,6 +140,8 @@ export interface RunSummary {
   mergeBlocker?: string;
   /** The run's worktree is no longer on disk (removed by hand, or by git worktree prune) */
   worktreeGone?: boolean;
+  /** Only for a run whose files are in a box, not on the host: is the box still there? */
+  box?: "there" | "gone";
   /** The run's branch and worktree, and the branch it merges into (older daemons leave them out) */
   branch?: string;
   baseBranch?: string;
@@ -175,9 +177,9 @@ export interface RunDetails {
   finishedAt?: number;
 }
 
-export function runDetails(s: RunState, worktreeExists?: boolean, now = Date.now()): RunDetails {
+export function runDetails(s: RunState, filesThere?: boolean, now = Date.now()): RunDetails {
   const details: RunDetails = {
-    run: summarizeRun(s, worktreeExists),
+    run: summarizeRun(s, filesThere),
     goal: s.goal,
     workflowPath: s.workflowPath,
     history: s.history,
@@ -195,8 +197,8 @@ export function runDetails(s: RunState, worktreeExists?: boolean, now = Date.now
   return details;
 }
 
-/** worktreeExists: whether the run's worktree is on disk (left out: not checked, e.g. the demo) */
-export function summarizeRun(s: RunState, worktreeExists?: boolean): RunSummary {
+/** filesThere: whether the run's worktree or box is still there (left out: not checked, e.g. the demo) */
+export function summarizeRun(s: RunState, filesThere?: boolean): RunSummary {
   const summary: RunSummary = {
     id: s.id,
     title: s.title,
@@ -208,7 +210,7 @@ export function summarizeRun(s: RunState, worktreeExists?: boolean): RunSummary 
     tokens: s.stats.tokens,
     branch: s.branch,
     baseBranch: s.baseBranch,
-    worktree: s.worktree,
+    ...(s.box ? { box: filesThere === false ? "gone" as const : "there" as const } : { worktree: s.worktree }),
     sandbox: sandboxOf(s),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -226,7 +228,7 @@ export function summarizeRun(s: RunState, worktreeExists?: boolean): RunSummary 
     const blocker = mergeStateBlocker(s);
     if (blocker) summary.mergeBlocker = blocker;
   }
-  if (worktreeExists === false) summary.worktreeGone = true;
+  if (filesThere === false && !s.box) summary.worktreeGone = true;
   const q = s.pending;
   if (q) {
     summary.question = {
@@ -362,6 +364,7 @@ export const BOARD_CALLS = [
   "merge",
   "discard",
   "diff",
+  "files",
 ] as const;
 export type BoardCall = (typeof BOARD_CALLS)[number];
 
@@ -394,6 +397,12 @@ export interface LogEvent {
 }
 
 export type Response = { id: number; result: unknown } | { id: number; error: { message: string } };
+
+/** What a shell in a run's box wrote (base64), or how it ended */
+export type ShellOutput =
+  | { stream: "stdout" | "stderr"; data: string }
+  | { stream: "exit"; code: number | null; signal: NodeJS.Signals | null; error?: string };
+export type ShellEvent = { event: "shell"; session: string } & ShellOutput;
 
 export interface RunsEvent {
   event: "runs";

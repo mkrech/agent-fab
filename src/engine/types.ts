@@ -1,7 +1,7 @@
 // State of a run and the interface to the executors (agent backend, shell, git).
 
 import type { Attrs } from "../dot/parse.ts";
-import type { SandboxNetworkRules } from "../exec/sandbox.ts";
+import type { SandboxLimits, SandboxNetworkRules } from "../exec/sandbox.ts";
 import type { ModelRef } from "../workflow/models.ts";
 import type { Outcome } from "../workflow/routing.ts";
 
@@ -87,6 +87,22 @@ export interface DiffStat {
   removed: number;
 }
 
+/** The box of a run whose sandbox keeps the files itself; the host has only the run's branch */
+export interface BoxState {
+  /** It was made: from then on its files may be more than what is on the run's branch */
+  made?: boolean;
+  /** Something in it may not be on the run's branch: set when a runner works in it, cleared when git in the box says otherwise */
+  open?: boolean;
+  /** It was gone when the provider was asked last */
+  gone?: boolean;
+  /** The run is closed, but the box could not be deleted yet */
+  left?: boolean;
+  /** Length of the run's history when it last went on by itself after its box was lost: only once until a stage ends */
+  wentOnAt?: number;
+  /** What the box was made with; a run keeps them when sandboxMemory or sandboxCpus changes */
+  limits?: SandboxLimits;
+}
+
 export interface RunState {
   id: string;
   title: string;
@@ -94,12 +110,15 @@ export interface RunState {
   workflowName: string;
   repo: string;
   repoName: string;
+  /** The run's folder on the host; empty for a run in a box */
   worktree: string;
+  /** Set for a run in a box */
+  box?: BoxState;
   branch: string;
   baseBranch: string;
   inputs: Record<string, string>;
   goal: string;
-  /** Sandbox provider of the run, e.g. "none" or "srt"; run files without it count as "none" */
+  /** Sandbox provider of the run, e.g. "none"; run files without it count as "none" */
   sandbox?: string;
   /** sandboxEnv names already reported as not set on the host in the run's log */
   sandboxEnvMissing?: string[];
@@ -123,6 +142,8 @@ export interface RunState {
   agent?: string;
   /** The run failed because a model call failed (quota, rate limit, expired login, network), not the work of a stage */
   modelError?: boolean;
+  /** The run is interrupted because its box, or what that needs (the gateway, Docker), was gone while a stage worked */
+  lost?: boolean;
   error?: string;
   createdAt: number;
   updatedAt: number;
@@ -247,6 +268,17 @@ export class ModelError extends Error {
   }
 }
 
+/**
+ * The run's box cannot be used, e.g. a program it needs is missing: the run fails at once,
+ * without a retry and whatever edges the workflow has for a failed stage.
+ */
+export class SetupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SetupError";
+  }
+}
+
 export interface LlmSession {
   /** Token to continue this session after a restart (pi: its session file), if the agent has one */
   readonly resume?: string;
@@ -296,14 +328,13 @@ export interface AgentBackend {
   openSession(options: LlmSessionOptions): Promise<LlmSession>;
   /** Check that a model answers (throws ModelError with the provider's error) */
   checkModel?(ref: ModelRef, cwd: string): Promise<void>;
-  /** Host paths this backend needs readable in a sandbox (settings, login, extensions) */
-  sandboxRead?(): readonly string[];
-  /** Commands this backend starts (its executable), so a sandbox can make them readable in the home */
-  sandboxTools?(): readonly string[];
-  /** Network rules this backend's agent needs in a sandbox, from the person's settings only */
-  sandboxNetwork?(): SandboxNetworkRules;
-  /** Prepare the run's private home so the person's settings apply in a sandbox */
-  prepareSandbox?(home: string): void;
+  /**
+   * Network rules this backend's agent needs in a sandbox, from the person's settings only.
+   * `models`: the models the run's nodes of this backend name (empty when none).
+   */
+  sandboxNetwork?(models?: readonly ModelRef[]): SandboxNetworkRules;
+  /** Write the person's settings into a folder of the host that becomes the run's home in its box */
+  prepareSandbox?(home: string, log?: (message: string) => void): void | Promise<void>;
 }
 
 export interface Executors {

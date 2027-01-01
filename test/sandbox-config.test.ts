@@ -2,8 +2,8 @@
 // unavailable-provider message on every start path, the detail view and the header.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { AutoPilot } from "../src/board/auto.ts";
@@ -18,25 +18,19 @@ import { startControlServer } from "../src/control/server.ts";
 import { parseCli, runCli } from "../src/cli.ts";
 import { createRunState, sandboxOf } from "../src/engine/state.ts";
 import type { AgentBackend, Executors, LlmResult, RunState } from "../src/engine/types.ts";
-import { noneProvider, removePrivateRunDirs, type Sandbox, type SandboxProvider } from "../src/exec/sandbox.ts";
+import type { SandboxProvider } from "../src/exec/sandbox.ts";
 import { BoardApp } from "../src/tui/app.ts";
 import { renderDetail } from "../src/tui/detail-view.ts";
 import { renderHeader } from "../src/tui/header.ts";
-import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
+import { type TestBox, createTestBox } from "./box.ts";
 import { SKIP_IN_SANDBOX } from "./in-sandbox.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git, makeRepo as makeRepoShared, strip, waitFor } from "./helpers.ts";
+import { fakeBackend } from "./sandbox-helpers.ts";
 
-const roots: string[] = [];
 const managers: RunManager[] = [];
 after(async () => {
-  const privateRuns = managers.flatMap((m) => m.list().map((run) => ({ repo: m.repo, id: run.id })));
   for (const m of managers) await m.shutdown().catch(() => {});
-  for (const { repo, id } of privateRuns) removePrivateRunDirs(repo, id);
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-const strip = (lines: readonly string[]) => lines.map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
 
 const WORKFLOW = `digraph Mini {
   graph [goal="{{ inputs.task }}"]
@@ -61,88 +55,46 @@ const DELIVER_WORKFLOW = `digraph Deliver {
   pr -> exit [condition="outcome=succeeded"]
 }`;
 
-/** A repo with a workflow and optionally a config.json; everything committed */
+const REPO_FILES = {
+  "README.md": "# app\n",
+  ".board/workflows/mini.dot": WORKFLOW,
+  ".board/workflows/implement-ticket.dot": TICKET_WORKFLOW,
+  ".scratch/feat/issues/01-add.md": "# 01: Add\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n- [ ] works\n",
+};
+
 function makeRepo(files: Record<string, string> = {}): string {
-  const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-config-")));
-  roots.push(root);
-  const repo = join(root, "app");
-  mkdirSync(join(repo, ".board", "workflows"), { recursive: true });
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  const all: Record<string, string> = {
-    "README.md": "# app\n",
-    ".board/workflows/mini.dot": WORKFLOW,
-    ".board/workflows/implement-ticket.dot": TICKET_WORKFLOW,
-    ".scratch/feat/issues/01-add.md": "# 01: Add\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n- [ ] works\n",
-    ...files,
-  };
-  for (const [path, text] of Object.entries(all)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
-  return repo;
+  return makeRepoShared({ ...REPO_FILES, ...files });
 }
 
 function makeRepoWithConfig(config: BoardConfig): string {
   return makeRepo({ ".board/config.json": `${JSON.stringify(config)}\n` });
 }
 
-/** A sandbox provider that records opens and removes and wraps the none provider's processes */
+/** The test box under this name, with the ids of the runs it was opened for and removed with */
 function fakeProvider(id: string, unavailable?: string) {
+  const box = createTestBox({ id });
   const opened: string[] = [];
-  const removed: string[] = [];
-  const provider: SandboxProvider = {
-    id,
+  const provider: TestBox = {
+    ...box,
     async unavailable() {
       return unavailable;
     },
-    async open(run): Promise<Sandbox> {
+    open(run) {
       opened.push(run.id);
-      return noneProvider.open(run);
-    },
-    async remove(run) {
-      removed.push(run.id);
+      return box.open(run);
     },
   };
-  return { provider, opened, removed };
+  return { provider, opened, removed: box.removed };
 }
 
 /** A provider whose availability check takes a while, to test actions that wait for it */
 function slowProvider(id: string, ms = 200) {
-  const opened: string[] = [];
-  const provider: SandboxProvider = {
-    id,
-    async unavailable() {
-      await new Promise((resolve) => setTimeout(resolve, ms));
-      return undefined;
-    },
-    async open(run): Promise<Sandbox> {
-      opened.push(run.id);
-      return noneProvider.open(run);
-    },
-    async remove() {},
+  const { provider, opened } = fakeProvider(id);
+  provider.unavailable = async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return undefined;
   };
   return { provider, opened };
-}
-
-function fakeBackend(prompt: () => Promise<LlmResult> = async () => ({ text: "done", aborted: false })): AgentBackend {
-  return {
-    id: "fake",
-    async openSession() {
-      return {
-        async prompt() {
-          return prompt();
-        },
-        async steer() {},
-        async followUp() {},
-        async abort() {},
-        async close() {},
-      };
-    },
-  };
 }
 
 function hangingBackend(): AgentBackend {
@@ -164,14 +116,6 @@ function hangingBackend(): AgentBackend {
       };
     },
   };
-}
-
-async function waitFor(check: () => boolean, ms = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 15));
-  }
 }
 
 function manager(options: ConstructorParameters<typeof RunManager>[0]): RunManager {
@@ -197,19 +141,42 @@ describe(".board/config.json sandbox setting", () => {
 
   it("refuses an unknown name and lists the known ones", () => {
     const unknown = makeRepoWithConfig({ sandbox: "docker" });
-    assert.throws(() => readBoardConfig(unknown), /Unknown sandbox "docker".*available: none, srt/);
-    assert.deepEqual(readBoardConfig(makeRepoWithConfig({ sandbox: "srt" })), { sandbox: "srt" });
+    assert.throws(() => readBoardConfig(unknown), /Unknown sandbox "docker" \(available: none, openshell\)$/);
+    assert.deepEqual(readBoardConfig(makeRepoWithConfig({ sandbox: "none" })), { sandbox: "none" });
     assert.throws(() => readBoardConfig(makeRepo({ ".board/config.json": '{ "sandbox": 3 }\n' })), /sandbox must be the name of a sandbox provider/);
     assert.throws(() => readBoardConfig(makeRepo({ ".board/config.json": '{ "sandbox": "" }\n' })), /sandbox must be the name of a sandbox provider/);
   });
 
+  it("refuses srt and gondolin as removed, naming none", () => {
+    for (const id of ["srt", "gondolin"]) {
+      const repo = makeRepoWithConfig({ sandbox: id });
+      const message = (err: Error) => err.message.includes(id) && /removed/.test(err.message) && /"none"/.test(err.message);
+      assert.throws(() => readBoardConfig(repo), message);
+      assert.throws(() => new RunManager({ repo: makeRepo(), sandbox: id }), message);
+    }
+    assert.throws(
+      () => readBoardConfig(makeRepoWithConfig({ sandbox: "srt" })),
+      (err: Error) => !/gondolin/.test(err.message),
+      "the message for srt does not name another removed provider",
+    );
+  });
+
   it("the command refuses a broken sandbox setting for serve and agent-fab start", () => {
     const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
-    const repo = makeRepoWithConfig({ sandbox: "docker" });
-    for (const args of [["serve", repo], ["start", "feat/01", "--repo", repo]]) {
+    const docker = makeRepoWithConfig({ sandbox: "docker" });
+    for (const args of [["serve", docker], ["start", "feat/01", "--repo", docker]]) {
       const r = spawnSync(process.execPath, [bin, ...args], { encoding: "utf8" });
       assert.equal(r.status, 2, r.stdout + r.stderr);
-      assert.match(r.stderr, /Unknown sandbox "docker".*available: none, srt/);
+      assert.match(r.stderr, /Unknown sandbox "docker" \(available: none, openshell\)$/m);
+    }
+    for (const id of ["srt", "gondolin"]) {
+      const repo = makeRepoWithConfig({ sandbox: id });
+      for (const args of [["serve", repo], ["start", "feat/01", "--repo", repo]]) {
+        const r = spawnSync(process.execPath, [bin, ...args], { encoding: "utf8" });
+        assert.equal(r.status, 2, r.stdout + r.stderr);
+        assert.match(r.stderr, new RegExp(`${id}.*removed`));
+        assert.match(r.stderr, /"none"/);
+      }
     }
   });
 });
@@ -260,8 +227,8 @@ describe("choosing the sandbox of runs", () => {
     await first.cancel(state.id);
     await waitFor(() => state.status === "cancelled");
     first.flush();
-    // a run branch's config must not count either: the worktree has its own copy
-    writeFileSync(join(state.worktree, ".board", "config.json"), '{ "sandbox": "beta" }\n');
+    // a run branch's config must not count either: the box has its own copy
+    writeFileSync(join(alpha.provider.work(state.id), ".board", "config.json"), '{ "sandbox": "beta" }\n');
     writeFileSync(join(repo, ".board", "config.json"), '{ "sandbox": "beta" }\n');
 
     const second = manager({ repo, backends: [fakeBackend()], sandboxProviders: [alpha.provider, beta.provider] });
@@ -309,7 +276,7 @@ describe("a sandbox provider that is not available", () => {
     const unavailable = fakeProvider("shattered", REASON);
     const repo = makeRepo();
     const m = manager({ repo, backends: [fakeBackend()], sandboxProvider: unavailable.provider });
-    const before = git(repo, "worktree", "list");
+    const before = git(repo, "branch", "--list");
     await assert.rejects(
       m.createRun(workflowPath(repo), "A", { task: "A" }),
       (err: Error) =>
@@ -320,8 +287,26 @@ describe("a sandbox provider that is not available", () => {
         /does not fall back to "none"/.test(err.message),
     );
     assert.equal(m.list().length, 0, "no run was created");
-    assert.equal(git(repo, "worktree", "list"), before, "no worktree was created");
+    assert.equal(git(repo, "branch", "--list"), before, "no branch was created");
     assert.deepEqual(unavailable.opened, []);
+  });
+
+  it("refuses a run whose agents the provider cannot run, with its reason and no branch", async () => {
+    const repo = makeRepoWithConfig({ sandbox: "box" });
+    const asked: string[][] = [];
+    const provider: SandboxProvider = {
+      ...fakeProvider("box").provider,
+      async agentBlocker(agents) {
+        asked.push([...agents]);
+        return "the box has no login for this agent";
+      },
+    };
+    const m = manager({ repo, backends: [fakeBackend()], sandboxProviders: [provider] });
+    const before = git(repo, "branch", "--list");
+    await assert.rejects(m.createRun(workflowPath(repo), "A", { task: "A" }), /the box has no login for this agent/);
+    assert.deepEqual(asked, [["fake"]]);
+    assert.equal(m.list().length, 0);
+    assert.equal(git(repo, "branch", "--list"), before);
   });
 
   it("also refuses a run when .board/config.json names the unavailable provider", async () => {
@@ -466,7 +451,7 @@ describe("actions while a slow sandbox provider is asked", () => {
     assert.equal(second.get(id)?.state.status, "cancelled");
   });
 
-  it("refuses pull_request=true for a sandboxed run before creating a worktree, with a message that says so", async () => {
+  it("refuses pull_request=true for a sandboxed run before creating its branch, with a message that says so", async () => {
     const repo = makeRepo({
       ".board/workflows/lib/deliver-pr.dot": DELIVER_WORKFLOW,
       ".board/workflows/pr.dot": `digraph PR {
@@ -477,7 +462,7 @@ describe("actions while a slow sandbox provider is asked", () => {
       }`,
     });
     const m = manager({ repo, backends: [fakeBackend()], sandboxProvider: fakeProvider("alpha").provider });
-    const before = git(repo, "worktree", "list");
+    const before = git(repo, "branch", "--list");
     await assert.rejects(
       m.createRun(join(repo, ".board", "workflows", "pr.dot"), "PR", { task: "PR" }),
       (err: Error) =>
@@ -487,7 +472,7 @@ describe("actions while a slow sandbox provider is asked", () => {
         !/ticket \d+/.test(err.message),
     );
     assert.equal(m.list().length, 0, "no run was created");
-    assert.equal(git(repo, "worktree", "list"), before, "no worktree was created");
+    assert.equal(git(repo, "branch", "--list"), before, "no branch was created");
   });
 
   it("refuses delivering a sandboxed run with a message that says so", { skip: SKIP_IN_SANDBOX }, async () => {
@@ -548,18 +533,110 @@ describe("actions while a slow sandbox provider is asked", () => {
     await second.discard(state.id);
   });
 
-  it("a new run does not create a worktree or start when the board stops while the provider is asked", async () => {
+  it("a new run does not create a branch or start when the board stops while the provider is asked", async () => {
     const repo = makeRepo();
     const slow = slowProvider("slow");
     const m = manager({ repo, backends: [fakeBackend()], sandboxProvider: slow.provider });
-    const worktreesBefore = git(repo, "worktree", "list");
+    const branchesBefore = git(repo, "branch", "--list");
     const starting = m.createRun(workflowPath(repo), "Stopped", { task: "Stopped" });
     const stopping = m.shutdown();
     await assert.rejects(starting, /The board is stopping/);
     await stopping;
     assert.equal(m.list().length, 0, "no run was created");
-    assert.equal(git(repo, "worktree", "list"), worktreesBefore, "no worktree was created");
+    assert.equal(git(repo, "branch", "--list"), branchesBefore, "no branch was created");
     assert.equal(slow.opened.length, 0, "no runner opened the sandbox");
+  });
+});
+
+describe("a run from the removed srt sandbox", () => {
+  it("can be seen on the board and discarded, and every action that would open its sandbox is refused", async () => {
+    const repo = makeRepo();
+    const root = dirname(repo);
+    const id = "old-srt";
+    const worktree = join(root, `app-run-${id}`);
+    const branch = `run/${id}`;
+    git(repo, "worktree", "add", "-q", "-b", branch, worktree);
+    writeFileSync(join(worktree, "uncommitted.txt"), "work not yet committed\n");
+    const state = {
+      id,
+      title: "Old srt run",
+      workflowPath: workflowPath(repo),
+      workflowName: "Mini",
+      repo,
+      repoName: "app",
+      worktree,
+      branch,
+      baseBranch: "main",
+      inputs: { task: "Old" },
+      goal: "Old",
+      sandbox: "srt",
+      status: "interrupted",
+      currentNode: "implement",
+      verifyStarted: false,
+      history: [],
+      visits: {},
+      context: {},
+      stats: { tokens: 0, cost: 0 },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    mkdirSync(join(repo, ".board", "runs"), { recursive: true });
+    writeFileSync(join(repo, ".board", "runs", `${id}.json`), JSON.stringify(state));
+    const m = manager({ repo, backends: [fakeBackend()] });
+    m.loadPersisted();
+    const run = m.get(id)!;
+    assert.equal(run.state.sandbox, "srt");
+    assert.deepEqual(m.list().map((r) => r.id), [id], "the old run is on the board");
+    const app = new BoardApp({
+      manager: m,
+      tui: { requestRender() {} },
+      terminal: { rows: 40, columns: 160 },
+      demo: false,
+      onQuit: () => {},
+      backlog: new Backlog(repo),
+    });
+    assert.match(strip(app.render(160)), /Old srt run/);
+    assert.match(strip(renderDetail({ run: run.state, stageIndex: 0, scroll: 0, unvisited: [], now: 1 }, 120, 30)), /Sandbox\s+srt/);
+
+    const blocked = (text: string) =>
+      /srt/.test(text) &&
+      /removed/.test(text) &&
+      text.includes(worktree) &&
+      /commit what is left/i.test(text) &&
+      /uncommitted/i.test(text) &&
+      new RegExp(`run/${id}`).test(text) &&
+      /discard/i.test(text) &&
+      /merge/i.test(text);
+    const removed = (err: Error) => blocked(err.message);
+    assert.ok(blocked(m.resumeBlocker(id) ?? ""), "the refusal names the worktree and says to commit, merge and discard");
+    assert.throws(() => m.resume(id), removed);
+    assert.ok(blocked(m.returnBlocker(id) ?? ""));
+    await assert.rejects(m.returnRun(id, "more"), removed);
+    assert.ok(blocked(m.updateBlocker(id) ?? ""));
+    await assert.rejects(m.update(id), removed);
+    assert.ok(blocked(m.mergeBlocker(id) ?? ""));
+    await assert.rejects(m.merge(id), removed);
+    assert.ok(blocked(m.deliverBlocker(id) ?? ""));
+    assert.throws(() => m.deliver(id), removed);
+    await assert.rejects(m.needsUpdate(id), removed);
+    await assert.rejects(m.diff(id), removed);
+    await assert.rejects(m.openShell(id), removed);
+    await assert.rejects(m.files(id), removed);
+    assert.equal(existsSync(worktree), true, "refused actions did not remove the worktree");
+    assert.equal(readFileSync(join(worktree, "uncommitted.txt"), "utf8"), "work not yet committed\n", "refused actions did not lose uncommitted work");
+    assert.notEqual(git(repo, "rev-parse", "--verify", branch), "", "refused actions did not remove the branch");
+
+    // the finished test run: return, update and merge are refused the same way
+    run.state.status = "succeeded";
+    run.state.finishedAt = 2;
+    assert.match(m.returnBlocker(id) ?? "", /srt.*removed/i);
+    assert.match(m.updateBlocker(id) ?? "", /srt.*removed/i);
+    assert.match(m.mergeBlocker(id) ?? "", /srt.*removed/i);
+
+    await m.discard(id);
+    assert.equal(m.get(id), undefined, "discard removes the run");
+    assert.equal(existsSync(worktree), false, "discard removes the worktree");
+    assert.equal(git(repo, "branch", "--list", branch), "");
   });
 });
 
@@ -586,7 +663,7 @@ describe("showing the sandbox", () => {
     };
     const detail = (sandbox: string | undefined) =>
       strip(renderDetail({ run: { ...base, ...(sandbox === undefined ? {} : { sandbox }) } as unknown as RunState, stageIndex: 0, scroll: 0, unvisited: [], now: 1 }, 120, 30));
-    assert.match(detail("srt"), /Sandbox\s+srt/);
+    assert.match(detail("box"), /Sandbox\s+box/);
     assert.match(detail("none"), /Sandbox\s+none/);
     assert.match(detail(undefined), /Sandbox\s+none/);
   });
@@ -594,14 +671,14 @@ describe("showing the sandbox", () => {
   it("the header shows the sandbox unless it is none", () => {
     const header = (sandbox?: string) =>
       strip(renderHeader({ runs: [], repoLabel: "~/calc", demo: false, filter: "", filterActive: false, ...(sandbox ? { sandbox } : {}) }, 160));
-    assert.match(header("srt"), /sandbox srt/);
+    assert.match(header("box"), /sandbox box/);
     assert.doesNotMatch(header("none"), /sandbox|none/);
     assert.doesNotMatch(header(undefined), /sandbox|none/);
   });
 
   it("the board's header takes the provider from the board", () => {
     const repo = makeRepo();
-    const m = manager({ repo, sandboxProvider: fakeProvider("srt").provider });
+    const m = manager({ repo, sandboxProvider: fakeProvider("box").provider });
     const app = new BoardApp({
       manager: m,
       tui: { requestRender() {} },
@@ -610,13 +687,13 @@ describe("showing the sandbox", () => {
       onQuit: () => {},
       backlog: new Backlog(repo),
     });
-    assert.match(strip(app.render(160)), /sandbox srt/);
+    assert.match(strip(app.render(160)), /sandbox box/);
   });
 
   it("summarizeRun carries the sandbox and old files count as none", () => {
     const workflow = { name: "W", nodes: new Map(), edges: [], attrs: {} } as never;
-    const state = createRunState({ id: "r", title: "T", workflow, workflowPath: "w.dot", repo: "/r", repoName: "r", worktree: "/r", branch: "run/r", baseBranch: "main", inputs: {}, sandbox: "srt" });
-    assert.equal(summarizeRun(state).sandbox, "srt");
+    const state = createRunState({ id: "r", title: "T", workflow, workflowPath: "w.dot", repo: "/r", repoName: "r", worktree: "/r", branch: "run/r", baseBranch: "main", inputs: {}, sandbox: "box" });
+    assert.equal(summarizeRun(state).sandbox, "box");
     const old = { ...state } as Partial<RunState>;
     delete old.sandbox;
     assert.equal(summarizeRun(old as RunState).sandbox, "none");

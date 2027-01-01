@@ -10,7 +10,8 @@ export interface NewRunOptions {
   workflowPath: string;
   repo: string;
   repoName: string;
-  worktree: string;
+  /** Left out for a run in a box */
+  worktree?: string;
   branch: string;
   baseBranch: string;
   inputs: Record<string, string>;
@@ -21,6 +22,34 @@ export interface NewRunOptions {
 /** Sandbox provider of a run; run files from before sandboxes count as none */
 export function sandboxOf(run: Pick<RunState, "sandbox">): string {
   return run.sandbox ?? "none";
+}
+
+/** What holds the run's files, for messages */
+export function filesKind(run: { box?: unknown }): "box" | "worktree" {
+  return run.box ? "box" : "worktree";
+}
+
+/** Where the run's files are, for messages: "worktree /path" or "box (agent-fab shell <id>, agent-fab files <id>)" */
+export function filesOf(run: { id: string; worktree?: string; box?: { gone?: boolean } | "there" | "gone" }): string {
+  if (!run.box && run.worktree) return `worktree ${run.worktree}`;
+  if (!run.box) return "worktree";
+  const gone = typeof run.box === "string" ? run.box === "gone" : run.box.gone;
+  return gone ? "box (gone)" : `box (agent-fab shell ${run.id}, agent-fab files ${run.id})`;
+}
+
+/** Why a run whose box is gone cannot go on, and what still can be done with it */
+export function boxGoneMessage(run: Pick<RunState, "id" | "branch">): string {
+  return `The run's box is gone, and with it what was not committed there: agent-fab shell and agent-fab files cannot reach it any more. The commits that came out of it are on ${run.branch}: merge them, or discard the run and start again`;
+}
+
+/** Shown before a shell in a run's box, which has no terminal of its own and so no prompt */
+export function shellHint(id: string): string {
+  return `Shell in the box of run ${id}, without a prompt: exit or ^D ends it, ^C too`;
+}
+
+/** Why a run without a box (`none`) cannot be looked into: its files are in its worktree */
+export function worktreeNoBoxMessage(run: Pick<RunState, "id" | "worktree">): string {
+  return `Run ${run.id} is not in a box (sandbox "none"): its files are in the worktree ${run.worktree}. Look there directly, or open a shell or editor in that folder`;
 }
 
 /** Delivering a sandboxed run from the host is not available yet */
@@ -51,7 +80,8 @@ export function createRunState(options: NewRunOptions): RunState {
     workflowName: options.workflow.name,
     repo: options.repo,
     repoName: options.repoName,
-    worktree: options.worktree,
+    worktree: options.worktree ?? "",
+    ...(options.worktree === undefined ? { box: {} } : {}),
     branch: options.branch,
     baseBranch: options.baseBranch,
     inputs: options.inputs,

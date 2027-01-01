@@ -26,8 +26,8 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
       "(Working, Pending, Verify, Merge), the open questions with the options to answer them, and the backlog " +
       "(open tickets: ready, blocked by other tickets, or waiting for a human). " +
       "For each run: its changes (files, ±lines), whether its base branch moved, why it cannot be merged yet, and " +
-      "whether its worktree is gone. Pass run to see one run with its branch and the full context of its question, " +
-      "or ticket to read one ticket in full.",
+      "whether its worktree or box is gone. Pass run to see one run with its branch and its worktree or box (a box's " +
+      "files are reached with agent-fab shell and agent-fab files), and the full context of its question, or ticket to read one ticket in full.",
     snippet: "Show agent-fab runs, the questions waiting for an answer and the backlog of tickets",
     guidelines: ["Use board_status when the user asks about agent-fab, its runs, gates, tickets or what waits for them."],
     parameters: Type.Object({
@@ -114,7 +114,7 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     label: "Board merge",
     description:
       "Merge a finished agent-fab run into its base branch, as m on the board does: --no-ff merge of the run's branch (or its " +
-      "last published version), then its worktree and branch are removed. Asks the user first and shows what is merged. " +
+      "last published version), then its worktree or box and branch are removed. Asks the user first and shows what is merged. " +
       "A run whose base branch moved since it started is not merged: the result says to update it on the board first.",
     snippet: "Merge a finished agent-fab run into its base branch (asks the user first)",
     guidelines: [
@@ -130,7 +130,7 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     name: "board_discard",
     label: "Board discard",
     description:
-      "Discard a finished agent-fab run, as d on the board does: its worktree and branch are deleted and nothing is merged. " +
+      "Discard a finished agent-fab run, as d on the board does: its worktree or box and branch are deleted and nothing is merged. " +
       'With as="delivered" it finishes a run whose pull/merge request was merged instead (the request and the pushed branch stay). ' +
       "Asks the user first. Active runs must be cancelled first (board_cancel).",
     snippet: "Discard a finished agent-fab run, or finish a delivered one (asks the user first)",
@@ -152,9 +152,9 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     name: "board_cancel",
     label: "Board cancel",
     description:
-      "Cancel a running or waiting agent-fab run, as x on the board does: its agent stops right away, the worktree and its " +
+      "Cancel a running or waiting agent-fab run, as x on the board does: its agent stops right away, the worktree or box and its " +
       "changes are kept, and the run can be resumed on the board (r) or discarded. Asks the user first.",
-    snippet: "Cancel an active agent-fab run, keeping its worktree (asks the user first)",
+    snippet: "Cancel an active agent-fab run, keeping its worktree or box (asks the user first)",
     guidelines: ["Use board_cancel only when the user asks to cancel or stop a run; never cancel runs on your own."],
     parameters: Type.Object({
       run: Type.String({ description: "Run id, e.g. a3d7d8" }),
@@ -165,7 +165,7 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     name: "board_diff",
     label: "Board diff",
     description:
-      "Show the changes of a agent-fab run against its base branch, as D on the board does: the diff of its worktree " +
+      "Show the changes of a agent-fab run against its base branch, as D on the board does: the diff of its worktree or box " +
       "(new files once the run committed them; cut after 20k characters). stat=true gives only the number " +
       "of files and lines. Read-only.",
     snippet: "Show a agent-fab run's changes against its base branch",
@@ -212,7 +212,7 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     label: "Board resume",
     description:
       "Resume an interrupted or cancelled agent-fab run, or one that failed on a model error, where it stopped, as r on the " +
-      "board does: its agent works again in the run's worktree, with the workflow file as it is now. Asks the user first.",
+      "board does: its agent works again in the run's worktree or box, with the workflow file as it is now. Asks the user first.",
     snippet: "Resume an interrupted, cancelled or model-error agent-fab run (asks the user first)",
     guidelines: ["Use board_resume only when the user asks to resume or continue a run; never on your own."],
     parameters: Type.Object({
@@ -225,10 +225,10 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     label: "Board return",
     description:
       "Send a finished agent-fab run back with notes on what should be better, as R on the board does: the notes become a " +
-      "stage of their own, changes made in the worktree by hand are committed first, and the agent continues in the same " +
-      "worktree and session at the first agent stage (or return_to), with checks and reviews running again. Runs with " +
+      "stage of their own, changes made in the worktree or box by hand are committed first, and the agent continues in the same " +
+      "worktree or box and session at the first agent stage (or return_to), with checks and reviews running again. Runs with " +
       "versions get a fresh time budget and keep their versions. Active runs, runs delivered as a PR/MR and runs whose " +
-      "worktree is gone cannot be returned. Asks the user first.",
+      "worktree or box is gone cannot be returned. Asks the user first.",
     snippet: "Send a finished agent-fab run back with notes on what should be better (asks the user first)",
     guidelines: [
       "Use board_return only when the user asks to send a finished run back with what should be better; never on your own.",
@@ -264,9 +264,10 @@ export const BOARD_TOOLS: readonly BoardToolSpec[] = [
     name: "board_deliver",
     label: "Board deliver",
     description:
-      "Deliver a finished agent-fab run as a pull/merge request, as p on the board does: push its branch, open the request " +
-      "against its base branch (gh or glab), then wait for CI, where an agent fixes a red CI and pushes again. Asks the user first.",
-    snippet: "Deliver a finished agent-fab run as a pull/merge request (asks the user first)",
+      "Deliver a finished agent-fab run without a box as a pull/merge request, as p on the board does: push its branch, open the request " +
+      "against its base branch (gh or glab), then wait for CI, where an agent fixes a red CI and pushes again. A sandboxed run cannot " +
+      'be delivered (p and pull_request=true are refused): merge it locally or use "sandbox": "none". Asks the user first.',
+    snippet: "Deliver a finished agent-fab run without a box as a pull/merge request (asks the user first)",
     guidelines: ["Use board_deliver only when the user asks to open a pull/merge request for a run; never push or open requests on your own."],
     parameters: Type.Object({
       run: Type.String({ description: "Run id, e.g. a3d7d8" }),

@@ -3,11 +3,13 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { stripTerminalSequences, visibleWidth } from "../src/tui/terminal-text.ts";
+import { visibleWidth } from "../src/tui/terminal-text.ts";
 import type { RunState } from "../src/engine/types.ts";
 import { WATCH_BOTTOM, WATCH_TOP, renderWatch, type WatchModel } from "../src/tui/watch-view.ts";
+import { strip as stripText } from "./helpers.ts";
 
-const strip = (lines: readonly string[]) => lines.map((l) => stripTerminalSequences(l).trimEnd());
+/** Stripped lines as a list, for the assertions that index the screen's rows */
+const strip = (lines: readonly string[]) => lines.map((l) => stripText(l).trimEnd());
 
 const run = {
   id: "r1",

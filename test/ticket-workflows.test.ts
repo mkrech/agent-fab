@@ -1,11 +1,9 @@
 // The bundled ticket workflows, run for real: git worktrees, shell checks, a fake agent.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { loadTickets } from "../src/board/backlog.ts";
@@ -13,37 +11,23 @@ import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
+import { git, makeRepo, waitFor } from "./helpers.ts";
 
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+const managers: RunManager[] = [];
+after(async () => {
+  for (const manager of managers) await manager.shutdown().catch(() => {});
 });
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
 const TICKET_PATH = ".scratch/calc/issues/01-add.md";
 const TICKET = "# 01: Add\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n- [ ] 2 + 3 is 5\n";
 const APPROVE = '{"outcome": "succeeded", "preferred_next_label": "Approve"}';
 const CHANGES = '{"outcome": "succeeded", "preferred_next_label": "Changes", "context_updates": {"review_notes": "test missing"}}';
-
-function makeRepo(check = "test -f code.txt"): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-tw-")));
-  roots.push(root);
-  const repo = join(root, "calc");
-  for (const [path, text] of Object.entries({ [TICKET_PATH]: TICKET, ".board/check.sh": `${check}\n` })) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
-  return repo;
-}
+const REPO_FILES = { [TICKET_PATH]: TICKET, ".board/check.sh": "test -f code.txt\n" };
 
 /** What the fake agent does at a node's n-th visit (from 1): its answer; it may change files in cwd */
 type Agent = (node: string, visit: number, cwd: string) => string;
 
-async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outputs: string[] = [], ticket = TICKET_PATH): Promise<{ run: RunState; stages: string[]; status: string; repo: string; manager: RunManager; prompts: string[] }> {
+async function runTicket(workflow: string, agent: Agent, repo = makeRepo(REPO_FILES), outputs: string[] = [], ticket = TICKET_PATH): Promise<{ run: RunState; stages: string[]; status: string; repo: string; manager: RunManager; prompts: string[] }> {
   const visits = new Map<string, number>();
   const prompts: string[] = [];
   const executors = (run: RunState): Executors => ({
@@ -73,6 +57,7 @@ async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outp
     tag: tagHead,
   });
   const manager = new RunManager({ repo, executors });
+  managers.push(manager);
   const info = manager.listWorkflows().find((w) => w.path.endsWith(`/${workflow}.dot`))!;
   const state = await manager.createRun(info.path, "01: Add", { task: "01: Add", ticket });
   await settleRun(state);
@@ -82,12 +67,9 @@ async function runTicket(workflow: string, agent: Agent, repo = makeRepo(), outp
 }
 
 async function settleRun(state: RunState, ms = 20_000): Promise<void> {
-  const start = Date.now();
-  while (state.status === "running") {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 10));
-  }
+  await waitFor(() => state.status !== "running", ms);
 }
+
 const write = (cwd: string, text: string) => writeFileSync(join(cwd, "code.txt"), text);
 
 describe("implement-ticket", () => {
@@ -97,7 +79,7 @@ describe("implement-ticket", () => {
         if (node === "implement") write(cwd, "a");
         if (node === "review" && visit === 1) {
           write(cwd, "changed by the review");
-          if (commits) git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "review");
+          if (commits) git(cwd, "commit", "-qam", "review");
         }
         return node === "review" ? APPROVE : "done";
       });
@@ -147,7 +129,7 @@ describe("quick-ticket", () => {
   });
 
   it("does not check an implementation that failed as if it were done, and gives up after the second try", async () => {
-    const { run, stages, status } = await runTicket("quick-ticket", () => '{"outcome": "failed", "failure_reason": "no idea"}', makeRepo("true"));
+    const { run, stages, status } = await runTicket("quick-ticket", () => '{"outcome": "failed", "failure_reason": "no idea"}', makeRepo({ ...REPO_FILES, ".board/check.sh": "true\n" }));
     assert.equal(run.status, "failed");
     assert.deepEqual(stages, ["start", "implement", "implement"]);
     assert.equal(status, "ready-for-agent");
@@ -257,7 +239,7 @@ describe("versions-ticket", () => {
 
   /** The bundled workflow with no time left from the start */
   const outOfTime = () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     cpSync(BUNDLED_WORKFLOWS, join(repo, ".board", "workflows"), { recursive: true });
     const file = join(repo, ".board", "workflows", "versions-ticket.dot");
     writeFileSync(file, readFileSync(file, "utf8").replace('budget="60m"', 'budget="1ms"'));
@@ -289,7 +271,7 @@ describe("versions-ticket", () => {
 
 describe("returning a bundled ticket workflow run with notes", () => {
   const NOTES = "Please fix the edge case\nand add a test for it";
-  async function returned(workflow: string, agent: Agent, repo = makeRepo()) {
+  async function returned(workflow: string, agent: Agent, repo = makeRepo(REPO_FILES)) {
     const first = await runTicket(workflow, agent, repo);
     assert.equal(first.run.status, "succeeded", first.run.error);
     const before = first.prompts.length;
@@ -379,7 +361,7 @@ describe("research-ticket", () => {
   /** What the check says about a document (it is fixed afterwards) */
   const checkOf = async (text: string | undefined, also?: (cwd: string) => void, before?: (repo: string) => void) => {
     const outputs: string[] = [];
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     before?.(repo);
     const { run, stages } = await runTicket("research-ticket", (node, _visit, cwd) => {
       if (node === "research") {
@@ -459,7 +441,7 @@ describe("research-ticket", () => {
   });
 
   it("can be returned with notes, which research and review see", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const first = await runTicket("research-ticket", (node, visit, cwd) => {
       if (node === "research") put(cwd, `${good()}\n\nround ${visit}`);
       return node === "review" ? APPROVE : "done";
@@ -481,7 +463,7 @@ describe("research-ticket", () => {
 describe("the resolve stage", () => {
   it("fails the run when the ticket's file is gone, instead of ending it as done", async () => {
     for (const workflow of ["implement-ticket", "quick-ticket", "thorough-ticket", "versions-ticket"]) {
-      const repo = makeRepo("true");
+      const repo = makeRepo({ ...REPO_FILES, ".board/check.sh": "true\n" });
       const { run } = await runTicket(workflow, (node, _visit, cwd) => {
         if (node === "implement" || node === "next") git(cwd, "rm", "-q", TICKET_PATH);
         return node === "audit" ? DONE : node.endsWith("review") ? APPROVE : "done";
@@ -503,7 +485,7 @@ describe("audit-ticket", () => {
     }
   };
   const auditRepo = (spec: string | undefined = SPEC) => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     files(repo, {
       [TICKET_PATH]: TICKET.replace("ready-for-agent", "resolved"),
       [`${DIR}/issues/02-errors.md`]: "# 02: Errors\n\n**Blocked by:** 01\n\n**Status:** ready-for-agent\n",

@@ -25,9 +25,10 @@ import type {
   UiRequest,
   UiResponse,
 } from "./types.ts";
-import { ModelError, PHASES, type Phase } from "./types.ts";
+import { ModelError, PHASES, type Phase, SetupError } from "./types.ts";
 import { DELIVERY_KEY, DELIVERY_NODE_KEY, UPDATE_BASE_KEY, UPDATE_NODE_KEY, errorWithResumeHint, inDelivery, inUpdate, prUrlOf, resumableModelError, resumableStatus, sandboxOf, sandboxPullRequestRefused } from "./state.ts";
 import { fabVars } from "../env.ts";
+import { refusedHostKey } from "../exec/sandbox-hosts.ts";
 
 export interface RunnerOptions {
   onChange?: (state: RunState) => void;
@@ -139,6 +140,8 @@ export class WorkflowRunner {
   private commandAbort: AbortController | undefined;
   private pendingAnswer: Deferred<QuestionAnswer> | undefined;
   private cancelled = false;
+  /** Why the run was interrupted (see interrupt); it is cancelled then, too */
+  private interrupted: string | undefined;
   private cancelling: Promise<void> | undefined;
   /** Sessions being opened (or opened while cancelled), so cancel waits for them and closes them */
   private readonly pendingOpens = new Set<Promise<LlmSession>>();
@@ -261,6 +264,17 @@ export class WorkflowRunner {
   cancel(): Promise<void> {
     this.cancelling ??= this.cancelNow();
     return this.cancelling;
+  }
+
+  /**
+   * What the run works in is gone, so the stage has no result: ends the run as interrupted, and a
+   * resume repeats the stage. False when the run was cancelled before.
+   */
+  interrupt(reason: string): boolean {
+    if (this.cancelled) return false;
+    this.interrupted = reason;
+    void this.cancel();
+    return true;
   }
 
   private async cancelNow(): Promise<void> {
@@ -404,7 +418,8 @@ export class WorkflowRunner {
           // an error in the delivery or update (e.g. a visit limit) says which one failed
           const house = innermostHouse(node);
           if (!house || err instanceof CancelledError || err instanceof ModelError || this.cancelled) throw err;
-          throw new Error(`${this.attachedFailure(house)}: ${(err as Error).message}`);
+          const message = `${this.attachedFailure(house)}: ${(err as Error).message}`;
+          throw err instanceof SetupError ? new SetupError(message) : new Error(message);
         }
 
         const updates = result.context ?? {};
@@ -412,6 +427,7 @@ export class WorkflowRunner {
         if (bool(node.attrs, "version") && (result.outcome.status === "succeeded" || result.outcome.status === "partially_succeeded")) {
           if (result.summary !== undefined) stage.summary = result.summary;
           await this.publishVersion(node, stage);
+          if (this.cancelled) throw new CancelledError();
           result.summary = stage.summary;
         }
         this.updateBudgetContext();
@@ -452,13 +468,18 @@ export class WorkflowRunner {
       }
     } catch (err) {
       if (err instanceof CancelledError || this.cancelled) {
-        this.markRunningStage("cancelled");
-        this.finish("cancelled");
+        this.markRunningStage("cancelled", this.interrupted);
+        if (this.interrupted !== undefined) {
+          this.state.lost = true;
+          this.state.error = this.interrupted;
+        }
+        this.finish(this.interrupted !== undefined ? "interrupted" : "cancelled");
       } else {
         const modelError = err instanceof ModelError;
         if (modelError) this.state.modelError = true;
         else delete this.state.modelError;
         const message = errorWithResumeHint((err as Error).message, resumableModelError(this.state));
+        if (err instanceof SetupError) this.log({ kind: "error", text: `${this.state.currentNode}: ${message}` });
         this.markRunningStage("failed", message);
         this.state.error = message;
         this.finish("failed");
@@ -481,6 +502,7 @@ export class WorkflowRunner {
     this.state.activeMs ??= 0;
     this.state.activeSince = this.now();
     delete this.state.modelError;
+    delete this.state.lost;
     // not when resuming in the delivery or update, which run without the budget (see prepareDelivery)
     if (this.state.budgetMs === undefined && !inDelivery(this.state) && !inUpdate(this.state)) {
       const budget = parseDuration(str(this.workflow.attrs, "budget"));
@@ -864,6 +886,7 @@ export class WorkflowRunner {
         return await this.executeNode(node, stage);
       } catch (err) {
         if (err instanceof CancelledError || this.cancelled) throw new CancelledError();
+        if (err instanceof SetupError) throw err;
         lastError = err as Error;
         this.log({ kind: "error", text: `${node.id}: ${lastError.message}${attempt < attempts ? " – retrying" : ""}` });
         if (attempt < attempts) await new Promise((r) => setTimeout(r, Math.min(5000, 500 * 2 ** (attempt - 1))));
@@ -1423,8 +1446,17 @@ export class WorkflowRunner {
 
   /** HEAD of the worktree around a stage that can change files; undefined for others and without git */
   private async headOf(node: WorkflowNode): Promise<string | undefined> {
-    if (!this.executors.head || (node.type !== "agent" && node.type !== "prompt" && node.type !== "command")) return undefined;
-    return this.executors.head(this.state.worktree).catch(() => undefined);
+    const changesFiles = node.type === "agent" || node.type === "prompt" || node.type === "command";
+    // a new run asks nobody before its box is open: it may not be able to work there (SetupError)
+    const opensBox = node.type === "human" && !this.resuming && !this.returning;
+    if (!this.executors.head || !(changesFiles || opensBox)) return undefined;
+    try {
+      const head = await this.executors.head(this.state.worktree);
+      return changesFiles ? head : undefined;
+    } catch (err) {
+      if (err instanceof SetupError) throw err;
+      return undefined;
+    }
   }
 
   private async checkpoint(node: WorkflowNode): Promise<void> {
@@ -1466,11 +1498,10 @@ export class WorkflowRunner {
 
   /** Name a host the sandbox refused once per stage, so the person knows what to allow */
   private reportRefusedHost(host: string, port: number): void {
-    const shown = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-    const key = `${shown}:${port}`;
+    const key = refusedHostKey(host, port);
     if (this.refusedHosts.has(key)) return;
     this.refusedHosts.add(key);
-    this.log({ kind: "info", text: `Sandbox: srt refused host ${key}` });
+    this.log({ kind: "info", text: `Sandbox: ${sandboxOf(this.state)} refused host ${key}` });
   }
 
   private log(entry: Omit<LogEntry, "t" | "nodeId">): void {

@@ -14,7 +14,7 @@ import { type AgentBackend, type LlmResult, type LlmSession, type LlmSessionOpti
 import type { ModelRef } from "../workflow/models.ts";
 import { VERSION } from "../version.ts";
 import { FAB_MARKER, fabEnv } from "../env.ts";
-import { opencodeSandboxNetwork, opencodeSandboxRead, prepareOpencodeHome } from "./agent-sandbox.ts";
+import { CLAUDE_ACP_PACKAGE, claudeSandboxNetwork, opencodeSandboxNetwork, prepareClaudeHome, prepareOpencodeHome } from "./agent-sandbox.ts";
 import { noneProvider, type Sandbox, type SandboxNetworkRules, type SandboxProcess } from "./sandbox.ts";
 
 const PROTOCOL_VERSION = 1;
@@ -43,6 +43,8 @@ export interface AcpAgentOptions {
    * `bypassPermissions` is never set. The log names the mode.
    */
   permissionMode?: boolean;
+  /** Variables of the agent in a sandbox */
+  sandboxEnv?: Record<string, string>;
   /** Appended to a start error when the command was not found, e.g. how to install it */
   installHint?: string;
 }
@@ -280,7 +282,8 @@ export class AcpSession implements LlmSession {
 
   static async open(agent: AcpAgentOptions, options: LlmSessionOptions, sandbox?: Sandbox): Promise<AcpSession> {
     const resolved = sandbox ?? (await noneProvider.open({ id: options.runId, worktree: options.cwd }));
-    const conn = new AcpConnection(agent, resolved, options.env, options.onRefusedHost);
+    const env = { ...options.env, ...(resolved.home ? agent.sandboxEnv : {}) };
+    const conn = new AcpConnection(agent, resolved, env, options.onRefusedHost);
     const session = new AcpSession(agent, conn, options);
     conn.onNotification = (method, params) => session.handleNotification(method, params);
     conn.onRequest = (method, params) => session.handleRequest(method, params);
@@ -574,12 +577,13 @@ export async function checkAcpModel(agent: AcpAgentOptions, ref: ModelRef, cwd: 
 
 export function createAcpBackend(
   agent: AcpAgentOptions,
-  sandbox?: { read?: () => readonly string[]; prepare?: (home: string) => void; network?: () => SandboxNetworkRules },
+  sandbox?: {
+    prepare?: (home: string, log?: (message: string) => void) => void;
+    network?: (models?: readonly ModelRef[]) => SandboxNetworkRules;
+  },
 ): AgentBackend {
   return {
     id: agent.id,
-    ...(sandbox?.read ? { sandboxRead: sandbox.read } : {}),
-    sandboxTools: () => [agent.command],
     ...(sandbox?.network ? { sandboxNetwork: sandbox.network } : {}),
     ...(sandbox?.prepare ? { prepareSandbox: sandbox.prepare } : {}),
     openSession: (options, resolved?: Sandbox) => AcpSession.open(agent, options, resolved),
@@ -592,23 +596,27 @@ export function createOpencodeBackend(command = fabEnv("OPENCODE") || "opencode"
   return createAcpBackend(
     { id: "opencode", command, args: ["acp"] },
     {
-      read: () => opencodeSandboxRead({ home: "" }),
-      prepare: (home) => prepareOpencodeHome({ home }),
-      network: () => opencodeSandboxNetwork({ home: "" }),
+      prepare: (home, log) => prepareOpencodeHome({ home }, log),
+      network: (models) => opencodeSandboxNetwork({ home: "" }, models),
     },
   );
 }
 
-/** npm package of the Claude Code ACP adapter; the person installs it, it is not a dependency */
-export const CLAUDE_ACP_PACKAGE = "@agentclientprotocol/claude-agent-acp";
-
 /** Claude Code over ACP (`claude-agent-acp`); command: AGENT_FAB_CLAUDE, otherwise claude-agent-acp */
 export function createClaudeBackend(command = fabEnv("CLAUDE") || "claude-agent-acp"): AgentBackend {
-  return createAcpBackend({
-    id: "claude",
-    command,
-    args: [],
-    permissionMode: true,
-    installHint: `Install it with npm install -g ${CLAUDE_ACP_PACKAGE}, or set AGENT_FAB_CLAUDE to another command.`,
-  });
+  return createAcpBackend(
+    {
+      id: "claude",
+      command,
+      args: [],
+      permissionMode: true,
+      // otherwise it asks hosts for statistics and updates, which would stand in the log as refused
+      sandboxEnv: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+      installHint: `Install it with npm install -g ${CLAUDE_ACP_PACKAGE}, or set AGENT_FAB_CLAUDE to another command.`,
+    },
+    {
+      network: () => claudeSandboxNetwork(),
+      prepare: (home, log) => prepareClaudeHome({ home }, log),
+    },
+  );
 }

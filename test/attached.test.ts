@@ -2,25 +2,19 @@
 // load time with their own graph defaults; plus goal gates of the workflow itself.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { type RunnerOptions, WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
 import type { CommandOptions, Executors, RunState } from "../src/engine/types.ts";
 import { loadRunWorkflow, loadWorkflowFile } from "../src/workflow/load.ts";
 import type { Workflow } from "../src/workflow/model.ts";
 import { str } from "../src/workflow/model.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
+import { tempDir } from "./helpers.ts";
 
 function files(map: Record<string, string>): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-attached-")));
-  roots.push(d);
+  const d = tempDir("agent-fab-attached-");
   for (const [name, text] of Object.entries(map)) writeFileSync(join(d, name), text);
   return d;
 }

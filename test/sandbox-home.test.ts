@@ -1,48 +1,43 @@
-// The private home and named variables of a sandboxed run: .board/config.json validation, private
-// directories (surviving a restart, removed with the run), the environment of agents and commands,
-// agent settings copies/links, short TMPDIR, and the bundled scripts' mktemp in TMPDIR.
+// The home and named variables of a sandboxed run: .board/config.json validation, the home in the
+// run's box (surviving a restart, removed with the run), the environment of agents and commands,
+// agent settings copies/links, and the bundled scripts' mktemp in TMPDIR.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { homedir } from "node:os";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { RunManager, BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
-import { type BoardConfig, readBoardConfig, resolveSandboxReadPath, sandboxReadProblem, writeBoardConfig } from "../src/board/config.ts";
+import { type BoardConfig, readBoardConfig, writeBoardConfig } from "../src/board/config.ts";
 import type { AgentBackend, LlmResult, LlmSessionOptions } from "../src/engine/types.ts";
-import { AcpSession, createOpencodeBackend } from "../src/exec/acp.ts";
-import { opencodeAuthSource, opencodeConfigSource, opencodeSandboxRead, piAgentDir, piAgentSource, piSandboxRead, piSessionsDir, prepareOpencodeHome, preparePiHome } from "../src/exec/agent-sandbox.ts";
-import { createPiBackend } from "../src/exec/pi-backend.ts";
-import { stopProcessGroup } from "../src/exec/process-group.ts";
+import { AcpSession, createClaudeBackend, createOpencodeBackend } from "../src/exec/acp.ts";
 import {
-  type Sandbox,
-  type SandboxExit,
-  type SandboxProcess,
-  type SandboxProvider,
-  type SandboxRun,
-  type SandboxSpawnOptions,
-  ensurePrivateRunDirs,
-  privateRunDirs,
-  removePrivateRunDirs,
-  sandboxEnvironment,
-} from "../src/exec/sandbox.ts";
+  claudeConfigSource,
+  opencodeAuthSource,
+  opencodeConfigSource,
+  piAgentDir,
+  piAgentSource,
+  piSessionsDir,
+  preparedPaths,
+  prepareClaudeHome,
+  prepareOpencodeHome,
+  preparePiHome,
+} from "../src/exec/agent-sandbox.ts";
+import { createPiBackend } from "../src/exec/pi-backend.ts";
+import { removeNoFollow } from "../src/exec/private-fs.ts";
+import { type Sandbox, type SandboxSpawnOptions, sandboxEnvironment } from "../src/exec/sandbox.ts";
+import { wrapChild } from "../src/exec/wrap-child.ts";
 import { runShell } from "../src/exec/local.ts";
+import { createTestBox } from "./box.ts";
 import { SKIP_IN_SANDBOX } from "./in-sandbox.ts";
 import { SHORT_TMP, shortTmp } from "./short-tmp.ts";
+import { fakeBackend } from "./sandbox-helpers.ts";
+import { makeRepo as makeRepoShared, tempDir, waitFor, withEnv } from "./helpers.ts";
 
-const roots: string[] = [];
 const managers: RunManager[] = [];
 after(async () => {
-  const privateRuns = managers.flatMap((m) => m.list().map((run) => ({ repo: m.repo, id: run.id })));
   for (const m of managers) await m.shutdown().catch(() => {});
-  for (const { repo, id } of privateRuns) removePrivateRunDirs(repo, id);
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 const WORKFLOW = `digraph Mini {
   graph [goal="{{ inputs.task }}"]
@@ -59,27 +54,14 @@ const ENV_WORKFLOW = `digraph Env {
   start -> agent -> cmd -> exit
 }`;
 
+const REPO_FILES = {
+  "README.md": "# app\n",
+  ".board/workflows/mini.dot": WORKFLOW,
+  ".board/workflows/env.dot": ENV_WORKFLOW,
+};
+
 function makeRepo(files: Record<string, string> = {}): string {
-  const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-home-")));
-  roots.push(root);
-  const repo = join(root, "app");
-  mkdirSync(join(repo, ".board", "workflows"), { recursive: true });
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  const all: Record<string, string> = {
-    "README.md": "# app\n",
-    ".board/workflows/mini.dot": WORKFLOW,
-    ".board/workflows/env.dot": ENV_WORKFLOW,
-    ...files,
-  };
-  for (const [path, text] of Object.entries(all)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
-  return repo;
+  return makeRepoShared({ ...REPO_FILES, ...files });
 }
 
 function makeRepoWithConfig(config: BoardConfig): string {
@@ -94,109 +76,6 @@ function manager(options: ConstructorParameters<typeof RunManager>[0]): RunManag
 
 function workflowPath(repo: string, name = "mini"): string {
   return join(repo, ".board", "workflows", `${name}.dot`);
-}
-
-/** Wrap a child process as a SandboxProcess (like the none provider) */
-function wrapChild(child: ChildProcess): SandboxProcess {
-  let spawnError: Error | undefined;
-  let settledStart = false;
-  let resolveStarted: (result: { error?: Error }) => void = () => {};
-  const started = new Promise<{ error?: Error }>((resolve) => {
-    resolveStarted = (result) => {
-      if (settledStart) return;
-      settledStart = true;
-      resolve(result);
-    };
-  });
-  child.once("spawn", () => resolveStarted({}));
-  let settledExit = false;
-  let resolveExited: (result: SandboxExit) => void = () => {};
-  const exited = new Promise<SandboxExit>((resolve) => {
-    resolveExited = (result) => {
-      if (settledExit) return;
-      settledExit = true;
-      resolve(result);
-    };
-  });
-  child.once("error", (error) => {
-    spawnError = error;
-    resolveStarted({ error });
-    resolveExited({ code: null, signal: null, error });
-  });
-  child.once("exit", (code, signal) => resolveExited({ code, signal }));
-  const exit = new Promise<SandboxExit>((resolve) => {
-    child.once("close", (code, signal) => resolve({ code, signal, ...(spawnError ? { error: spawnError } : {}) }));
-  });
-  return {
-    stdin: child.stdin ?? null,
-    stdout: child.stdout!,
-    stderr: child.stderr!,
-    ...(child.pid !== undefined ? { pid: child.pid } : {}),
-    started,
-    exited,
-    exit,
-    stop: () => stopProcessGroup(child),
-  };
-}
-
-interface TestSandboxProvider extends SandboxProvider {
-  opened: SandboxRun[];
-  removed: string[];
-}
-
-/** A provider for the tests that behaves like a sandbox for the environment and private home */
-function createSandboxProvider(id = "testbox"): TestSandboxProvider {
-  const opened: SandboxRun[] = [];
-  const removed: string[] = [];
-  return {
-    id,
-    opened,
-    removed,
-    async unavailable() {
-      return undefined;
-    },
-    async open(run): Promise<Sandbox> {
-      opened.push(run);
-      if (!run.home || !run.tmpdir) throw new Error("the test sandbox needs a private home and TMPDIR");
-      const home = run.home;
-      const tmp = run.tmpdir;
-      return {
-        cwd: run.worktree,
-        home,
-        tmpdir: tmp,
-        spawn(command, args, options: SandboxSpawnOptions = {}) {
-          const env = sandboxEnvironment({ home, tmpdir: tmp, names: run.sandboxEnv ?? [], env: options.env, host: process.env });
-          const child = spawn(command, args, {
-            cwd: run.worktree,
-            env,
-            stdio: [options.stdin === "none" ? "ignore" : "pipe", "pipe", "pipe"],
-            detached: true,
-          });
-          return wrapChild(child);
-        },
-      };
-    },
-    async remove(run) {
-      removed.push(run.id);
-    },
-  };
-}
-
-function fakeBackend(prompt: () => Promise<LlmResult> = async () => ({ text: "done", aborted: false })): AgentBackend {
-  return {
-    id: "fake",
-    async openSession() {
-      return {
-        async prompt() {
-          return prompt();
-        },
-        async steer() {},
-        async followUp() {},
-        async abort() {},
-        async close() {},
-      };
-    },
-  };
 }
 
 function hangingBackend(): AgentBackend {
@@ -218,31 +97,6 @@ function hangingBackend(): AgentBackend {
       };
     },
   };
-}
-
-async function waitFor(check: () => boolean, ms = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 15));
-  }
-}
-
-async function withEnv(over: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
-  const saved = new Map<string, string | undefined>();
-  for (const [k, v] of Object.entries(over)) {
-    saved.set(k, process.env[k]);
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  try {
-    await fn();
-  } finally {
-    for (const [k, v] of saved) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
 }
 
 /** Every path below root with its type and content, without following symlinks */
@@ -267,20 +121,19 @@ function linkTo(linkPath: string, target: string): void {
   symlinkSync(target, linkPath, "dir");
 }
 
-describe(".board/config.json sandboxEnv and sandboxRead", () => {
-  it("reads names and paths, trims them, and writes them back", () => {
+describe(".board/config.json sandboxEnv", () => {
+  it("reads names, trims them, and writes them back", () => {
     const repo = makeRepo({
-      ".board/config.json": JSON.stringify({ sandboxEnv: [" OPENAI_API_KEY ", "HOME_TEST_FOR_SANDBOX"], sandboxRead: [" ~/.config/opencode "], sandbox: "none" }),
+      ".board/config.json": JSON.stringify({ sandboxEnv: [" OPENAI_API_KEY ", "HOME_TEST_FOR_SANDBOX"], sandbox: "none" }),
     });
     assert.deepEqual(readBoardConfig(repo), {
       sandbox: "none",
       sandboxEnv: ["OPENAI_API_KEY", "HOME_TEST_FOR_SANDBOX"],
-      sandboxRead: ["~/.config/opencode"],
     });
     const written = makeRepo();
-    writeBoardConfig(written, { agent: "pi", sandboxEnv: ["A"], sandboxRead: ["~/.config/opencode"] });
-    assert.deepEqual(readBoardConfig(written), { agent: "pi", sandboxEnv: ["A"], sandboxRead: ["~/.config/opencode"] });
-    assert.deepEqual(readBoardConfig(makeRepo({ ".board/config.json": '{"sandboxEnv": [], "sandboxRead": []}\n' })), { sandboxEnv: [], sandboxRead: [] });
+    writeBoardConfig(written, { agent: "pi", sandboxEnv: ["A"] });
+    assert.deepEqual(readBoardConfig(written), { agent: "pi", sandboxEnv: ["A"] });
+    assert.deepEqual(readBoardConfig(makeRepo({ ".board/config.json": '{"sandboxEnv": []}\n' })), { sandboxEnv: [] });
   });
 
   it("reads sandboxFilters names, trims them, writes them, and refuses anything but names", () => {
@@ -309,111 +162,42 @@ describe(".board/config.json sandboxEnv and sandboxRead", () => {
       { sandboxEnv: [3] as unknown as string[] },
       { sandboxEnv: [""] },
       { sandboxEnv: "OPENAI_API_KEY" as unknown as string[] },
-      { sandboxRead: [3] as unknown as string[] },
-      { sandboxRead: [""] },
-      { sandboxRead: "~/.config/opencode" as unknown as string[] },
     ]) {
       const repo = makeRepoWithConfig(config);
-      assert.throws(() => readBoardConfig(repo), /sandbox(Env|Read)/, JSON.stringify(config));
+      assert.throws(() => readBoardConfig(repo), /sandboxEnv/, JSON.stringify(config));
     }
     const repo = makeRepo({ ".board/config.json": '{"sandboxEnv": ["OPENAI_API_KEY=sk-secret"]}\n' });
     assert.throws(() => readBoardConfig(repo), (err: Error) => /sandboxEnv/.test(err.message) && /names only/.test(err.message) && !err.message.includes("sk-secret"));
   });
 
-  it("refuses paths that would open the whole home, ~/.ssh, or the login of gh or glab", () => {
-    const home = homedir();
-    const bad = [
-      "~",
-      "~/",
-      "/",
-      home,
-      dirname(home),
-      "~/.ssh",
-      "~/.ssh/id_rsa",
-      "~/.config",
-      "~/.config/gh",
-      "~/.config/gh/hosts.yml",
-      "~/.config/glab-cli",
-      "~/.config/glab-cli/config.yml",
-      "~/Library/Application Support/glab-cli",
-      "~/Library/Application Support/glab-cli/config.yml",
-    ];
-    for (const path of bad) {
-      const repo = makeRepoWithConfig({ sandboxRead: [path] });
-      assert.throws(() => readBoardConfig(repo), (err: Error) => /sandboxRead/.test(err.message), path);
+  it("refuses names in sandboxEnv that the box sets itself, and logins that stay on the host", () => {
+    for (const name of ["PATH", "HOME", "TMPDIR", "SHELL", "XDG_CONFIG_HOME", "GIT_CONFIG_COUNT", "GIT_AUTHOR_NAME", "GIT_COMMITTER_EMAIL", "AGENT_FAB", "AGENT_FAB_RUN_ID", "LD_PRELOAD"]) {
+      assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxEnv: ["FINE", name] })), (err: Error) => err.message.includes(`"${name}"`) && /sets? .*itself/.test(err.message), name);
     }
-    assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxRead: ["~"] })), /whole home/);
-    assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxRead: ["~/.ssh"] })), /~\/\.ssh/);
-    assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxRead: ["~/.config/gh/hosts.yml"] })), /login of gh/);
-    assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxRead: ["~/.config/glab-cli/config.yml"] })), /login of glab/);
-    assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxRead: ["~/Library/Application Support/glab-cli/config.yml"] })), /login of glab/);
-    const repo = makeRepoWithConfig({ sandboxRead: ["~/.config/opencode", "~/.pi/agent", "docs/notes"] });
-    assert.deepEqual(readBoardConfig(repo).sandboxRead, ["~/.config/opencode", "~/.pi/agent", "docs/notes"]);
-    assert.equal(resolveSandboxReadPath("~/.config/opencode", repo), join(home, ".config", "opencode"));
-    assert.equal(resolveSandboxReadPath("docs/notes", repo), join(repo, "docs/notes"));
+    for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "GLAB_TOKEN", "SSH_AUTH_SOCK"]) {
+      assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxEnv: [name] })), (err: Error) => err.message.includes(`"${name}"`) && /stays on the host/.test(err.message), name);
+    }
+    assert.deepEqual(readBoardConfig(makeRepoWithConfig({ sandboxEnv: ["GIT_TRACE", "PATHS", "HTTPS_PROXY"] })).sandboxEnv, ["GIT_TRACE", "PATHS", "HTTPS_PROXY"]);
   });
 
-  it("refuses the main checkout as a whole, a folder that contains it and its .board folder, but allows a single file or folder in it", () => {
-    const repo = makeRepo();
-    const bad: [string, RegExp][] = [
-      [".", /main checkout/],
-      ["..", /main checkout/],
-      [repo, /main checkout/],
-      [dirname(repo), /main checkout/],
-      [join(repo, ".board"), /\.board/],
-      [join(repo, ".board", "config.json"), /\.board/],
-      [join(repo, ".board", "runs", "run.json"), /\.board/],
-    ];
-    for (const [path, what] of bad) {
-      assert.throws(
-        () => {
-          writeBoardConfig(repo, { sandboxRead: [path] });
-          readBoardConfig(repo);
-        },
-        (err: Error) => /sandboxRead/.test(err.message) && what.test(err.message),
-        path,
-      );
+  it("reads sandboxMemory and sandboxCpus, and refuses what is no amount", () => {
+    const config = { sandboxMemory: "1.5g", sandboxCpus: 0.5 };
+    assert.deepEqual(readBoardConfig(makeRepoWithConfig(config)), config);
+    for (const sandboxMemory of ["2", "2 apples", "0g", "-1g", "", 2]) {
+      assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxMemory } as never)), /sandboxMemory must be .*"2g"/, JSON.stringify(sandboxMemory));
     }
-    for (const path of ["README.md", "docs/notes", join(repo, "README.md"), join(repo, ".git")]) {
-      assert.equal(sandboxReadProblem(path, repo), undefined, path);
+    for (const sandboxCpus of ["2", 0, -1, null]) {
+      assert.throws(() => readBoardConfig(makeRepoWithConfig({ sandboxCpus } as never)), /sandboxCpus must be a number/, JSON.stringify(sandboxCpus));
     }
   });
 
-  it("refuses the same paths written in another case, such as ~/.SSH", () => {
-    const repo = makeRepo();
-    const home = homedir();
-    const upper = (p: string) => p.replace(/[a-z]/g, (char) => char.toUpperCase());
-    const bad = [
-      upper(home),
-      `~/.SSH`,
-      `~/.Ssh/Id_Rsa`,
-      `~/.CONFIG/GH`,
-      `~/.CONFIG/gh/Hosts.yml`,
-      `~/.CONFIG/GLAB-CLI`,
-      `~/.CONFIG/GLAB-CLI/Config.yml`,
-      upper(join(repo, ".board")),
-      join(repo, ".BOARD", "config.json"),
-      upper(repo),
-      upper(dirname(repo)),
-    ];
-    for (const path of bad) assert.match(sandboxReadProblem(path, repo) ?? "", /sandboxRead/, path);
-    assert.equal(sandboxReadProblem(join(repo, "Docs", "Notes"), repo), undefined, "a folder in the main checkout stays allowed");
-  });
-
-  it("refuses the logins of gh and glab under XDG_CONFIG_HOME", async () => {
-    const xdg = join(homedir(), "agent-fab-xdg-config");
-    await withEnv({ XDG_CONFIG_HOME: xdg }, async () => {
-      const checks: [string, RegExp][] = [
-        [join(xdg, "gh"), /login of gh/],
-        [join(xdg, "gh", "hosts.yml"), /login of gh/],
-        [join(xdg, "glab-cli"), /login of glab/],
-        [join(xdg, "glab-cli", "config.yml"), /login of glab/],
-      ];
-      for (const [path, what] of checks) {
-        const repo = makeRepoWithConfig({ sandboxRead: [path] });
-        assert.throws(() => readBoardConfig(repo), (err: Error) => what.test(err.message), path);
-      }
-    });
+  it("refuses a configuration that still has sandboxRead, naming .board/sandbox/setup.sh", () => {
+    for (const value of [["~/.config/opencode"], []]) {
+      const repo = makeRepo({ ".board/config.json": `${JSON.stringify({ sandboxRead: value })}\n` });
+      const message = (err: Error) => /sandboxRead/.test(err.message) && /\.board\/sandbox\/setup\.sh/.test(err.message);
+      assert.throws(() => readBoardConfig(repo), message, JSON.stringify(value));
+      assert.throws(() => new RunManager({ repo }), message, JSON.stringify(value));
+    }
   });
 });
 
@@ -440,8 +224,7 @@ describe("short TMPDIR and bundled scripts", () => {
   });
 
   it("resolve.sh works with TMPDIR set", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-resolve-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-resolve-");
     const tmp = join(root, "tmp");
     mkdirSync(tmp);
     const ticket = join(root, "ticket.md");
@@ -490,8 +273,7 @@ describe("private home, TMPDIR and named variables", () => {
   });
 
   it("passes the named and agent-fab variables to a sandboxed agent and command stage, not a made-up host key", { timeout: 30_000, skip: SKIP_IN_SANDBOX }, async () => {
-    const hostRoot = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-host-")));
-    roots.push(hostRoot);
+    const hostRoot = tempDir("agent-fab-sandbox-host-");
     const fakeHome = join(hostRoot, "home");
     mkdirSync(join(fakeHome, ".pi", "agent"), { recursive: true });
     writeFileSync(join(fakeHome, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "test", defaultModel: "m1" }));
@@ -511,8 +293,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 `,
       { mode: 0o755 },
     );
-    const repo = makeRepoWithConfig({ sandboxEnv: ["PASSED_ON", "AGENT_FAB_TEST_MISSING"] });
-    const provider = createSandboxProvider();
+    const repo = makeRepoWithConfig({ sandboxEnv: ["PASSED_ON", "FAB_TEST_MISSING"] });
+    const provider = createTestBox();
     const secret = "super-secret-value-for-sandbox-test";
     await withEnv({ HOME: fakeHome, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined, PI_CODING_AGENT_DIR: undefined, PASSED_ON: secret, MADE_UP_HOST_KEY: "must-not-leak" }, async () => {
       const m = manager({
@@ -523,28 +305,29 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const state = await m.createRun(workflowPath(repo, "env"), "Env", { task: "Env" });
       await waitFor(() => state.status === "succeeded" || state.status === "failed");
       assert.equal(state.status, "succeeded", state.error);
-      const agentEnv = JSON.parse(readFileSync(join(state.worktree, "agent-env.json"), "utf8")) as Record<string, string>;
+      const agentEnv = JSON.parse(readFileSync(join(provider.work(state.id), "agent-env.json"), "utf8")) as Record<string, string>;
       const commandEnv = Object.fromEntries(
-        readFileSync(join(state.worktree, "cmd-env.txt"), "utf8")
+        readFileSync(join(provider.work(state.id), "cmd-env.txt"), "utf8")
           .split("\n")
           .filter((l) => l.includes("="))
           .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
       );
+      const home = provider.home(state.id);
       for (const env of [agentEnv, commandEnv]) {
         assert.equal(env.MADE_UP_HOST_KEY, undefined, "a made-up host key stays outside the sandbox");
         assert.equal(env.PASSED_ON, secret, "a named variable is passed on");
         assert.equal(env.AGENT_FAB_RUN_ID, state.id);
         assert.equal(env.AGENT_FAB, "1");
-        assert.equal(env.HOME, provider.opened[0]!.home);
-        assert.equal(env.TMPDIR, provider.opened[0]!.tmpdir);
+        assert.equal(env.HOME, home);
+        assert.equal(env.TMPDIR, join(dirname(home), "tmp"));
         assert.ok(env.PATH);
       }
-      assert.equal(agentEnv.PI_CODING_AGENT_DIR, piAgentDir(provider.opened[0]!.home!));
+      assert.equal(agentEnv.PI_CODING_AGENT_DIR, piAgentDir(home));
       assert.equal(agentEnv.MADE_UP_HOST_KEY, undefined);
       // the missing sandboxEnv name is reported once in the run's log, without any value
       const logs = readFileSync(join(repo, ".board", "runs", `${state.id}.log.jsonl`), "utf8");
       const runFile = readFileSync(join(repo, ".board", "runs", `${state.id}.json`), "utf8");
-      assert.equal(logs.match(/AGENT_FAB_TEST_MISSING/g)?.length, 1, "reported once");
+      assert.equal(logs.match(/FAB_TEST_MISSING/g)?.length, 1, "reported once");
       assert.match(logs, /not set on the host/);
       assert.ok(!logs.includes(secret), "passed-on value not in the log");
       assert.ok(!runFile.includes(secret), "passed-on value not in the run file");
@@ -554,27 +337,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
   });
 
-  it("creates a private home and a short TMPDIR, keeps them over a restart, and removes them on discard and merge", { timeout: 30_000, skip: SKIP_IN_SANDBOX }, async () => {
+  it("keeps the home in the run's box over a restart, and deletes it on discard and merge", { timeout: 30_000, skip: SKIP_IN_SANDBOX }, async () => {
     const repo = makeRepo();
-    const provider = createSandboxProvider();
-    const connection = createServer();
+    const provider = createTestBox();
     // first run: hanging, cancelled, then resumed by a new manager after a restart
     const first = manager({ repo, backends: [hangingBackend()], sandboxProvider: provider });
     const state = await first.createRun(workflowPath(repo), "Life", { task: "Life" });
-    await waitFor(() => provider.opened.length === 1);
-    const run = provider.opened[0]!;
-    assert.equal(run.home, join(repo, ".board", "sandboxes", state.id, "home"));
-    assert.equal(run.home, privateRunDirs(repo, state.id).home);
-    assert.ok(existsSync(run.home!));
-    assert.ok(existsSync(run.tmpdir!));
-    assert.ok(Buffer.byteLength(join(run.tmpdir!, "app-0123456789.sock")) <= 103, run.tmpdir!);
-    // a Unix socket in TMPDIR really fits (103 bytes on macOS)
-    await new Promise<void>((resolveListen, reject) => {
-      connection.once("error", reject);
-      connection.listen(join(run.tmpdir!, "s.sock"), () => resolveListen());
-    });
-    await new Promise<void>((resolveClose) => connection.close(() => resolveClose()));
-    writeFileSync(join(run.home!, "marker"), "kept\n");
+    await waitFor(() => first.canSteer(state.id));
+    const marker = join(provider.home(state.id), "marker");
+    writeFileSync(marker, "kept\n");
     await first.cancel(state.id);
     await waitFor(() => state.status === "cancelled");
     first.flush();
@@ -582,58 +353,57 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     const second = manager({ repo, backends: [fakeBackend()], sandboxProvider: provider });
     second.loadPersisted();
-    const persisted = second.get(state.id)!;
-    assert.ok(existsSync(join(run.home!, "marker")), "private home survives a daemon restart");
+    const resumed = second.get(state.id)!.state;
     await second.resume(state.id);
-    await waitFor(() => persisted.state.status === "succeeded" || persisted.state.status === "failed");
-    assert.equal(persisted.state.status, "succeeded", persisted.state.error);
-    assert.equal(provider.opened[1]!.home, run.home);
-    assert.equal(provider.opened[1]!.tmpdir, run.tmpdir);
-    assert.equal(readFileSync(join(run.home!, "marker"), "utf8"), "kept\n");
+    await waitFor(() => resumed.status === "succeeded" || resumed.status === "failed");
+    assert.equal(resumed.status, "succeeded", resumed.error);
+    assert.equal(readFileSync(marker, "utf8"), "kept\n");
     await second.discard(state.id);
-    assert.equal(existsSync(run.home!), false, "discard removes the private home");
-    assert.equal(existsSync(run.tmpdir!), false, "discard removes the private TMPDIR");
+    assert.equal(existsSync(marker), false, "discard deletes the home");
 
-    // merge removes them as well
-    const writingBackend: AgentBackend = {
-      id: "fake",
-      async openSession(options) {
-        return {
-          async prompt() {
-            writeFileSync(join(options.cwd, "README.md"), "# merged\n");
-            return { text: "done", aborted: false };
-          },
-          async steer() {},
-          async followUp() {},
-          async abort() {},
-          async close() {},
-        };
-      },
-    };
-    const third = manager({ repo, backends: [writingBackend], sandboxProvider: provider });
-    const merged = await third.createRun(workflowPath(repo), "Merged", { task: "Merged" });
+    const merged = await second.createRun(workflowPath(repo), "Merged", { task: "Merged" });
     await waitFor(() => merged.status === "succeeded" || merged.status === "failed");
     assert.equal(merged.status, "succeeded", merged.error);
-    const mergedRun = provider.opened.find((r) => r.id === merged.id)!;
-    assert.ok(existsSync(mergedRun.home!));
-    await third.merge(merged.id);
-    assert.equal(existsSync(mergedRun.home!), false, "merge removes the private home");
-    assert.equal(existsSync(mergedRun.tmpdir!), false, "merge removes the private TMPDIR");
+    assert.ok(existsSync(provider.home(merged.id)));
+    await second.merge(merged.id);
+    assert.equal(existsSync(provider.home(merged.id)), false, "merge deletes the home");
+    assert.equal(existsSync(join(repo, ".board", "sandboxes")), false, "nothing of a home is kept in the repo");
+  });
+
+  it("removes a folder of a run with read-only folders and follows no link in it", { skip: SKIP_IN_SANDBOX }, () => {
+    const outside = tempDir("agent-fab-remove-outside-");
+    writeFileSync(join(outside, "keep.txt"), "keep\n");
+    const home = join(tempDir("agent-fab-remove-"), "home");
+    mkdirSync(join(home, "cache", "nested"), { recursive: true });
+    writeFileSync(join(home, "cache", "nested", "file"), "x\n");
+    symlinkSync(outside, join(home, "cache", "lnk"), "dir");
+    chmodSync(join(home, "cache", "nested"), 0o500);
+    chmodSync(join(home, "cache"), 0o500);
+    removeNoFollow(home);
+    assert.equal(existsSync(home), false);
+    assert.equal(readFileSync(join(outside, "keep.txt"), "utf8"), "keep\n", "the link was not followed");
   });
 });
 
 function fakePersonHome(): string {
-  const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-person-home-")));
-  roots.push(root);
+  const root = tempDir("agent-fab-person-home-");
   mkdirSync(join(root, ".pi", "agent", "extensions"), { recursive: true });
   mkdirSync(join(root, ".pi", "agent", "npm"), { recursive: true });
   mkdirSync(join(root, ".pi", "agent", "sessions"), { recursive: true });
   writeFileSync(join(root, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "test", defaultModel: "model-pi" }));
+  writeFileSync(join(root, ".pi", "agent", "settings.json.bak"), "{}\n");
+  writeFileSync(join(root, ".pi", "agent", "notes.txt"), "unknown\n");
+  mkdirSync(join(root, ".pi", "agent", ".git"), { recursive: true });
+  writeFileSync(join(root, ".pi", "agent", ".git", "config"), "git\n");
   writeFileSync(join(root, ".pi", "agent", "auth.json"), JSON.stringify({ token: "pi-login" }));
   writeFileSync(join(root, ".pi", "agent", "extensions", "ext.ts"), "export default {};\n");
   writeFileSync(join(root, ".pi", "agent", "sessions", "old.jsonl"), "{}\n");
   mkdirSync(join(root, ".config", "opencode", "plugins"), { recursive: true });
   writeFileSync(join(root, ".config", "opencode", "opencode.jsonc"), JSON.stringify({ model: "provider/model-oc", provider: { test: {} } }));
+  writeFileSync(join(root, ".config", "opencode", "opencode.jsonc.bak"), "{}\n");
+  writeFileSync(join(root, ".config", "opencode", "notes.txt"), "unknown\n");
+  mkdirSync(join(root, ".config", "opencode", ".git"), { recursive: true });
+  writeFileSync(join(root, ".config", "opencode", ".git", "config"), "git\n");
   writeFileSync(join(root, ".config", "opencode", "plugins", "plugin.js"), "export default {};\n");
   mkdirSync(join(root, ".local", "share", "opencode"), { recursive: true });
   writeFileSync(join(root, ".local", "share", "opencode", "auth.json"), JSON.stringify({ github: { oauth: "login" } }));
@@ -641,44 +411,46 @@ function fakePersonHome(): string {
 }
 
 describe("agent settings in a sandbox", () => {
-  it("copies pi settings and login, links pi subfolders, and names what to read", () => {
+  it("copies pi settings, login and subfolders, and leaves the rest of the person's folder out", async () => {
     const hostHome = fakePersonHome();
-    const privateHome = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-private-home-")));
-    roots.push(privateHome);
+    const privateHome = tempDir("agent-fab-private-home-");
     const ctx = { home: privateHome, hostHome, hostEnv: { HOME: hostHome } };
-    preparePiHome(ctx);
+    await preparePiHome(ctx);
     const dest = piAgentDir(privateHome);
     assert.deepEqual(JSON.parse(readFileSync(join(dest, "settings.json"), "utf8")), { defaultProvider: "test", defaultModel: "model-pi" });
     assert.deepEqual(JSON.parse(readFileSync(join(dest, "auth.json"), "utf8")), { token: "pi-login" });
-    assert.equal(readlinkSync(join(dest, "extensions")), realpathSync(join(hostHome, ".pi", "agent", "extensions")));
-    assert.equal(readlinkSync(join(dest, "npm")), realpathSync(join(hostHome, ".pi", "agent", "npm")));
+    assert.equal(lstatSync(join(dest, "extensions")).isDirectory(), true, "a copy, no link");
+    assert.equal(readFileSync(join(dest, "extensions", "ext.ts"), "utf8"), "export default {};\n");
+    assert.equal(lstatSync(join(dest, "npm")).isDirectory(), true);
     assert.equal(existsSync(join(dest, "sessions")), false, "sessions of the person are left out");
-    assert.ok(piSandboxRead(ctx).includes(realpathSync(join(hostHome, ".pi", "agent", "extensions"))));
+    for (const name of ["settings.json.bak", "notes.txt", ".git"]) {
+      assert.equal(existsSync(join(dest, name)), false, `${name} is not copied`);
+    }
     assert.equal(piAgentSource(ctx), join(hostHome, ".pi", "agent"));
     assert.equal(piSessionsDir(privateHome), join(privateHome, "sessions"));
     // preparing again after a restart keeps sessions in the private home
     mkdirSync(piSessionsDir(privateHome), { recursive: true });
     writeFileSync(join(piSessionsDir(privateHome), "run.jsonl"), "{}\n");
-    preparePiHome(ctx);
+    await preparePiHome(ctx);
     assert.equal(readFileSync(join(piSessionsDir(privateHome), "run.jsonl"), "utf8"), "{}\n");
   });
 
-  it("gives opencode a writable settings copy with linked subfolders and login, even when the person's folder is read-only", async () => {
+  it("gives opencode a writable copy of settings and subfolders without its login, even when the person's folder is read-only", async () => {
     const hostHome = fakePersonHome();
     const hostConfig = join(hostHome, ".config", "opencode");
     chmodSync(hostConfig, 0o555);
-    const privateHome = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-private-oc-")));
-    roots.push(privateHome);
+    const privateHome = tempDir("agent-fab-private-oc-");
     try {
       const ctx = { home: privateHome, hostHome, hostEnv: { HOME: hostHome } };
-      prepareOpencodeHome(ctx);
+      await prepareOpencodeHome(ctx);
       const dest = join(privateHome, ".config", "opencode");
       assert.deepEqual(JSON.parse(readFileSync(join(dest, "opencode.jsonc"), "utf8")), { model: "provider/model-oc", provider: { test: {} } });
-      assert.equal(readlinkSync(join(dest, "plugins")), realpathSync(join(hostConfig, "plugins")));
-      assert.equal(readlinkSync(join(privateHome, ".local", "share", "opencode", "auth.json")), realpathSync(join(hostHome, ".local", "share", "opencode", "auth.json")));
-      const read = opencodeSandboxRead(ctx);
-      assert.ok(read.includes(realpathSync(hostConfig)));
-      assert.ok(read.includes(realpathSync(join(hostHome, ".local", "share", "opencode", "auth.json"))));
+      assert.equal(lstatSync(join(dest, "plugins")).isDirectory(), true, "a copy, no link");
+      assert.equal(readFileSync(join(dest, "plugins", "plugin.js"), "utf8"), "export default {};\n");
+      assert.equal(existsSync(join(privateHome, ".local")), false, "the login stays on the host");
+      for (const name of ["opencode.jsonc.bak", "notes.txt", ".git"]) {
+        assert.equal(existsSync(join(dest, name)), false, `${name} is not copied`);
+      }
       assert.equal(opencodeConfigSource(ctx), join(hostHome, ".config", "opencode"));
       assert.equal(opencodeAuthSource(ctx), join(hostHome, ".local", "share", "opencode", "auth.json"));
       const before = readdirSync(hostConfig).sort();
@@ -691,6 +463,122 @@ describe("agent settings in a sandbox", () => {
       chmodSync(hostConfig, 0o755);
     }
     assert.ok(hostConfig);
+  });
+
+  it("brings opencode's plugins: files of its folder and the installed packages; a path elsewhere stays out", async () => {
+    const hostHome = fakePersonHome();
+    const source = join(hostHome, ".config", "opencode");
+    const cache = join(hostHome, ".cache", "opencode", "npm", "installed@latest");
+    for (const [dir, text] of [["100", "old"], ["2000", "new"]] as const) {
+      mkdirSync(join(cache, dir, "node_modules", "installed"), { recursive: true });
+      writeFileSync(join(cache, dir, "node_modules", "installed", "index.js"), text);
+    }
+    mkdirSync(join(source, "mine"));
+    writeFileSync(join(source, "mine", "own.js"), "export default {};\n");
+    writeFileSync(join(hostHome, "elsewhere.js"), "export default {};\n");
+    const plugin = ["installed", ["./mine/own.js", { a: 1 }], "~/elsewhere.js", "./gone.js", "file://%/no-path", "missing"];
+    writeFileSync(join(source, "opencode.jsonc"), JSON.stringify({ plugin }));
+    const home = tempDir("agent-fab-private-plugins-");
+    const log: string[] = [];
+    await prepareOpencodeHome({ home, hostHome, hostEnv: { HOME: hostHome } }, (line) => log.push(line));
+    const dest = join(home, ".config", "opencode");
+    assert.deepEqual(JSON.parse(readFileSync(join(dest, "opencode.jsonc"), "utf8")).plugin, ["installed", ["./mine/own.js", { a: 1 }], "missing"]);
+    assert.ok(existsSync(join(dest, "mine", "own.js")));
+    assert.ok(preparedPaths(home).includes(join(".config", "opencode", "mine")), "a file deleted there later does not stay in the box");
+    const copied = join(home, ".cache", "opencode", "npm", "installed@latest");
+    assert.deepEqual(readdirSync(copied), ["2000"], "only the one opencode takes");
+    assert.equal(readFileSync(join(copied, "2000", "node_modules", "installed", "index.js"), "utf8"), "new");
+    assert.match(log.join("\n"), /elsewhere\.js stays out of the sandbox: it is not in the settings folder/);
+    assert.match(log.join("\n"), /gone\.js stays out of the sandbox: it is not there/);
+    assert.match(log.join("\n"), /missing is not installed on the host/);
+  });
+
+  it("brings the paths pi's settings name in its folder, bare or relative, and no program of the host", async () => {
+    const hostHome = fakePersonHome();
+    const source = join(hostHome, ".pi", "agent");
+    mkdirSync(join(source, "more", "skill"), { recursive: true });
+    writeFileSync(join(source, "more", "skill", "SKILL.md"), "# skill\n");
+    mkdirSync(join(source, "more", "other-skill"), { recursive: true });
+    writeFileSync(join(source, "more", "other-skill", "SKILL.md"), "# other\n");
+    writeFileSync(join(source, "more", "ext.ts"), "export default {};\n");
+    mkdirSync(join(source, "local-package"), { recursive: true });
+    writeFileSync(join(source, "local-package", "index.js"), "export default {};\n");
+    writeFileSync(join(source, "settings.json"), JSON.stringify({
+      skills: ["./more/skill", "more/other-skill", "/opt/elsewhere"],
+      extensions: ["more/ext.ts", "-builtin:something"],
+      packages: ["npm:some", "local-package", "github.com/user/repo"],
+      shellPath: "/opt/homebrew/bin/bash",
+    }));
+    const home = tempDir("agent-fab-private-resources-");
+    const log: string[] = [];
+    await preparePiHome({ home, hostHome, hostEnv: { HOME: hostHome } }, (line) => log.push(line));
+    const dest = piAgentDir(home);
+    assert.deepEqual(JSON.parse(readFileSync(join(dest, "settings.json"), "utf8")), {
+      skills: ["./more/skill", "./more/other-skill"],
+      extensions: ["./more/ext.ts", "-builtin:something"],
+      packages: ["npm:some", "./local-package", "github.com/user/repo"],
+    });
+    assert.ok(existsSync(join(dest, "more", "skill", "SKILL.md")));
+    assert.ok(existsSync(join(dest, "more", "other-skill", "SKILL.md")));
+    assert.ok(existsSync(join(dest, "more", "ext.ts")));
+    assert.ok(existsSync(join(dest, "local-package", "index.js")));
+    assert.match(log.join("\n"), /\/opt\/elsewhere stays out/);
+    assert.match(log.join("\n"), /shellPath stays out/);
+
+    // before version 2, pi took skill directories as skills.customDirectories
+    mkdirSync(join(source, "old-skill"), { recursive: true });
+    writeFileSync(join(source, "old-skill", "SKILL.md"), "# old\n");
+    writeFileSync(join(source, "settings.json"), JSON.stringify({ skills: { enableSkillCommands: true, customDirectories: ["./old-skill"] } }));
+    await preparePiHome({ home, hostHome, hostEnv: { HOME: hostHome } }, (line) => log.push(line));
+    assert.deepEqual(JSON.parse(readFileSync(join(dest, "settings.json"), "utf8")), { skills: { enableSkillCommands: true, customDirectories: ["./old-skill"] } });
+    assert.ok(existsSync(join(dest, "old-skill", "SKILL.md")));
+  });
+
+  it("removes old copies in private settings folders whose names are in the host folder but not on the lists", async () => {
+    const hostHome = tempDir("agent-fab-old-home-");
+    const oc = join(hostHome, ".config", "opencode");
+    const pi = join(hostHome, ".pi", "agent");
+    mkdirSync(oc, { recursive: true });
+    mkdirSync(pi, { recursive: true });
+    const oldOcKey = "old-opencode-key-0123456789";
+    const newOcKey = "new-opencode-key-0123456789";
+    const oldPiKey = "old-pi-key-0123456789";
+    const newPiKey = "new-pi-key-0123456789";
+    writeFileSync(join(oc, "opencode.json"), JSON.stringify({ provider: { openai: { options: { apiKey: newOcKey } } } }));
+    writeFileSync(join(oc, "opencode.json.bak"), JSON.stringify({ provider: { openai: { options: { apiKey: oldOcKey } } } }));
+    writeFileSync(join(oc, "notes.txt"), "host notes\n");
+    writeFileSync(join(pi, "models.json"), JSON.stringify({ providers: { local: { baseUrl: "https://pi.example/v1", apiKey: newPiKey } } }));
+    writeFileSync(join(pi, "models.json.bak"), JSON.stringify({ providers: { local: { baseUrl: "https://pi.example/v1", apiKey: oldPiKey } } }));
+    writeFileSync(join(pi, "notes.txt"), "host notes\n");
+
+    const home = tempDir("agent-fab-old-private-");
+    const privateOc = join(home, ".config", "opencode");
+    const privatePi = join(home, "pi-agent");
+    mkdirSync(privateOc, { recursive: true });
+    mkdirSync(join(privatePi, "sessions"), { recursive: true });
+    writeFileSync(join(privateOc, "opencode.json"), JSON.stringify({ provider: { openai: { options: { apiKey: oldOcKey } } } }));
+    writeFileSync(join(privateOc, "opencode.json.bak"), JSON.stringify({ provider: { openai: { options: { apiKey: oldOcKey } } } }));
+    writeFileSync(join(privateOc, "notes.txt"), "old notes\n");
+    writeFileSync(join(privateOc, "agent-created.txt"), "keep me\n");
+    writeFileSync(join(privatePi, "models.json"), JSON.stringify({ providers: { local: { apiKey: oldPiKey } } }));
+    writeFileSync(join(privatePi, "models.json.bak"), JSON.stringify({ providers: { local: { apiKey: oldPiKey } } }));
+    writeFileSync(join(privatePi, "notes.txt"), "old notes\n");
+    writeFileSync(join(privatePi, "agent-created.txt"), "keep me\n");
+    writeFileSync(join(privatePi, "sessions", "old.jsonl"), "{}\n");
+    const ctx = { home, hostHome, hostEnv: { HOME: hostHome } };
+    await prepareOpencodeHome(ctx);
+    await preparePiHome(ctx);
+    assert.equal(existsSync(join(privateOc, "opencode.json.bak")), false, "an old backup copy in opencode's folder is removed");
+    assert.equal(existsSync(join(privateOc, "notes.txt")), false, "an old unknown entry copy is removed");
+    assert.equal(readFileSync(join(privateOc, "agent-created.txt"), "utf8"), "keep me\n", "what the agent created itself stays");
+    assert.ok(readFileSync(join(privateOc, "opencode.json"), "utf8").includes(newOcKey));
+    assert.equal(readFileSync(join(privateOc, "opencode.json"), "utf8").includes(oldOcKey), false);
+    assert.equal(existsSync(join(privatePi, "models.json.bak")), false, "an old backup copy in pi's folder is removed");
+    assert.equal(existsSync(join(privatePi, "notes.txt")), false, "an old unknown entry copy is removed");
+    assert.equal(readFileSync(join(privatePi, "agent-created.txt"), "utf8"), "keep me\n", "what pi created itself stays");
+    assert.equal(readFileSync(join(privatePi, "sessions", "old.jsonl"), "utf8"), "{}\n", "pi sessions stay");
+    assert.ok(readFileSync(join(privatePi, "models.json"), "utf8").includes(newPiKey));
+    assert.equal(readFileSync(join(privatePi, "models.json"), "utf8").includes(oldPiKey), false);
   });
 
   it("opencode starts with the person's settings in the sandbox and changes nothing in the person's folder", { timeout: 30_000, skip: SKIP_IN_SANDBOX }, async () => {
@@ -725,14 +613,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       { mode: 0o755 },
     );
     const repo = makeRepo();
-    const provider = createSandboxProvider();
+    const provider = createTestBox();
     try {
       await withEnv({ HOME: hostHome, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined, PI_CODING_AGENT_DIR: undefined }, async () => {
         const m = manager({ repo, backends: [createOpencodeBackend(fakeOpencode)], sandboxProvider: provider });
         const state = await m.createRun(workflowPath(repo), "OC", { task: "OC" });
         await waitFor(() => state.status === "succeeded" || state.status === "failed");
         assert.equal(state.status, "succeeded", state.error);
-        const home = provider.opened[0]!.home!;
+        const home = provider.home(state.id);
         assert.equal(readFileSync(join(home, ".config", "opencode", ".gitignore"), "utf8"), "node_modules\n");
         assert.equal(existsSync(join(hostConfig, ".gitignore")), false, "the person's settings folder is unchanged");
         assert.equal(existsSync(join(hostConfig, "package.json")), false);
@@ -774,14 +662,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         implement [prompt="Build {{ goal }}", fidelity=full]
         start -> implement -> exit }`,
     });
-    const provider = createSandboxProvider();
+    const provider = createTestBox();
     try {
       await withEnv({ HOME: hostHome, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined, PI_CODING_AGENT_DIR: undefined }, async () => {
         const first = manager({ repo, backends: [createPiBackend({ sessionDir: join(repo, ".board", "sessions"), command: fakePi })], sandboxProvider: provider });
         const state = await first.createRun(workflowPath(repo, "thread"), "Thread", { task: "Thread" });
         await waitFor(() => state.status === "succeeded" || state.status === "failed");
         assert.equal(state.status, "succeeded", state.error);
-        const home = provider.opened[0]!.home!;
+        const home = provider.home(state.id);
         const token = state.threads?.__run__?.resume;
         assert.ok(token, "pi reported its session file");
         assert.ok(token.startsWith(piSessionsDir(home)), `session lives in the private home: ${token}`);
@@ -795,9 +683,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         const persisted = second.get(state.id)!;
         await waitFor(() => persisted.state.status === "succeeded" || persisted.state.status === "failed");
         assert.equal(persisted.state.status, "succeeded", persisted.state.error);
-        const calls = readdirSync(persisted.state.worktree)
+        const calls = readdirSync(provider.work(state.id))
           .filter((f) => f.startsWith("pi-call-"))
-          .map((f) => JSON.parse(readFileSync(join(persisted.state.worktree, f), "utf8")) as { args: string[]; env: Record<string, string> });
+          .map((f) => JSON.parse(readFileSync(join(provider.work(state.id), f), "utf8")) as { args: string[]; env: Record<string, string> });
         assert.ok(calls.length >= 2, "two pi processes ran");
         const secondCall = calls.find((call) => call.args.includes("--session"));
         assert.ok(secondCall, "the resumed pi got --session");
@@ -813,8 +701,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   });
 
   it("keeps opencode sessions in the private home and resumes them after a restart", { timeout: 30_000, skip: SKIP_IN_SANDBOX }, async () => {
-    const fakeAgent = join(realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-fake-oc-session-"))), "fake-acp.mjs");
-    roots.push(dirname(fakeAgent));
+    const fakeAgent = join(tempDir("agent-fab-fake-oc-session-"), "fake-acp.mjs");
     writeFileSync(
       fakeAgent,
       `#!/usr/bin/env node
@@ -851,53 +738,276 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
     const hostHome = fakePersonHome();
     const repo = makeRepo();
-    const runDirs = ensurePrivateRunDirs(repo, "oc-session");
-    try {
-      await withEnv({ HOME: hostHome, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined, PI_CODING_AGENT_DIR: undefined }, async () => {
-        prepareOpencodeHome({ home: runDirs.home });
-        const agent = { id: "opencode", command: fakeAgent, args: [] };
-        const base: LlmSessionOptions = {
-          runId: "oc-session",
-          nodeId: "n1",
-          kind: "agent",
-          cwd: repo,
-          sessionName: "test",
-          onLog: () => {},
-          onStats: () => {},
-          onUiRequest: async () => ({ cancelled: true }),
-        };
-        const sandboxFor = (): Sandbox => ({
-          cwd: repo,
-          home: runDirs.home,
-          tmpdir: runDirs.tmpdir,
-          spawn(command, args, options: SandboxSpawnOptions = {}) {
-            const env = sandboxEnvironment({ home: runDirs.home, tmpdir: runDirs.tmpdir, names: [], env: options.env, host: process.env });
-            const child = spawn(command, args, {
-              cwd: repo,
-              env,
-              stdio: [options.stdin === "none" ? "ignore" : "pipe", "pipe", "pipe"],
-              detached: true,
-            });
-            return wrapChild(child);
-          },
-        });
-        const first = await AcpSession.open(agent, base, sandboxFor());
-        const answer = await first.prompt("hello");
-        assert.equal(answer.text, "resumed");
-        const token = first.resume;
-        assert.equal(token, "ses_restart");
-        await first.close();
-        assert.ok(existsSync(join(runDirs.home, ".local", "share", "opencode", "sessions.json")), "session stored in the private home");
-
-        // after a restart: same private home, a new process resumes the session
-        const second = await AcpSession.open(agent, { ...base, resume: token }, sandboxFor());
-        assert.equal(second.resumed, true);
-        await second.close();
+    const home = tempDir("agent-fab-oc-session-home-");
+    const tmpdir = tempDir("agent-fab-oc-session-tmp-");
+    await withEnv({ HOME: hostHome, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined, PI_CODING_AGENT_DIR: undefined }, async () => {
+      await prepareOpencodeHome({ home });
+      const agent = { id: "opencode", command: fakeAgent, args: [] };
+      const base: LlmSessionOptions = {
+        runId: "oc-session",
+        nodeId: "n1",
+        kind: "agent",
+        cwd: repo,
+        sessionName: "test",
+        onLog: () => {},
+        onStats: () => {},
+        onUiRequest: async () => ({ cancelled: true }),
+      };
+      const sandboxFor = (): Sandbox => ({
+        cwd: repo,
+        home,
+        spawn(command, args, options: SandboxSpawnOptions = {}) {
+          const env = sandboxEnvironment({ home, tmpdir, names: [], env: options.env, host: process.env });
+          const child = spawn(command, args, {
+            cwd: repo,
+            env,
+            stdio: [options.stdin === "none" ? "ignore" : "pipe", "pipe", "pipe"],
+            detached: true,
+          });
+          return wrapChild(child);
+        },
       });
-    } finally {
-      rmSync(join(repo, ".board", "sandboxes", "oc-session"), { recursive: true, force: true });
-      rmSync(runDirs.tmpdir, { recursive: true, force: true });
+      const first = await AcpSession.open(agent, base, sandboxFor());
+      const answer = await first.prompt("hello");
+      assert.equal(answer.text, "resumed");
+      const token = first.resume;
+      assert.equal(token, "ses_restart");
+      await first.close();
+      assert.ok(existsSync(join(home, ".local", "share", "opencode", "sessions.json")), "session stored in the home");
+
+      // after a restart: same home, a new process resumes the session
+      const second = await AcpSession.open(agent, { ...base, resume: token }, sandboxFor());
+      assert.equal(second.resumed, true);
+      await second.close();
+    });
+  });
+
+  it("copies only Claude's CLAUDE.md and allowlisted settings in a sandbox, keeps Claude's own state, and names what was left out once without values", () => {
+    const hostHome = tempDir("agent-fab-claude-home-");
+    const sourceDir = join(hostHome, ".claude");
+    mkdirSync(join(sourceDir, "plugins", "p"), { recursive: true });
+    mkdirSync(join(sourceDir, "skills", "s"), { recursive: true });
+    const claudeMd =
+      "# My rules\n\nSee @notes.md and @~/.claude/shared.md.\nRead @Design\\ Docs/conventions.md.\n\n`@ignored.md`\n\n```text\n@fenced.md\n```\n\nUse the ` character.\n\nAlso @after-backtick.md\n\nLater ` again.\n";
+    writeFileSync(join(sourceDir, "CLAUDE.md"), claudeMd);
+    const settings = {
+      permissions: { allow: ["Bash(ls *)"], deny: ["Bash(rm *)"], defaultMode: "plan" },
+      model: "opus",
+      language: "de",
+      attribution: { commit: "me", pr: "" },
+      outputStyle: "concise",
+      alwaysThinkingEnabled: true,
+      effortLevel: "high",
+      fallbackModel: "sonnet",
+      includeGitInstructions: false,
+      autoCompactEnabled: true,
+      env: { FIXTURE_SECRET: "secret-env-value-123456" },
+      hooks: { SessionStart: [{ hooks: [{ type: "command", command: "secret-hook-command" }] }] },
+      apiKeyHelper: "/opt/secret-api-key-helper",
+      customHeadersHelper: "/opt/secret-header-helper",
+      enabledPlugins: { "p@market": true },
+      extraKnownMarketplaces: { market: { source: { source: "github", repo: "secret/repo" } } },
+      statusLine: { type: "command", command: "secret-status-line" },
+      autoMemoryDirectory: "/Users/me/secret-memory-folder",
+      modelOverrides: { "claude-opus-4-6": "secret-bedrock-arn" },
+      pluginConfigs: { p: { options: { secret: "plugin-secret-value" } } },
+      futureSettingFromALaterVersion: "secret-future-value",
+    };
+    writeFileSync(join(sourceDir, "settings.json"), JSON.stringify(settings, null, 2));
+    writeFileSync(join(sourceDir, ".credentials.json"), JSON.stringify({ token: "login-secret-value" }));
+    writeFileSync(join(sourceDir, "history.jsonl"), "history-secret-value\n");
+    writeFileSync(join(sourceDir, "settings.local.json"), "{}\n");
+    writeFileSync(join(sourceDir, "plugins", "p", "plugin.json"), "plugin-secret-value\n");
+    writeFileSync(join(sourceDir, "skills", "s", "SKILL.md"), "skill-secret-value\n");
+    const before = readdirSync(sourceDir).sort();
+
+    const privateHome = tempDir("agent-fab-claude-private-");
+    mkdirSync(join(privateHome, ".claude", "projects", "p"), { recursive: true });
+    writeFileSync(join(privateHome, ".claude", "projects", "p", "session.jsonl"), "claude session stays\n");
+    writeFileSync(join(privateHome, ".claude", ".state"), "claude state stays\n");
+    writeFileSync(join(privateHome, ".claude.json"), "claude home state stays\n");
+
+    const logs: string[] = [];
+    const ctx = { home: privateHome, hostHome, hostEnv: { HOME: hostHome, CLAUDE_CONFIG_DIR: undefined } };
+    assert.equal(claudeConfigSource(ctx), join(hostHome, ".claude"));
+    prepareClaudeHome(ctx, (line) => logs.push(line));
+
+    const dest = join(privateHome, ".claude");
+    assert.equal(readFileSync(join(dest, "CLAUDE.md"), "utf8"), claudeMd, "CLAUDE.md is copied as it is");
+    assert.deepEqual(JSON.parse(readFileSync(join(dest, "settings.json"), "utf8")), {
+      permissions: settings.permissions,
+      model: settings.model,
+      language: settings.language,
+      attribution: settings.attribution,
+      outputStyle: settings.outputStyle,
+      alwaysThinkingEnabled: true,
+      effortLevel: "high",
+      fallbackModel: "sonnet",
+      includeGitInstructions: false,
+      autoCompactEnabled: true,
+    });
+    for (const name of ["settings.local.json", "plugins", "skills", ".credentials.json", "history.jsonl"]) {
+      assert.equal(existsSync(join(dest, name)), false, `${name} is not copied`);
     }
+    assert.equal(readFileSync(join(dest, "projects", "p", "session.jsonl"), "utf8"), "claude session stays\n");
+    assert.equal(readFileSync(join(dest, ".state"), "utf8"), "claude state stays\n");
+    assert.equal(readFileSync(join(privateHome, ".claude.json"), "utf8"), "claude home state stays\n");
+
+    const copied = `${readFileSync(join(dest, "CLAUDE.md"), "utf8")}\n${readFileSync(join(dest, "settings.json"), "utf8")}`;
+    for (const secret of ["secret-env-value-123456", "secret-hook-command", "secret-api-key-helper", "plugin-secret-value", "login-secret-value", "history-secret-value", "secret-future-value", "secret/repo"]) {
+      assert.equal(copied.includes(secret), false, `the sandbox copy does not hold ${secret}`);
+    }
+
+    const log = logs.join("\n");
+    for (const key of ["env", "hooks", "apiKeyHelper", "customHeadersHelper", "enabledPlugins", "extraKnownMarketplaces", "statusLine", "autoMemoryDirectory", "modelOverrides", "pluginConfigs", "futureSettingFromALaterVersion"]) {
+      assert.equal(log.split(key).length - 1, 1, `the log names ${key} once`);
+    }
+    for (const secret of ["secret-env-value-123456", "secret-hook-command", "secret-api-key-helper", "secret-memory-folder", "secret-bedrock-arn", "plugin-secret-value", "secret-future-value"]) {
+      assert.equal(log.includes(secret), false, `the log does not hold ${secret}`);
+    }
+    for (const imported of ["@notes.md", "@~/.claude/shared.md", "@Design Docs/conventions.md", "@after-backtick.md"]) {
+      assert.equal(log.split(imported).length - 1, 1, `the log names ${imported} once`);
+    }
+    assert.equal(log.includes("@ignored.md"), false, "a code span is not an import");
+    assert.equal(log.includes("@fenced.md"), false, "a fenced code block is not an import");
+    assert.deepEqual(readdirSync(sourceDir).sort(), before, "the person's Claude folder is unchanged");
+  });
+
+  it("finds the @path imports of CLAUDE.md where Claude Code finds them", () => {
+    const hostHome = tempDir("agent-fab-claude-imports-home-");
+    mkdirSync(join(hostHome, ".claude"), { recursive: true });
+    const privateHome = tempDir("agent-fab-claude-imports-private-");
+    const imports = (text: string): string[] => {
+      writeFileSync(join(hostHome, ".claude", "CLAUDE.md"), text);
+      const logs: string[] = [];
+      prepareClaudeHome({ home: privateHome, hostHome, hostEnv: { HOME: hostHome } }, (line) => logs.push(line));
+      return logs.map((line) => line.slice(line.indexOf("@path file left out of the sandbox: ") + "@path file left out of the sandbox: ".length));
+    };
+    assert.deepEqual(imports("- ```\n  @x.md\n\n  @y.md\n  ```\n\nThen @real.md\n"), ["@real.md"], "a fence in a list item");
+    assert.deepEqual(imports("> ~~~\n> @x.md\n> ~~~\n\n    @indented.md\n\n<!-- @comment.md -->\n"), [], "quoted fence, indented code and comment");
+    assert.deepEqual(imports("(@paren.md) mail@example.com \\@escaped.md `` a ` @span.md ``\n"), [], "not after whitespace, or in code");
+    assert.deepEqual(imports("- @item.md\n\n**@bold.md** and @anchor.md#part, again @item.md\n"), ["@item.md", "@bold.md", "@anchor.md"], "in lists and emphasis, without the anchor");
+  });
+
+  it("copies Claude's CLAUDE.md byte for byte", () => {
+    const hostHome = tempDir("agent-fab-claude-bytes-home-");
+    mkdirSync(join(hostHome, ".claude"), { recursive: true });
+    const bytes = Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]);
+    writeFileSync(join(hostHome, ".claude", "CLAUDE.md"), bytes);
+    const privateHome = tempDir("agent-fab-claude-bytes-private-");
+    prepareClaudeHome({ home: privateHome, hostHome, hostEnv: { HOME: hostHome } });
+    assert.deepEqual(readFileSync(join(privateHome, ".claude", "CLAUDE.md")), bytes);
+  });
+
+  it("takes Claude's files from CLAUDE_CONFIG_DIR, skips missing or broken settings, and replaces only its two files without touching links or host files", async () => {
+    const hostHome = tempDir("agent-fab-claude-config-dir-home-");
+    const configDir = join(hostHome, "custom-claude");
+    mkdirSync(join(configDir, "plugins"), { recursive: true });
+    writeFileSync(join(configDir, "CLAUDE.md"), "from config dir @custom.md\n");
+    writeFileSync(join(configDir, "settings.json"), JSON.stringify({ model: "haiku", env: { TOKEN: "config-secret-value" } }));
+    writeFileSync(join(configDir, "plugins", "info"), "plugin\n");
+    const logs: string[] = [];
+    const ctx = { home: tempDir("agent-fab-claude-config-dir-private-"), hostHome, hostEnv: { HOME: hostHome, CLAUDE_CONFIG_DIR: configDir } };
+    assert.equal(claudeConfigSource(ctx), configDir);
+    prepareClaudeHome(ctx, (line) => logs.push(line));
+    assert.equal(readFileSync(join(ctx.home, ".claude", "CLAUDE.md"), "utf8"), "from config dir @custom.md\n");
+    assert.deepEqual(JSON.parse(readFileSync(join(ctx.home, ".claude", "settings.json"), "utf8")), { model: "haiku" });
+    assert.equal(existsSync(join(ctx.home, ".claude", "plugins")), false);
+    assert.match(logs.join("\n"), /@custom\.md/);
+
+    // missing and broken settings stop nothing and the person's files do not change
+    const missingConfig = join(hostHome, "missing-config");
+    mkdirSync(missingConfig, { recursive: true });
+    writeFileSync(join(missingConfig, "CLAUDE.md"), "missing settings still copies CLAUDE.md\n");
+    const missingPrivate = tempDir("agent-fab-claude-missing-private-");
+    prepareClaudeHome({ home: missingPrivate, hostHome, hostEnv: { HOME: hostHome, CLAUDE_CONFIG_DIR: missingConfig } });
+    assert.equal(readFileSync(join(missingPrivate, ".claude", "CLAUDE.md"), "utf8"), "missing settings still copies CLAUDE.md\n");
+    assert.equal(existsSync(join(missingPrivate, ".claude", "settings.json")), false);
+
+    const brokenConfig = join(hostHome, "broken-config");
+    mkdirSync(brokenConfig, { recursive: true });
+    const brokenText = "{ not valid json with config-secret-value\n";
+    writeFileSync(join(brokenConfig, "CLAUDE.md"), "broken settings still copies CLAUDE.md\n");
+    writeFileSync(join(brokenConfig, "settings.json"), brokenText);
+    const brokenPrivate = tempDir("agent-fab-claude-broken-private-");
+    mkdirSync(join(brokenPrivate, ".claude"), { recursive: true });
+    writeFileSync(join(brokenPrivate, ".claude", "settings.json"), '{"old":"stale"}\n');
+    writeFileSync(join(brokenPrivate, ".claude", "session.jsonl"), "session stays\n");
+    prepareClaudeHome({ home: brokenPrivate, hostHome, hostEnv: { HOME: hostHome, CLAUDE_CONFIG_DIR: brokenConfig } });
+    assert.equal(readFileSync(join(brokenPrivate, ".claude", "CLAUDE.md"), "utf8"), "broken settings still copies CLAUDE.md\n");
+    assert.equal(existsSync(join(brokenPrivate, ".claude", "settings.json")), false, "a broken settings.json leaves no stale or invalid copy");
+    assert.equal(readFileSync(join(brokenPrivate, ".claude", "session.jsonl"), "utf8"), "session stays\n");
+    assert.equal(readFileSync(join(brokenConfig, "settings.json"), "utf8"), brokenText, "the person's broken file is unchanged");
+
+    // a link left by the run is replaced without writing through it, and existing Claude state stays
+    const safeHost = tempDir("agent-fab-claude-link-host-");
+    writeFileSync(join(safeHost, "CLAUDE.md"), "host claude md\n");
+    const safePrivate = tempDir("agent-fab-claude-link-private-");
+    mkdirSync(join(safePrivate, ".claude"), { recursive: true });
+    symlinkSync(join(safeHost, "CLAUDE.md"), join(safePrivate, ".claude", "CLAUDE.md"));
+    writeFileSync(join(safePrivate, ".claude", "kept.txt"), "kept\n");
+    prepareClaudeHome({ home: safePrivate, hostHome, hostEnv: { HOME: hostHome, CLAUDE_CONFIG_DIR: configDir } });
+    assert.equal(lstatSync(join(safePrivate, ".claude", "CLAUDE.md")).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(safePrivate, ".claude", "CLAUDE.md"), "utf8"), "from config dir @custom.md\n");
+    assert.equal(readFileSync(join(safeHost, "CLAUDE.md"), "utf8"), "host claude md\n", "nothing is written through the link");
+    assert.equal(readFileSync(join(safePrivate, ".claude", "kept.txt"), "utf8"), "kept\n");
+
+    // createClaudeBackend wires prepareSandbox to this preparation
+    const backendHome = tempDir("agent-fab-claude-backend-");
+    await withEnv({ HOME: hostHome, CLAUDE_CONFIG_DIR: configDir }, async () => {
+      await createClaudeBackend().prepareSandbox?.(backendHome, () => {});
+      assert.equal(readFileSync(join(backendHome, ".claude", "CLAUDE.md"), "utf8"), "from config dir @custom.md\n");
+      assert.deepEqual(JSON.parse(readFileSync(join(backendHome, ".claude", "settings.json"), "utf8")), { model: "haiku" });
+    });
+  });
+
+  it("puts what Claude's preparation leaves out in the run's log once, without values, also when the sandbox opens again", async () => {
+    const hostHome = tempDir("agent-fab-claude-run-log-home-");
+    mkdirSync(join(hostHome, ".claude"), { recursive: true });
+    const claudeMdPath = join(hostHome, ".claude", "CLAUDE.md");
+    const settingsPath = join(hostHome, ".claude", "settings.json");
+    writeFileSync(claudeMdPath, "See @missing.md\n");
+    writeFileSync(settingsPath, JSON.stringify({ model: "opus", env: { SECRET: "run-log-secret-value" }, hooks: { Stop: "run-log-hook-value" } }));
+    const repo = makeRepo();
+    const provider = createTestBox();
+    const backend: AgentBackend = {
+      ...fakeBackend(),
+      prepareSandbox: (home, log) => prepareClaudeHome({ home }, log),
+    };
+    const isOver = (status: string) => status === "succeeded" || status === "failed";
+    await withEnv({ HOME: hostHome, CLAUDE_CONFIG_DIR: undefined }, async () => {
+      const m = manager({ repo, backends: [backend], sandboxProvider: provider });
+      const state = await m.createRun(workflowPath(repo), "Claude log", { task: "Claude log" });
+      await waitFor(() => isOver(state.status));
+      assert.equal(state.status, "succeeded", state.error);
+      writeFileSync(claudeMdPath, "See @missing.md and @fresh.md\n");
+      writeFileSync(settingsPath, JSON.stringify({ model: "opus", env: { SECRET: "run-log-secret-value" }, hooks: { Stop: "run-log-hook-value" }, statusLine: "run-log-status-value" }));
+      await m.returnRun(state.id, "once more");
+      await waitFor(() => isOver(state.status) && m.get(state.id)!.log.some((entry) => entry.text.includes("@fresh.md")));
+      assert.equal(state.status, "succeeded", state.error);
+      m.flush();
+      const logs = readFileSync(join(repo, ".board", "runs", `${state.id}.log.jsonl`), "utf8");
+      for (const name of ["env", "hooks", "@missing.md", "statusLine", "@fresh.md"]) {
+        assert.equal(logs.split(name).length - 1, 1, `the run's log names ${name} once`);
+      }
+      for (const value of ["run-log-secret-value", "run-log-hook-value", "run-log-status-value"]) {
+        assert.equal(logs.includes(value), false, "the run's log does not name a value");
+      }
+      await m.discard(state.id);
+    });
+  });
+
+  it("leaves Claude's settings, and with them its keys, out of a run that does not use Claude", async () => {
+    const repo = makeRepo();
+    const prepared: string[] = [];
+    const backend = (id: string): AgentBackend => ({ ...fakeBackend(), id, prepareSandbox: () => void prepared.push(id) });
+    const m = manager({ repo, backends: [backend("fake"), backend("claude")], sandboxProvider: createTestBox() });
+    const state = await m.createRun(workflowPath(repo), "No Claude", { task: "No Claude" });
+    await waitFor(() => state.status === "succeeded" || state.status === "failed");
+    assert.equal(state.status, "succeeded", state.error);
+    await m.commitPending(state.id, "a sandbox for git");
+    assert.deepEqual(prepared, ["fake"]);
+    await m.discard(state.id);
   });
 });
 
@@ -916,73 +1026,48 @@ describe("links the run left in its private home", () => {
     writeFileSync(join(root, "sessions", "keep"), "outside-session\n");
   }
 
-  it("prepares settings, links and sessions without writing or deleting through them, and refuses a linked tmp directory", { skip: SKIP_IN_SANDBOX }, () => {
+  it("prepares settings, links and sessions without writing or deleting through them", { skip: SKIP_IN_SANDBOX }, async () => {
     const hostHome = fakePersonHome();
-    const repo = makeRepo();
-    const dirs = ensurePrivateRunDirs(repo, "tamper");
-    const outside = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-outside-")));
-    roots.push(outside);
+    const home = tempDir("agent-fab-tamper-home-");
+    const outside = tempDir("agent-fab-outside-");
     sentinelOutside(outside);
     const before = snapshot(outside);
-    const ctx = { home: dirs.home, hostHome, hostEnv: { HOME: hostHome } };
+    const ctx = { home, hostHome, hostEnv: { HOME: hostHome } };
     const hostOpenCode = readFileSync(join(hostHome, ".config", "opencode", "opencode.jsonc"), "utf8");
     const hostPi = readFileSync(join(hostHome, ".pi", "agent", "settings.json"), "utf8");
 
     // .config is a link to the outside folder
-    linkTo(join(dirs.home, ".config"), outside);
-    ensurePrivateRunDirs(repo, "tamper");
-    prepareOpencodeHome(ctx);
+    linkTo(join(home, ".config"), outside);
+    await prepareOpencodeHome(ctx);
     assert.deepEqual(snapshot(outside), before);
-    assert.equal(lstatSync(join(dirs.home, ".config")).isSymbolicLink(), false);
-    assert.equal(lstatSync(join(dirs.home, ".config")).isDirectory(), true);
-    assert.equal(readFileSync(join(dirs.home, ".config", "opencode", "opencode.jsonc"), "utf8"), hostOpenCode);
+    assert.equal(lstatSync(join(home, ".config")).isSymbolicLink(), false);
+    assert.equal(lstatSync(join(home, ".config")).isDirectory(), true);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, ".config", "opencode", "opencode.jsonc"), "utf8")), JSON.parse(hostOpenCode));
 
     // .config/opencode is a link to the outside plugins/settings folder
-    linkTo(join(dirs.home, ".config", "opencode"), join(outside, "opencode"));
-    prepareOpencodeHome(ctx);
+    linkTo(join(home, ".config", "opencode"), join(outside, "opencode"));
+    await prepareOpencodeHome(ctx);
     assert.deepEqual(snapshot(outside), before);
-    assert.equal(lstatSync(join(dirs.home, ".config", "opencode")).isSymbolicLink(), false);
-    assert.equal(lstatSync(join(dirs.home, ".config", "opencode")).isDirectory(), true);
-    assert.equal(readFileSync(join(dirs.home, ".config", "opencode", "opencode.jsonc"), "utf8"), hostOpenCode);
-    assert.equal(readlinkSync(join(dirs.home, ".config", "opencode", "plugins")), realpathSync(join(hostHome, ".config", "opencode", "plugins")));
-
-    // .local is a link to the outside folder
-    linkTo(join(dirs.home, ".local"), outside);
-    prepareOpencodeHome(ctx);
-    assert.deepEqual(snapshot(outside), before);
-    assert.equal(lstatSync(join(dirs.home, ".local")).isSymbolicLink(), false);
-    assert.equal(lstatSync(join(dirs.home, ".local")).isDirectory(), true);
-    assert.equal(
-      readlinkSync(join(dirs.home, ".local", "share", "opencode", "auth.json")),
-      realpathSync(join(hostHome, ".local", "share", "opencode", "auth.json")),
-    );
+    assert.equal(lstatSync(join(home, ".config", "opencode")).isSymbolicLink(), false);
+    assert.equal(lstatSync(join(home, ".config", "opencode")).isDirectory(), true);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, ".config", "opencode", "opencode.jsonc"), "utf8")), JSON.parse(hostOpenCode));
+    assert.deepEqual(readdirSync(join(home, ".config", "opencode", "plugins")), ["plugin.js"]);
 
     // pi-agent is a link to the outside folder
-    linkTo(join(dirs.home, "pi-agent"), join(outside, "pi-agent"));
-    preparePiHome(ctx);
+    linkTo(join(home, "pi-agent"), join(outside, "pi-agent"));
+    await preparePiHome(ctx);
     assert.deepEqual(snapshot(outside), before);
-    assert.equal(lstatSync(join(dirs.home, "pi-agent")).isSymbolicLink(), false);
-    assert.equal(lstatSync(join(dirs.home, "pi-agent")).isDirectory(), true);
-    assert.equal(readFileSync(join(dirs.home, "pi-agent", "settings.json"), "utf8"), hostPi);
-    assert.equal(readlinkSync(join(dirs.home, "pi-agent", "extensions")), realpathSync(join(hostHome, ".pi", "agent", "extensions")));
+    assert.equal(lstatSync(join(home, "pi-agent")).isSymbolicLink(), false);
+    assert.equal(lstatSync(join(home, "pi-agent")).isDirectory(), true);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, "pi-agent", "settings.json"), "utf8")), JSON.parse(hostPi));
+    assert.deepEqual(readdirSync(join(home, "pi-agent", "extensions")), ["ext.ts"]);
 
     // sessions is a link to the outside folder
-    linkTo(join(dirs.home, "sessions"), join(outside, "sessions"));
-    ensurePrivateRunDirs(repo, "tamper");
-    preparePiHome(ctx);
+    linkTo(join(home, "sessions"), join(outside, "sessions"));
+    await preparePiHome(ctx);
     assert.deepEqual(snapshot(outside), before);
-    assert.equal(lstatSync(join(dirs.home, "sessions")).isSymbolicLink(), false);
-    assert.equal(lstatSync(join(dirs.home, "sessions")).isDirectory(), true);
-
-    // a temporary directory that is a link is refused
-    const tmpRun = privateRunDirs(repo, "tamper-tmp");
-    mkdirSync(join(tmpRun.tmpdir, ".."), { recursive: true });
-    linkTo(tmpRun.tmpdir, outside);
-    assert.throws(() => ensurePrivateRunDirs(repo, "tamper-tmp"), /not a real directory/);
-    assert.deepEqual(snapshot(outside), before);
-    rmSync(tmpRun.tmpdir, { force: true });
-    removePrivateRunDirs(repo, "tamper");
-    removePrivateRunDirs(repo, "tamper-tmp");
+    assert.equal(lstatSync(join(home, "sessions")).isSymbolicLink(), false);
+    assert.equal(lstatSync(join(home, "sessions")).isDirectory(), true);
   });
 
   it("after a restart and a new session keeps the outside folder unchanged and gives the agent its settings", { timeout: 30_000, skip: SKIP_IN_SANDBOX }, async () => {
@@ -1017,28 +1102,31 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         implement [prompt="Build {{ goal }}", fidelity=full]
         start -> implement -> exit }`,
     });
-    const provider = createSandboxProvider();
+    const provider = createTestBox();
+    // the settings of both agents, though only pi works in the run
+    const pi = createPiBackend({ sessionDir: join(repo, ".board", "sessions"), command: fakePi });
+    const backend: AgentBackend = { ...pi, prepareSandbox: async (home) => {
+      for (const prepare of [preparePiHome, prepareOpencodeHome]) await prepare({ home });
+    } };
     await withEnv({ HOME: hostHome, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined, PI_CODING_AGENT_DIR: undefined }, async () => {
-      const first = manager({ repo, backends: [createPiBackend({ sessionDir: join(repo, ".board", "sessions"), command: fakePi }), createOpencodeBackend()], sandboxProvider: provider });
+      const first = manager({ repo, backends: [backend], sandboxProvider: provider });
       const state = await first.createRun(workflowPath(repo, "thread"), "Tamper", { task: "Tamper" });
       await waitFor(() => state.status === "succeeded" || state.status === "failed");
       assert.equal(state.status, "succeeded", state.error);
-      const home = provider.opened[0]!.home!;
+      const home = provider.home(state.id);
       first.flush();
       await first.shutdown();
 
       // the run replaces its settings and session directories by links to a folder outside
-      const outside = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-tamper-outside-")));
-      roots.push(outside);
+      const outside = tempDir("agent-fab-tamper-outside-");
       sentinelOutside(outside);
       const before = snapshot(outside);
       linkTo(join(home, ".config"), outside);
-      linkTo(join(home, ".local"), outside);
       linkTo(join(home, "pi-agent"), join(outside, "pi-agent"));
       linkTo(join(home, "sessions"), join(outside, "sessions"));
       const hostOpenCode = readFileSync(join(hostHome, ".config", "opencode", "opencode.jsonc"), "utf8");
 
-      const second = manager({ repo, backends: [createPiBackend({ sessionDir: join(repo, ".board", "sessions"), command: fakePi }), createOpencodeBackend()], sandboxProvider: provider });
+      const second = manager({ repo, backends: [backend], sandboxProvider: provider });
       second.loadPersisted();
       await second.return(state.id, "again");
       const persisted = second.get(state.id)!;
@@ -1046,17 +1134,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       assert.equal(persisted.state.status, "succeeded", persisted.state.error);
       assert.deepEqual(snapshot(outside), before, "the host wrote nothing through the run's links");
       assert.equal(lstatSync(join(home, ".config")).isSymbolicLink(), false);
-      assert.equal(lstatSync(join(home, ".local")).isSymbolicLink(), false);
       assert.equal(lstatSync(join(home, "pi-agent")).isSymbolicLink(), false);
       assert.equal(lstatSync(join(home, "sessions")).isSymbolicLink(), false);
-      assert.equal(readFileSync(join(home, ".config", "opencode", "opencode.jsonc"), "utf8"), hostOpenCode);
-      assert.equal(
-        readlinkSync(join(home, ".local", "share", "opencode", "auth.json")),
-        realpathSync(join(hostHome, ".local", "share", "opencode", "auth.json")),
-      );
-      const seen = readdirSync(persisted.state.worktree)
+      assert.deepEqual(JSON.parse(readFileSync(join(home, ".config", "opencode", "opencode.jsonc"), "utf8")), JSON.parse(hostOpenCode));
+      const seen = readdirSync(provider.work(state.id))
         .filter((f) => f.startsWith("pi-seen-"))
-        .map((f) => JSON.parse(readFileSync(join(persisted.state.worktree, f), "utf8")) as { settings: { defaultModel: string }; agentDir: string; sessionDir: string; sessionFile: string });
+        .map((f) => JSON.parse(readFileSync(join(provider.work(state.id), f), "utf8")) as { settings: { defaultModel: string }; agentDir: string; sessionDir: string; sessionFile: string });
       const last = seen.at(-1);
       assert.ok(last, "the new session ran");
       assert.equal(last.settings.defaultModel, "model-pi");

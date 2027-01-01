@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type Dirent, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { after, describe, it } from "node:test";
 import { RunManager } from "../src/board/manager.ts";
@@ -8,30 +8,14 @@ import { RemoteBoard } from "../src/control/remote-board.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors, LogEntry } from "../src/engine/types.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { tempDir, waitFor } from "./helpers.ts";
 
-const roots: string[] = [];
 const daemons: Daemon[] = [];
 after(async () => {
   for (const d of daemons) await d.stop("test end").catch(() => {});
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(join(SHORT_TMP, prefix)));
-  roots.push(d);
-  return d;
-}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function waitFor(check: () => boolean, ms = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await sleep(10);
-  }
-}
 
 const WORKFLOW = `digraph Log {
   graph [goal="{{ inputs.task }}"]

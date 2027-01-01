@@ -13,6 +13,7 @@ import {
   finishAfterVersion,
   offerUpdate,
   openAnswer,
+  openShell,
   resumeRun,
 } from "./run-actions.ts";
 import { openWatch } from "./watch-view.ts";
@@ -57,6 +58,9 @@ export function handleCommonRunKeys(host: BoardHost, data: string, runId: string
       return true;
     case "u":
       offerUpdate(host, runId);
+      return true;
+    case "S":
+      openShell(host, runId);
       return true;
   }
   return false;

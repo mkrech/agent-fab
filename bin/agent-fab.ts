@@ -20,6 +20,7 @@ import { type ControlServer, startControlServer } from "../src/control/server.ts
 import { DEFAULT_IDLE_MS, type Daemon, startDaemon } from "../src/daemon.ts";
 import { createDemoManager } from "../src/demo.ts";
 import { GitError, checkGitVersion, repoRoot } from "../src/exec/git.ts";
+import { runSandbox } from "../src/exec/openshell.ts";
 import { runUi } from "../src/ui-process.ts";
 import { CURRENT, formatVersion } from "../src/version.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
@@ -60,6 +61,12 @@ From the shell, for scripts and cron (the daemon starts on demand):
     --stages <n>                   log: only the last n stages (default 30)
   agent-fab diff <run>             a run's changes against its base branch
     --stat                         diff: only their size
+  agent-fab shell <run>            a shell in the run's box, in the folder of the run, also while its
+                                   agent works and after it ended; a closed box is opened for it and
+                                   closed again afterwards
+  agent-fab files <run> [folder]   the run's current files, also what is not committed, into a new
+                                   folder on the host (default: <repo>-files-<run> next to the repo),
+                                   without .git and without what git ignores
   agent-fab watch                  the runs now and after every change, until ^C (starts no daemon)
     --all                          status, watch: every board on this machine
     --until-eof                    watch: end with its stdin, too (for a program that starts it)
@@ -88,6 +95,14 @@ Daemon: it serves the runs on a socket in ~/.agent-fab/boards (AGENT_FAB_SOCKET_
 board and to the pi extension and opencode plugin of this package, logs to .board/daemon.log, and
 stops after AGENT_FAB_IDLE_MINUTES (default ${DEFAULT_IDLE_MS / 60_000}, 0 = never) without an active
 run and without an open board.
+
+Sandbox (OpenShell on macOS; no repo or daemon needed):
+  agent-fab sandbox setup   check the programs, create the Colima profile and agent-fab's own
+                           gateway (in $XDG_STATE_HOME/agent-fab/openshell), start them and try
+                           one small sandbox; what exists is left alone
+  agent-fab sandbox status  list every check with ✓ or ✗ and what to do
+  agent-fab sandbox stop    stop the gateway and the Colima profile
+  agent-fab sandbox remove  delete both with all their data, after asking (--yes: without asking)
 
 Options:
   --pi <command>             pi command (default: pi, or AGENT_FAB_PI)
@@ -413,6 +428,15 @@ async function main(): Promise<number> {
   if (unknownAgent(flagAgent, "--agent") || unknownAgent(envAgent, "AGENT_FAB_AGENT")) return 2;
   if (args[0] === "check") return check(args.slice(1));
   if (args[0] === "init") return init(args.slice(1), flagAgent ?? envAgent);
+  const io: CliIo = {
+    out: (text) => console.log(text),
+    err: (text) => console.error(text),
+    ...(process.stdin.isTTY && process.stderr.isTTY ? { ask: askYesNo } : {}),
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+  };
+  if (args[0] === "sandbox") return runSandbox(args.slice(1), io);
 
   let cli: CliCommand | undefined;
   if ((CLI_COMMANDS as readonly string[]).includes(args[0] ?? "")) {
@@ -429,11 +453,6 @@ async function main(): Promise<number> {
     return runLocalBoard();
   }
 
-  const io: CliIo = {
-    out: (text) => console.log(text),
-    err: (text) => console.error(text),
-    ...(process.stdin.isTTY && process.stderr.isTTY ? { ask: askYesNo } : {}),
-  };
   if (cli && isView(cli)) {
     const repo = cli.all ? undefined : await findRepo(cli.repo);
     if (!cli.all && !repo) return 1;

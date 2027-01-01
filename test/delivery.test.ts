@@ -1,29 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
 import { WorkflowRunner } from "../src/engine/runner.ts";
 import { createRunState } from "../src/engine/state.ts";
 import type { CommandOptions, Executors, RunState } from "../src/engine/types.ts";
 import { runKeys } from "../src/tui/list-view.ts";
 import { attachDelivery, loadRunWorkflow, loadWorkflowFile, loadWorkflowSource } from "../src/workflow/load.ts";
+import { tempDir, waitFor } from "./helpers.ts";
 
 const BUNDLED_DELIVERY = join(BUNDLED_WORKFLOWS, "lib", "deliver-pr.dot");
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
 
 /**
  * Delivery whose commands are told apart by their text ("open-pr", "wait-ci", "fix-ci"); like
  * deliver-pr, a red CI (label ci_red) goes to a fix stage with max_visits=1, then back to pr
  */
 function deliveryFile(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-delivery-")));
-  roots.push(dir);
+  const dir = tempDir("agent-fab-delivery-");
   const path = join(dir, "deliver.dot");
   writeFileSync(
     path,
@@ -154,7 +148,7 @@ describe("delivery: pull_request=true", () => {
     assert.ok(loaded.workflow);
     const state = createRunState({
       id: "d1", title: "T", workflow: loaded.workflow, workflowPath: "/tmp/w.dot", repo: "", repoName: "", worktree: "/tmp/w",
-      branch: "run/d1", baseBranch: "main", inputs: { task: "T" }, sandbox: "srt",
+      branch: "run/d1", baseBranch: "main", inputs: { task: "T" }, sandbox: "box",
     });
     const { runner, commands } = setup(source, {}, { state });
     const final = await runner.run();
@@ -313,11 +307,7 @@ describe("delivery: retries and resume", () => {
     const graph = ', pull_request=true, budget="1h"';
     const first = setup(WORK(graph), {}, { hangCi: true });
     const done = first.runner.run();
-    const end = Date.now() + 2000;
-    while (first.state.currentNode !== "deliver/ci") {
-      if (Date.now() > end) throw new Error(`not in the CI wait: ${first.state.currentNode}`);
-      await new Promise((r) => setTimeout(r, 5));
-    }
+    await waitFor(() => first.state.currentNode === "deliver/ci", 2_000);
     assert.equal(first.state.budgetMs, undefined, "the delivery runs without the budget");
     await first.runner.cancel();
     const cancelled = await done;
@@ -359,8 +349,7 @@ describe("delivery: blockers from the run state", () => {
 
 describe("delivery: load edge cases", () => {
   it("pull_request=true in the delivery file itself is reported as ignored", () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-delivery-")));
-    roots.push(dir);
+    const dir = tempDir("agent-fab-delivery-");
     const path = join(dir, "deliver.dot");
     writeFileSync(path, `digraph D { graph [pull_request=true] start [shape=Mdiamond] exit [shape=Msquare] start -> exit }`);
     const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick-ticket.dot"), path);
@@ -378,8 +367,7 @@ describe("delivery: load edge cases", () => {
 
 
   it("a directory instead of a delivery file is a warning, not a crash", () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-delivery-")));
-    roots.push(dir);
+    const dir = tempDir("agent-fab-delivery-");
     const load = loadRunWorkflow(join(BUNDLED_WORKFLOWS, "quick-ticket.dot"), dir);
     assert.equal(load.workflow!.delivery, undefined);
     assert.match(load.diagnostics.map((d) => d.message).join("\n"), /Delivery as PR\/MR unavailable/);

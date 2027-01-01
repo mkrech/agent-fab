@@ -1,23 +1,17 @@
 // Bundled shell scripts (examples/workflows/scripts) and script="@file" in the loader.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
 import { runShell } from "../src/exec/local.ts";
 import { loadWorkflowFile, loadWorkflowSource } from "../src/workflow/load.ts";
 import { str } from "../src/workflow/model.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
+import { tempDir } from "./helpers.ts";
 
 function dir(files: Record<string, string> = {}): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-scripts-")));
-  roots.push(d);
+  const d = tempDir("agent-fab-scripts-");
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(join(d, name, ".."), { recursive: true });
     writeFileSync(join(d, name), text);

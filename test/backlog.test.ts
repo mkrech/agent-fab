@@ -1,40 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, describe, it } from "node:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
 import { Backlog, type Ticket, deliveredTicket, loadTickets, openTickets, parseTicket, ticketStartBlocker } from "../src/board/backlog.ts";
 import type { RunState } from "../src/engine/types.ts";
 import { type HeaderModel, renderHeader } from "../src/tui/header.ts";
 import { type ListInput, buildRows, listKeys, renderList } from "../src/tui/list-view.ts";
 import { renderTicket } from "../src/tui/ticket-view.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-const strip = (lines: readonly string[]) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).join("\n");
+import { makeRepo as repo, strip } from "./helpers.ts";
 
 /** A ticket file as /to-tickets writes it for the local tracker */
 function ticket(n: string, title: string, blockedBy: string, status = "ready-for-agent", criteria = ["- [ ] It works"]): string {
   return `# ${n}: ${title}\n\n**What to build:** ${title} end to end.\n\n**Blocked by:** ${blockedBy}\n\n**Status:** ${status}\n\n${criteria.join("\n")}\n`;
-}
-
-function repo(files: Record<string, string>, options: { commit?: boolean } = {}): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-backlog-")));
-  roots.push(root);
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
-  git("init", "-q", "-b", "main");
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-  if (options.commit !== false) {
-    git("add", "-A");
-    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tickets");
-  }
-  return root;
 }
 
 const CALC = {

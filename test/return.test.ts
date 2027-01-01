@@ -2,10 +2,9 @@
 // rules, real git worktrees, a fake agent, sessions, review prompts, versions and the details.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import type { Backlog, Ticket } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
@@ -24,13 +23,18 @@ import { loadWorkflowSource } from "../src/workflow/load.ts";
 import { validateWorkflow } from "../src/workflow/validate.ts";
 import { parseDot } from "../src/dot/parse.ts";
 import { buildWorkflow } from "../src/workflow/model.ts";
+import { git, makeRepo, strip, waitFor } from "./helpers.ts";
 
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+const managers: RunManager[] = [];
+after(async () => {
+  for (const manager of managers) await manager.shutdown().catch(() => {});
 });
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+function createManager(options: ConstructorParameters<typeof RunManager>[0]): RunManager {
+  const manager = new RunManager(options);
+  managers.push(manager);
+  return manager;
+}
 
 const WORKFLOW = `digraph Mini {
   graph [goal="{{ inputs.task }}", max_node_visits=1]
@@ -43,21 +47,7 @@ const WORKFLOW = `digraph Mini {
   review -> exit [label="Approve"]
 }`;
 
-function makeRepo(files: Record<string, string> = {}, workflowSource = WORKFLOW): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-return-")));
-  roots.push(root);
-  const repo = join(root, "calc");
-  for (const [path, text] of Object.entries({ ".board/check.sh": "test -f good.txt\n", ".board/workflows/mini.dot": workflowSource, ...files })) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
-  return repo;
-}
+const REPO_FILES = { ".board/check.sh": "test -f good.txt\n", ".board/workflows/mini.dot": WORKFLOW };
 
 interface PromptRecord {
   nodeId: string;
@@ -116,14 +106,6 @@ function fakeExecutors(
   });
 }
 
-async function waitFor(check: () => boolean, ms = 20_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 15));
-  }
-}
-
 describe("return_to validation", () => {
   const validate = (source: string) => validateWorkflow(buildWorkflow(parseDot(source)));
   const base = (graph: string, nodes = `a [prompt="a"] b [prompt="b"]`) => `digraph T {
@@ -151,9 +133,9 @@ describe("return_to validation", () => {
 
 describe("returning a run with notes", () => {
   it("goes back to the first agent stage, continues the session with the notes in full, and runs checks and reviews again", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const rec = { prompts: [] as PromptRecord[], sessions: [] as { nodeId: string; resume: string | undefined; resumed: boolean; token: string }[] };
-    const manager = new RunManager({
+    const manager = createManager({
       repo,
       executors: fakeExecutors(rec, { implement: (call, cwd) => writeFileSync(join(cwd, "good.txt"), `good ${call}\n`) }),
     });
@@ -203,9 +185,9 @@ describe("returning a run with notes", () => {
   });
 
   it("gives a new session the notes with the summary when the thread session is gone", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const rec = { prompts: [] as PromptRecord[], sessions: [] as { nodeId: string; resume: string | undefined; resumed: boolean; token: string }[] };
-    const manager = new RunManager({
+    const manager = createManager({
       repo,
       executors: fakeExecutors(rec, {
           sessionFound: false,
@@ -242,9 +224,9 @@ describe("returning a run with notes", () => {
       checks -> rework [condition="outcome=failed"]
       rework -> checks
     }`;
-    const repo = makeRepo({}, source);
+    const repo = makeRepo({ ...REPO_FILES, ".board/workflows/mini.dot": source });
     const rec = { prompts: [] as PromptRecord[], sessions: [] as { nodeId: string; resume: string | undefined; resumed: boolean; token: string }[] };
-    const manager = new RunManager({
+    const manager = createManager({
       repo,
       executors: fakeExecutors(rec, { implement: (_call, cwd) => writeFileSync(join(cwd, "good.txt"), "good\n") }),
     });
@@ -268,9 +250,9 @@ describe("returning a run with notes", () => {
   });
 
   it("refuses active, delivered and worktree-gone runs with what to do instead, and empty notes", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const rec = { prompts: [] as PromptRecord[], sessions: [] as { nodeId: string; resume: string | undefined; resumed: boolean; token: string }[] };
-    const manager = new RunManager({
+    const manager = createManager({
       repo,
       executors: fakeExecutors(rec, { implement: (_call, cwd) => writeFileSync(join(cwd, "good.txt"), "good\n") }),
     });
@@ -301,9 +283,9 @@ describe("returning a run with notes", () => {
   });
 
   it("refuses another action while a return is in progress", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const rec = { prompts: [] as PromptRecord[], sessions: [] as { nodeId: string; resume: string | undefined; resumed: boolean; token: string }[] };
-    const manager = new RunManager({
+    const manager = createManager({
       repo,
       executors: fakeExecutors(rec, { implement: (_call, cwd) => writeFileSync(join(cwd, "good.txt"), "good\n") }),
     });
@@ -329,9 +311,9 @@ describe("returning a run with notes", () => {
   });
 
   it("refuses to return while a failed update left a merge in progress", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const rec = { prompts: [] as PromptRecord[], sessions: [] as { nodeId: string; resume: string | undefined; resumed: boolean; token: string }[] };
-    const manager = new RunManager({
+    const manager = createManager({
       repo,
       executors: fakeExecutors(rec, { implement: (_call, cwd) => writeFileSync(join(cwd, "good.txt"), "good\n") }),
     });
@@ -355,9 +337,9 @@ describe("returning a run with notes", () => {
   });
 
   it("commits changes made in the worktree by hand first and does not lose them", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const rec = { prompts: [] as PromptRecord[], sessions: [] as { nodeId: string; resume: string | undefined; resumed: boolean; token: string }[] };
-    const manager = new RunManager({
+    const manager = createManager({
       repo,
       executors: fakeExecutors(rec, { implement: (_call, cwd) => writeFileSync(join(cwd, "good.txt"), "from agent\n") }),
     });
@@ -379,9 +361,9 @@ describe("returning a run with notes", () => {
   });
 
   it("can be returned more than once, shows each return with its notes, and returns again after a failure with earlier commits kept", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const rec = { prompts: [] as PromptRecord[], sessions: [] as { nodeId: string; resume: string | undefined; resumed: boolean; token: string }[] };
-    const manager = new RunManager({
+    const manager = createManager({
       repo,
       executors: fakeExecutors(rec, {
           implement: (call, cwd) => {

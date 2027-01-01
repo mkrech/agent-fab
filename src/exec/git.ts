@@ -1,37 +1,35 @@
 // git helpers: worktrees per run, checkpoints, diffstat, merge. All calls without a shell (execFile).
 
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { DiffStat } from "../engine/types.ts";
-import { sandboxGitConfig, type Sandbox, type SandboxGitPaths } from "./sandbox.ts";
+import { type TakeCommitsOptions, takeCommits } from "./box-git.ts";
+import { GitError, NO_HOOKS, NO_PROGRAMS, git, gitInSandbox, gitInSandboxTry, parseConfigList } from "./git-run.ts";
+import type { Sandbox } from "./sandbox.ts";
+
+export { GitError, git };
+export { repoDriverBlocker } from "./git-drivers.ts";
 
 const execFileAsync = promisify(execFile);
 
-/** agent-fab's own commits and tags run no hook, not from .git/hooks nor from core.hooksPath */
-const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
-
-/** Git settings for git commands agent-fab starts inside a sandbox (no automatic clean-up) */
-const SANDBOX_GIT = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
-
 /**
  * Where git of a run runs. For none (`sandboxed: false`), commands affecting the worktree run on
- * the host in it, as before. For a sandboxed run, worktree commands run in its sandbox and host
- * git works only in the main repo, on the run's branch (`run/<id>`).
+ * the host in it, as before. For a sandboxed run they run in its box, whose repo is a clone of its
+ * own, and host git works only in the main repo, on the run's branch (`run/<id>`). commitAll takes
+ * the new commits out of the box, so everything that only reads the branch needs no box.
  */
-export interface GitTarget {
+export interface GitTarget extends TakeCommitsOptions {
   /** Main repo (host) */
   repo: string;
-  /** The run's worktree on the host (never a host git cwd when sandboxed) */
+  /** The run's worktree on the host; empty for a sandboxed run, whose files are in its box */
   worktree: string;
   /** The run's branch in the main repo, e.g. run/<id> */
   branch: string;
-  /** The run's id, used for commits agent-fab makes before a diff or merge */
-  id: string;
   /** Any provider but none */
   sandboxed: boolean;
-  /** The run's open sandbox; required when sandboxed for commands that touch the worktree */
+  /** The run's open sandbox; required when sandboxed for commands that touch the run's files */
   sandbox?: Sandbox;
 }
 
@@ -40,133 +38,38 @@ type Worktree = string | GitTarget;
 
 function asTarget(target: Worktree): GitTarget {
   if (typeof target !== "string") return target;
-  return { repo: target, worktree: target, branch: "", id: "", sandboxed: false };
+  return { repo: target, worktree: target, branch: "", sandboxed: false };
 }
 
 function requireSandbox(target: GitTarget): Sandbox {
-  if (!target.sandbox) throw new GitError(`git for run ${target.id} needs its open sandbox`);
+  if (!target.sandbox) throw new GitError(`git for ${target.branch} needs its open sandbox`);
   return target.sandbox;
 }
 
-function gitFailure(args: readonly string[], result: { stderr: string; stdout: string; code: number | null; error?: Error }): GitError {
-  const why = (result.stderr || result.stdout || result.error?.message || "").trim() || `exit ${result.code ?? "?"}`;
-  return new GitError(`git ${args.join(" ")}: ${why}`);
-}
-
-interface SandboxGitResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  error?: Error;
-}
-
-const MAX_GIT_OUTPUT = 32 * 1024 * 1024;
-
-/** Run git in a sandbox with no automatic clean-up, collecting its output */
-function spawnGitInSandbox(sandbox: Sandbox, args: string[]): Promise<SandboxGitResult> {
-  return new Promise((resolveRun) => {
-    const proc = sandbox.spawn("git", args, { stdin: "none", env: sandboxGitConfig() });
-    let stdout = "";
-    let stderr = "";
-    let tooLarge = false;
-    const add = (current: string, chunk: Buffer | string): string => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString();
-      if (current.length + text.length > MAX_GIT_OUTPUT) tooLarge = true;
-      return current.length >= MAX_GIT_OUTPUT ? current : current + text.slice(0, MAX_GIT_OUTPUT - current.length);
-    };
-    proc.stdout.on("data", (chunk: Buffer | string) => {
-      stdout = add(stdout, chunk);
-    });
-    proc.stderr.on("data", (chunk: Buffer | string) => {
-      stderr = add(stderr, chunk);
-    });
-    void proc.exit.then(({ code, error }) => {
-      if (tooLarge) {
-        resolveRun({ code: code ?? 1, stdout, stderr: "git output exceeds 32 MB", ...(error ? { error } : {}) });
-      } else {
-        resolveRun({ code, stdout, stderr, ...(error ? { error } : {}) });
-      }
-    });
-  });
-}
-
-/** Run git inside a sandbox; throws GitError on a non-zero exit */
-export async function gitInSandbox(sandbox: Sandbox, args: string[]): Promise<string> {
-  const full = [...SANDBOX_GIT, ...args];
-  const result = await spawnGitInSandbox(sandbox, full);
-  if (result.code !== 0 || result.error) throw gitFailure(args, result);
-  return result.stdout;
+/** Run git in the run's files: in the worktree on the host, or in its box */
+function gitInFiles(target: GitTarget, args: string[]): Promise<string> {
+  return target.sandboxed ? gitInSandbox(requireSandbox(target), args) : git(target.worktree, args);
 }
 
 /**
- * Stage everything a checkpoint should commit inside a sandbox, without tripping over non-regular
- * bubblewrap mount points (.bashrc, .gitconfig, …) on Linux. `git add -A --ignore-errors` still
- * exits non-zero when it skips such a file on Linux, so tracked changes/deletions go through
- * `add -u` and untracked regular files/symlinks through `ls-files --others` (which ignores
- * non-regular entries) and an explicit path list. Genuine add errors still fail.
+ * Only the run's branch leaves the box, but an agent may have switched to a branch of its own, or to
+ * none: go back to the run's branch, with what was committed there. Refuses when that would leave
+ * out commits of either.
  */
-async function stageAllInSandbox(sandbox: Sandbox): Promise<void> {
-  await gitInSandbox(sandbox, ["add", "-u"]);
-  const listing = await gitInSandbox(sandbox, ["ls-files", "-z", "--others", "--exclude-standard"]);
-  const paths = listing.split("\0").filter((path) => path !== "");
-  for (let i = 0; i < paths.length; i += 500) {
-    await gitInSandbox(sandbox, ["--literal-pathspecs", "add", "--", ...paths.slice(i, i + 500)]);
+async function backToBranch(target: GitTarget): Promise<void> {
+  const sandbox = requireSandbox(target);
+  const ref = `refs/heads/${target.branch}`;
+  const at = (await gitInSandboxTry(sandbox, ["symbolic-ref", "-q", "HEAD"])).stdout.trim();
+  if (at === ref) return;
+  const isIn = async (commit: string, other: string) => (await gitInSandboxTry(sandbox, ["merge-base", "--is-ancestor", commit, other])).code === 0;
+  if (await isIn(ref, "HEAD")) await gitInSandbox(sandbox, ["checkout", "-q", "--no-track", "-B", target.branch]);
+  else if (await isIn("HEAD", ref)) await gitInSandbox(sandbox, ["checkout", "-q", target.branch, "--"]);
+  else {
+    throw new GitError(
+      `The run's box is on ${at.replace("refs/heads/", "") || "no branch"}, and that has parted from ${target.branch}: ` +
+        `nothing was committed, and only ${target.branch} can be merged`,
+    );
   }
-}
-
-async function gitInSandboxTry(sandbox: Sandbox, args: string[]): Promise<SandboxGitResult> {
-  return spawnGitInSandbox(sandbox, [...SANDBOX_GIT, ...args]);
-}
-
-/** The git dir of a linked worktree, read from its .git file without running git there */
-function linkedWorktreeGitDir(worktree: string): string | undefined {
-  const pointer = join(worktree, ".git");
-  let st: ReturnType<typeof lstatSync>;
-  try {
-    st = lstatSync(pointer);
-  } catch {
-    return undefined;
-  }
-  if (st.isSymbolicLink()) return undefined;
-  if (st.isDirectory()) return pointer;
-  if (!st.isFile()) return undefined;
-  try {
-    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(pointer, "utf8"));
-    return m ? resolve(worktree, m[1]!) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The main checkout root of a repo, also when repo itself is a linked worktree */
-function mainWorktreeOf(repo: string, commonDir: string): string | undefined {
-  try {
-    const listing = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repo, encoding: "utf8" });
-    for (const line of listing.split("\n")) {
-      if (line.startsWith("worktree ")) return resolve(line.slice("worktree ".length).trim());
-    }
-  } catch {
-    // fall through to the common git directory
-  }
-  return basename(commonDir) === ".git" ? dirname(commonDir) : undefined;
-}
-
-/**
- * The paths in the main repo's .git a sandboxed run may write to: objects, refs/heads/run,
- * logs/refs/heads/run and its own directory under worktrees/, but there not gitdir, commondir or
- * config.worktree; the worktree's .git file stays read-only.
- */
-export function sandboxGitPaths(repo: string, worktree: string): SandboxGitPaths {
-  const raw = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: repo, encoding: "utf8" }).trim();
-  const dir = resolve(repo, raw);
-  const mainWorktree = mainWorktreeOf(repo, dir);
-  const worktreeGitDir = linkedWorktreeGitDir(worktree) ?? join(dir, "worktrees", basename(worktree));
-  return {
-    dir,
-    ...(mainWorktree ? { mainWorktree } : {}),
-    write: [join(dir, "objects"), join(dir, "refs", "heads", "run"), join(dir, "logs", "refs", "heads", "run"), worktreeGitDir],
-    readOnly: [join(worktreeGitDir, "gitdir"), join(worktreeGitDir, "commondir"), join(worktreeGitDir, "config.worktree"), join(worktree, ".git")],
-  };
 }
 
 /** Why a repo cannot use a sandbox provider (undefined: it can): reftable stores all branches together */
@@ -184,6 +87,16 @@ export async function reftableBlocker(repo: string): Promise<string | undefined>
   );
 }
 
+/** Why a repo cannot use a sandbox provider (undefined: it can): the clone in a box needs the whole history */
+export async function shallowBlocker(repo: string): Promise<string | undefined> {
+  const shallow = await git(repo, ["rev-parse", "--is-shallow-repository"]).catch(() => "");
+  if (shallow.trim() !== "true") return undefined;
+  return (
+    "The repo is a shallow clone, whose cut-off history cannot go into a sandbox. " +
+    'Fetch the rest with git fetch --unshallow, or set "sandbox": "none" in .board/config.json, then restart the daemon.'
+  );
+}
+
 /** One configured git program that could run on the host: filter clean/smudge/process, merge driver, diff command/textconv or diff.external */
 export interface ConfiguredGitProgram {
   key: string;
@@ -196,11 +109,7 @@ export interface ConfiguredGitProgram {
 async function configuredGitPrograms(repo: string): Promise<ConfiguredGitProgram[]> {
   const { stdout } = await execFileAsync("git", ["config", "-z", "--list"], { cwd: repo, maxBuffer: 32 * 1024 * 1024 });
   const out: ConfiguredGitProgram[] = [];
-  for (const record of stdout.split("\0")) {
-    if (!record) continue;
-    const at = record.indexOf("\n");
-    const key = at === -1 ? record : record.slice(0, at);
-    const command = at === -1 ? "" : record.slice(at + 1);
+  for (const { key, value: command } of parseConfigList(stdout)) {
     const lower = key.toLowerCase();
     if (lower === "diff.external") {
       out.push({ key, name: "diff.external", command });
@@ -256,7 +165,7 @@ export async function sandboxFilterBlocker(repo: string, allowed: readonly strin
 
 /** Extra git config arguments for host commands when hooks must not run */
 function safetyConfig(safety: MergeSafetyOptions): string[] {
-  return safety.noHooks ? [...NO_HOOKS, "-c", "core.fsmonitor=false"] : [];
+  return safety.noHooks ? [...NO_PROGRAMS] : [];
 }
 
 /** Environment that disables git hooks for host git commands in a child process (e.g. a delivery push) */
@@ -268,23 +177,6 @@ export function noHooksEnv(): Record<string, string> {
     GIT_CONFIG_KEY_1: "core.fsmonitor",
     GIT_CONFIG_VALUE_1: "false",
   };
-}
-
-export class GitError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "GitError";
-  }
-}
-
-export async function git(cwd: string, args: string[]): Promise<string> {
-  try {
-    const { stdout } = await execFileAsync("git", args, { cwd, maxBuffer: 32 * 1024 * 1024 });
-    return stdout;
-  } catch (err) {
-    const e = err as { stderr?: string; message: string };
-    throw new GitError(`git ${args.join(" ")}: ${(e.stderr || e.message).trim()}`);
-  }
 }
 
 /** Oldest git that agent-fab supports: mergeConflicts needs `git merge-tree --write-tree` (2.38) */
@@ -337,8 +229,8 @@ export async function hasCommits(repo: string): Promise<boolean> {
 }
 
 /** No changes to tracked files; untracked files (e.g. .board/) do not interfere with a merge */
-export async function isClean(cwd: string): Promise<boolean> {
-  return (await git(cwd, ["status", "--porcelain", "--untracked-files=no"])).trim() === "";
+export async function isClean(cwd: string, safety: MergeSafetyOptions = {}): Promise<boolean> {
+  return (await git(cwd, [...safetyConfig(safety), "status", "--porcelain", "--untracked-files=no"])).trim() === "";
 }
 
 /**
@@ -347,6 +239,11 @@ export async function isClean(cwd: string): Promise<boolean> {
  */
 export function worktreePathFor(repo: string, runId: string, dir?: string): string {
   return join(dir ?? dirname(repo), `${basename(repo)}-run-${runId}`);
+}
+
+/** Make the branch of a run in a box: no checkout, and no hook of the person */
+export async function createRunBranch(repo: string, branch: string, base: string): Promise<void> {
+  await git(repo, [...NO_PROGRAMS, "branch", "--no-track", branch, `refs/heads/${base}`]);
 }
 
 export async function createWorktree(repo: string, path: string, branch: string, base: string, safety: MergeSafetyOptions = {}): Promise<void> {
@@ -360,54 +257,34 @@ export async function addDetachedWorktree(repo: string, path: string, ref: strin
 }
 
 /**
- * Commit all changes; false if there was nothing to commit. Inside a sandboxed run the commit is
- * made in its sandbox; a host command works in the worktree only for none.
+ * Commit all changes; false if there was nothing to commit. For a sandboxed run the commit is made in
+ * its box, and the run's new commits are taken out of it.
  */
 export async function commitAll(target: Worktree, message: string): Promise<boolean> {
   const t = asTarget(target);
-  const cwd = t.worktree;
   // a merge in progress (e.g. the update stopped at conflicts) is left alone: adding everything
   // would commit the conflict markers as a resolved merge; the stage resolving it commits it
-  if (await mergeInProgress(t)) return false;
-  const commitArgs = [...NO_HOOKS, "-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "commit", "-q", "-m", message];
-  if (t.sandboxed) {
-    const sandbox = requireSandbox(t);
-    await stageAllInSandbox(sandbox);
-    if ((await gitInSandbox(sandbox, ["diff", "--cached", "--name-only"])).trim() === "") return false;
-    await gitInSandbox(sandbox, commitArgs);
-    return true;
+  let committed = false;
+  if (!(await mergeInProgress(t))) {
+    if (t.sandboxed) await backToBranch(t);
+    await gitInFiles(t, ["add", "-A"]);
+    committed = (await gitInFiles(t, ["diff", "--cached", "--name-only"])).trim() !== "";
+    if (committed) await gitInFiles(t, [...NO_HOOKS, "-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "commit", "-q", "-m", message]);
   }
-  await git(cwd, ["add", "-A"]);
-  if ((await git(cwd, ["diff", "--cached", "--name-only"])).trim() === "") return false;
-  await git(cwd, commitArgs);
-  return true;
+  // also without a commit of its own: the run may have committed something itself
+  if (t.sandboxed) await takeCommits(requireSandbox(t), t.repo, t.branch, t);
+  return committed;
 }
 
-/** Is a merge in progress in the worktree (MERGE_HEAD exists)? */
+/** Is a merge in progress in the run's files (MERGE_HEAD exists)? */
 export async function mergeInProgress(target: Worktree): Promise<boolean> {
-  const t = asTarget(target);
-  if (t.sandboxed) {
-    const result = await gitInSandboxTry(requireSandbox(t), ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
-    return result.code === 0 && !result.error;
-  }
-  try {
-    await git(t.worktree, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
-    return true;
-  } catch {
-    return false;
-  }
+  return gitInFiles(asTarget(target), ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).then(() => true, () => false);
 }
 
-/** mergeInProgress synchronously (for checks the board makes before acting) */
-export function mergeInProgressSync(target: Worktree): boolean {
-  const t = asTarget(target);
-  if (t.sandboxed) {
-    // read the worktree's git dir without running git there: MERGE_HEAD exists while a merge is open
-    const gitDir = linkedWorktreeGitDir(t.worktree);
-    return gitDir !== undefined && existsSync(join(gitDir, "MERGE_HEAD"));
-  }
+/** mergeInProgress synchronously, in a worktree on the host (for checks the board makes before acting) */
+export function mergeInProgressSync(worktree: string): boolean {
   try {
-    execFileSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: t.worktree, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    execFileSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     return true;
   } catch {
     return false;
@@ -416,18 +293,19 @@ export function mergeInProgressSync(target: Worktree): boolean {
 
 /** Abort a merge in progress (a failed update): in the sandbox for a sandboxed run, else in the worktree */
 export async function abortMerge(target: Worktree): Promise<void> {
-  const t = asTarget(target);
-  if (t.sandboxed) {
-    await gitInSandbox(requireSandbox(t), [...NO_HOOKS, "merge", "--abort"]);
-    return;
-  }
-  await git(t.worktree, ["merge", "--abort"]);
+  await gitInFiles(asTarget(target), ["merge", "--abort"]);
 }
 
-/** Commit changes not committed yet inside a sandboxed run before a diff or merge needs them */
-async function commitPendingFor(target: GitTarget): Promise<void> {
-  if (!target.sandboxed) return;
-  await commitAll(target, `agent-fab(${target.id}): changes before diff or merge`);
+/**
+ * Is there something in the run's box that is not on its branch: changes, new files, a merge in
+ * progress, or another branch checked out? Changes inside a nested repo do not count, since no
+ * commit takes them.
+ */
+export async function hasOpenChanges(target: GitTarget): Promise<boolean> {
+  // without the lock that status may take, which a git command of the run would stumble over
+  const args = ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty"];
+  const status = (await gitInSandbox(requireSandbox(target), args)).trimEnd().split("\n");
+  return !status.includes(`# branch.head ${target.branch}`) || status.some((line) => !line.startsWith("# ")) || (await mergeInProgress(target));
 }
 
 export function parseShortstat(text: string): DiffStat {
@@ -448,13 +326,11 @@ export function splitPatch(text: string): { size: DiffStat; patch: string } {
 
 /**
  * Diff of the worktree (including uncommitted changes) against the base branch. For a sandboxed
- * run, changes not committed yet are committed in its sandbox first, unless `commitPending` is
- * false (the background size refresh, which must not race the run's own commits).
+ * run, only what is committed on its branch.
  */
-export async function diffStat(target: Worktree, base: string, options: { commitPending?: boolean } = {}): Promise<DiffStat> {
+export async function diffStat(target: Worktree, base: string): Promise<DiffStat> {
   const t = asTarget(target);
   if (t.sandboxed) {
-    if (options.commitPending !== false) await commitPendingFor(t);
     const mergeBase = (await git(t.repo, ["merge-base", base, t.branch])).trim();
     return parseShortstat(await git(t.repo, ["diff", "--shortstat", "--no-textconv", "--no-ext-diff", mergeBase, t.branch]));
   }
@@ -500,13 +376,12 @@ export function hasCommittedChangesSync(target: Worktree, base: string): boolean
 const FOR_APPLY = ["--binary", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /**
- * The changes of the worktree against the base branch, their --stat first. To read, or with forApply as
- * a patch that git apply takes (a changed binary file is in it in full, which nobody wants to read).
+ * The changes of the worktree against the base branch, their --stat first (for a sandboxed run, what is
+ * committed on its branch). To read, or with forApply as a patch that git apply takes (a changed binary file is in it in full, which nobody wants to read).
  */
 export async function diffText(target: Worktree, base: string, forApply = false): Promise<string> {
   const t = asTarget(target);
   if (t.sandboxed) {
-    await commitPendingFor(t);
     const mergeBase = (await git(t.repo, ["merge-base", base, t.branch])).trim();
     return git(t.repo, ["diff", "--stat", "--patch", "--no-color", "--no-ext-diff", "--no-textconv", ...(forApply ? FOR_APPLY : []), mergeBase, t.branch]);
   }
@@ -578,11 +453,11 @@ export class MergeConflictError extends GitError {
  * not overwrite them and abort; merge-tree does not see the working directory.
  * git overwrites ignored files (.gitignore, .git/info/exclude) without asking, so they do not count.
  */
-export async function untrackedCollisions(repo: string, base: string, branch: string, options: { noTextconv?: boolean } = {}): Promise<string[]> {
-  const untracked = new Set(lines(await git(repo, ["ls-files", "--others", "--exclude-standard"])));
+export async function untrackedCollisions(repo: string, base: string, branch: string, safety: MergeSafetyOptions = {}): Promise<string[]> {
+  const untracked = new Set(lines(await git(repo, [...safetyConfig(safety), "ls-files", "--others", "--exclude-standard"])));
   if (untracked.size === 0) return [];
   const added = lines(
-    await git(repo, ["diff", "--name-only", "--no-renames", "--diff-filter=A", ...(options.noTextconv ? ["--no-textconv", "--no-ext-diff"] : []), base, branch]),
+    await git(repo, ["diff", "--name-only", "--no-renames", "--diff-filter=A", ...(safety.sandboxed ? ["--no-textconv", "--no-ext-diff"] : []), base, branch]),
   );
   return added.filter((f) => untracked.has(f));
 }
@@ -613,8 +488,8 @@ export interface MergeSafetyOptions {
 export async function mergeRun(repo: string, branch: string, base: string, message: string, safety: MergeSafetyOptions = {}): Promise<void> {
   const head = await currentBranch(repo);
   if (head !== base) throw new GitError(`"${head}" is checked out in the repo, not the base branch "${base}"`);
-  if (!(await isClean(repo))) throw new GitError("The repo has uncommitted changes to tracked files; please commit or stash them first");
-  const collisions = await untrackedCollisions(repo, base, branch, { noTextconv: safety.sandboxed === true });
+  if (!(await isClean(repo, safety))) throw new GitError("The repo has uncommitted changes to tracked files; please commit or stash them first");
+  const collisions = await untrackedCollisions(repo, base, branch, safety);
   if (collisions.length > 0) throw new UntrackedCollisionError(collisions);
   const conflicts = await mergeConflicts(repo, base, branch);
   if (conflicts.length > 0) throw new MergeConflictError(branch, base, conflicts);
@@ -694,9 +569,7 @@ export async function branchExists(repo: string, name: string): Promise<boolean>
 }
 
 export async function headCommit(target: Worktree): Promise<string> {
-  const t = asTarget(target);
-  if (t.sandboxed) return (await gitInSandbox(requireSandbox(t), ["rev-parse", "HEAD"])).trim();
-  return (await git(t.worktree, ["rev-parse", "HEAD"])).trim();
+  return (await gitInFiles(asTarget(target), ["rev-parse", "HEAD"])).trim();
 }
 
 /**
@@ -707,7 +580,7 @@ export async function tagHead(target: Worktree, name: string, message: string): 
   const t = asTarget(target);
   if (t.sandboxed) {
     const commit = (await git(t.repo, ["rev-parse", `refs/heads/${t.branch}^{commit}`])).trim();
-    await git(t.repo, [...NO_HOOKS, "-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "tag", "-a", name, "-m", message, commit]);
+    await git(t.repo, [...NO_PROGRAMS, "-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "tag", "-a", name, "-m", message, commit]);
     return commit;
   }
   await git(t.worktree, [...NO_HOOKS, "-c", "user.name=agent-fab", "-c", "user.email=agent-fab@localhost", "tag", "-a", name, "-m", message]);

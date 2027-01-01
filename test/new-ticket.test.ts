@@ -1,52 +1,24 @@
 // Creating backlog tickets on the board (key n): the file, its number, the commit, the dialog.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, describe, it } from "node:test";
-import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
 import { Backlog, loadTickets, parseTicket } from "../src/board/backlog.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { DEFAULT_FEATURE, createTicket, featureSlug, nextNumber, parseBlockers, splitList, ticketFeatures, ticketMarkdown, titleSlug } from "../src/board/new-ticket.ts";
 import { BoardApp } from "../src/tui/app.ts";
 import { NewTicketDialog, type NewTicketRequest } from "../src/tui/dialogs.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-const strip = (lines: readonly string[]) => lines.map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
+import { git, makeRepo, strip, waitFor, withEnv } from "./helpers.ts";
 
 /** The test's git identities come from the test repo, not from a sandbox's GIT_AUTHOR_* variables */
-async function withRepoAuthor<T>(fn: () => Promise<T>): Promise<T> {
-  const names = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"];
-  const saved = new Map(names.map((name) => [name, process.env[name]]));
-  for (const name of names) delete process.env[name];
-  try {
-    return await fn();
-  } finally {
-    for (const [name, value] of saved) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
-}
+const withRepoAuthor = <T>(fn: () => Promise<T>) =>
+  withEnv({ GIT_AUTHOR_NAME: undefined, GIT_AUTHOR_EMAIL: undefined, GIT_COMMITTER_NAME: undefined, GIT_COMMITTER_EMAIL: undefined }, fn);
 
 function repo(files: Record<string, string> = {}): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-new-ticket-")));
-  roots.push(root);
-  git(root, "init", "-q", "-b", "main");
+  const root = makeRepo({ "README.md": "x\n", ...files });
   git(root, "config", "user.email", "me@example.com");
   git(root, "config", "user.name", "Me");
-  for (const [path, text] of Object.entries({ "README.md": "x\n", ...files })) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-  git(root, "add", "-A");
-  git(root, "commit", "-qm", "init");
   return root;
 }
 
@@ -212,8 +184,7 @@ describe("n on the board", () => {
     assert.match(strip(app.render(160)), /New ticket[\s\S]*Feature\s+web/);
     for (const ch of "Dark mode") app.handleInput(ch);
     for (let i = 0; i < 5; i++) app.handleInput("\r"); // through the fields, create on Feature
-    const start = Date.now();
-    while (!backlog.get("web/02") && Date.now() - start < 5000) await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => backlog.get("web/02") !== undefined, 5_000);
     const screen = strip(app.render(160));
     assert.doesNotMatch(screen, /New ticket/, "the dialog closed");
     assert.match(screen, /Ticket web\/02 created and committed/);

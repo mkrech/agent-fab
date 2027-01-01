@@ -1,17 +1,16 @@
 // The opencode plugin against real control servers, loaded with a stand-in for opencode's context.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { existsSync, readdirSync } from "node:fs";
 import plugin, { type OpencodeContext, type OpencodeTool, type PermissionEvaluation, type PermissionRequest } from "../opencode-plugin/server.ts";
 import { RunManager } from "../src/board/manager.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { tempDir, withEnv } from "./helpers.ts";
 
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-oc-")));
+const root = tempDir("agent-fab-oc-");
 const sockets = join(root, "sockets");
 const servers: ControlServer[] = [];
 const savedSocketDir = process.env.AGENT_FAB_SOCKET_DIR;
@@ -83,19 +82,9 @@ async function load(env: Record<string, string> = {}, options?: Record<string, u
       },
     },
   };
-  const saved = { agent: process.env.AGENT_FAB, old: process.env.PI_FAB };
-  if (env.AGENT_FAB) process.env.AGENT_FAB = env.AGENT_FAB;
-  else delete process.env.AGENT_FAB;
-  if (env.PI_FAB) process.env.PI_FAB = env.PI_FAB;
-  else delete process.env.PI_FAB;
-  try {
+  await withEnv({ AGENT_FAB: env.AGENT_FAB || undefined, PI_FAB: env.PI_FAB || undefined }, async () => {
     await plugin.setup(ctx);
-  } finally {
-    if (saved.agent === undefined) delete process.env.AGENT_FAB;
-    else process.env.AGENT_FAB = saved.agent;
-    if (saved.old === undefined) delete process.env.PI_FAB;
-    else process.env.PI_FAB = saved.old;
-  }
+  });
   return loaded;
 }
 
@@ -113,7 +102,6 @@ after(async () => {
   else process.env.AGENT_FAB_SOCKET_DIR = savedSocketDir;
   if (savedAutostart === undefined) delete process.env.AGENT_FAB_AUTOSTART;
   else process.env.AGENT_FAB_AUTOSTART = savedAutostart;
-  rmSync(root, { recursive: true, force: true });
 });
 
 describe("opencode plugin", () => {

@@ -3,7 +3,7 @@
 // in a block of their own at the end. Keys act on what the selected line shows, and the footer says
 // on what (listKeys).
 
-import { type AutoPass, emptyPass, meanTicketTime, passStats } from "../board/auto.ts";
+import { type AutoPass, emptyPass, meanTicketTime, passStats, retryText } from "../board/auto.ts";
 import { isDone } from "../board/backlog.ts";
 import { deliveryStateBlocker, errorWithResumeHint, inDelivery, inUpdate, prUrlOf, resumableStatus } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
@@ -37,7 +37,7 @@ export function passSummary(p: AutoPass, now: number, usage = true): string {
   const mean = (ms !== undefined ? ` · ⌀ ${formatDuration(ms)}` : "") + used;
   switch (p.status) {
     case "running": {
-      const wait = p.retry ? c.orange(` · waiting after a model error: ${p.retry.error} · next try ${clock(p.retry.at)}`) : "";
+      const wait = p.retry ? c.orange(` · ${retryText(p.retry)} · next try ${clock(p.retry.at)}`) : "";
       return c.cyan(`⟳ autopilot ${p.id} · ${n} of ${p.maxTickets} merged${mean} · ${timeLeft(p, now)}`) + wait;
     }
     case "finished":
@@ -198,23 +198,24 @@ export function runKeys(run: RunState, delivered = false): string[] {
   const versions = (run.versions?.length ?? 0) > 0;
   const pr = prUrlOf(run) !== undefined;
   const p = deliveryStateBlocker(run) === undefined && run.diff?.files !== 0 ? ["p PR"] : [];
+  const shell = run.box && !run.box.gone ? ["S shell"] : [];
   switch (run.status) {
     case "running":
-      return ["⏎ log", "o run", "s steer", "f finish", "b budget", `x cancel ${id}`];
+      return ["⏎ log", "o run", "s steer", "f finish", "b budget", ...shell, `x cancel ${id}`];
     case "waiting":
-      return ["a answer", "⏎ run", `x cancel ${id}`];
+      return ["a answer", "⏎ run", ...shell, `x cancel ${id}`];
     case "interrupted":
     case "cancelled":
-      return [`r resume ${id}`, ...(versions && !pr ? ["m merge"] : []), "⏎ run", `d discard ${id}`];
+      return [`r resume ${id}`, ...(versions && !pr ? ["m merge"] : []), "⏎ run", ...shell, `d discard ${id}`];
   }
-  if (delivered) return ["⏎ run", `d done ${id}`];
-  if (run.status === "failed" && inDelivery(run)) return [...(pr ? [] : ["m merge"]), ...p, ...(pr ? [] : ["R return"]), "⏎ run", `d discard ${id}`];
-  if (pr) return ["⏎ run", `d discard ${id}`];
-  if (run.status === "failed" && inUpdate(run)) return ["u update", "m merge", "R return", "⏎ run", `d discard ${id}`];
-  if (run.status === "failed" && resumableStatus(run)) return [`r resume ${id}`, ...(versions ? ["m merge"] : []), "R return", "⏎ run", "D diff", `d discard ${id}`];
-  if (run.status === "succeeded" && (run.baseStatus?.behind ?? 0) > 0) return ["u update", ...p, "R return", "D diff", `d discard ${id}`];
-  if (run.status === "succeeded") return ["m merge", ...p, "R return", "D diff", "⏎ run", `d discard ${id}`];
-  return [...(versions ? ["m merge"] : []), "R return", "⏎ run", "D diff", `d discard ${id}`];
+  if (delivered) return ["⏎ run", ...shell, `d done ${id}`];
+  if (run.status === "failed" && inDelivery(run)) return [...(pr ? [] : ["m merge"]), ...p, ...(pr ? [] : ["R return"]), "⏎ run", ...shell, `d discard ${id}`];
+  if (pr) return ["⏎ run", ...shell, `d discard ${id}`];
+  if (run.status === "failed" && inUpdate(run)) return ["u update", "m merge", "R return", "⏎ run", ...shell, `d discard ${id}`];
+  if (run.status === "failed" && resumableStatus(run)) return [`r resume ${id}`, ...(versions ? ["m merge"] : []), "R return", "⏎ run", "D diff", ...shell, `d discard ${id}`];
+  if (run.status === "succeeded" && (run.baseStatus?.behind ?? 0) > 0) return ["u update", ...p, "R return", "D diff", ...shell, `d discard ${id}`];
+  if (run.status === "succeeded") return ["m merge", ...p, "R return", "D diff", "⏎ run", ...shell, `d discard ${id}`];
+  return [...(versions ? ["m merge"] : []), "R return", "⏎ run", "D diff", ...shell, `d discard ${id}`];
 }
 
 /** The keys for a pass on its feature's head line; `runOnBoard`: its run is still on the list */

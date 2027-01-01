@@ -5,8 +5,7 @@
 // A real daemon on a git repo, fake pi.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
@@ -19,7 +18,7 @@ import { type Daemon, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git as gitAt, makeRepo, tempDir, waitFor } from "./helpers.ts";
 
 interface Ctx {
   hasUI: boolean;
@@ -59,13 +58,18 @@ const UPDATE_WORKFLOW = `digraph Update {
   merge_base -> exit [condition="outcome=succeeded"]
 }`;
 
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-board-actions-")));
+const root = tempDir("agent-fab-board-actions-");
 const sockets = join(root, "sockets");
-const repo = join(root, "app");
+const repo = makeRepo({
+  "README.md": "# app\n",
+  ".board/workflows/mini.dot": MINI_WORKFLOW,
+  ".board/workflows/lib/deliver-pr.dot": DELIVER_WORKFLOW,
+  ".board/workflows/lib/update.dot": UPDATE_WORKFLOW,
+});
 const workflow = join(repo, ".board", "workflows", "mini.dot");
 const tools: Record<string, Tool> = {};
 const saved = { socketDir: process.env.AGENT_FAB_SOCKET_DIR, autostart: process.env.AGENT_FAB_AUTOSTART };
-const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+const git = (...args: string[]) => gitAt(repo, ...args);
 let manager: RunManager;
 let daemon: Daemon;
 
@@ -98,14 +102,6 @@ const executors = (run: RunState): Executors => ({
   checkpoint: commitAll,
 });
 
-async function waitFor(check: () => boolean, ms = 15_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
-
 const status = (id: string) => manager.get(id)?.state.status;
 
 /** Start a run and wait until it succeeded (or, for "held …" runs, until its pi works) */
@@ -137,16 +133,6 @@ before(async () => {
   process.env.AGENT_FAB_SOCKET_DIR = sockets;
   process.env.AGENT_FAB_AUTOSTART = "0";
   extension({ on() {}, registerCommand() {}, registerTool: (t: Tool & { name: string }) => (tools[t.name] = t) } as never);
-  mkdirSync(join(repo, ".board", "workflows", "lib"), { recursive: true });
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "t@example.com");
-  git("config", "user.name", "t");
-  writeFileSync(join(repo, "README.md"), "# app\n");
-  writeFileSync(workflow, MINI_WORKFLOW);
-  writeFileSync(join(repo, ".board", "workflows", "lib", "deliver-pr.dot"), DELIVER_WORKFLOW);
-  writeFileSync(join(repo, ".board", "workflows", "lib", "update.dot"), UPDATE_WORKFLOW);
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
   manager = new RunManager({ repo, executors });
   daemon = await startDaemon({ repo, manager, socket: socketPath(repo, sockets), idleMs: 0, log: () => {} });
 });
@@ -158,7 +144,6 @@ after(async () => {
   else process.env.AGENT_FAB_SOCKET_DIR = saved.socketDir;
   if (saved.autostart === undefined) delete process.env.AGENT_FAB_AUTOSTART;
   else process.env.AGENT_FAB_AUTOSTART = saved.autostart;
-  rmSync(root, { recursive: true, force: true });
 });
 
 describe("board_merge", () => {

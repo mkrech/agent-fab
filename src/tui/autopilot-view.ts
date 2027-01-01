@@ -3,6 +3,7 @@
 
 import { type AutoAction, type AutoPass, type AutoStartOptions, emptyPass, formatPass, heldTickets } from "../board/auto.ts";
 import { featureId } from "../board/list-rows.ts";
+import { filesOf } from "../engine/state.ts";
 import type { RunState } from "../engine/types.ts";
 import { AutopilotDialog, ConfirmDialog } from "./dialogs.ts";
 import { openDetail } from "./detail-view.ts";
@@ -227,7 +228,7 @@ function confirmPass(host: BoardHost, pass: AutoPass, action: AutoAction, run?: 
     return;
   }
   const merged = pass.tickets.filter((t) => t.result === "merged").length;
-  const alsoRun = action === "discard" && run ? `Run ${run.id} (${run.title}, ${run.status}) goes too: its worktree ${run.worktree} and branch ${run.branch} are deleted. ` : "";
+  const alsoRun = action === "discard" && run ? `Run ${run.id} (${run.title}, ${run.status}) goes too: its ${filesOf(run)} and branch ${run.branch} are deleted. ` : "";
   const what: Record<typeof action, [string, string, string]> = {
     stop: ["Stop autopilot", `Stop pass ${pass.id} over ${pass.feature}? Its active run is cancelled and stays on the board; r resumes the pass later.`, "stopped"],
     resume: ["Resume autopilot", `Resume pass ${pass.id} over ${pass.feature}${pass.reason ? ` (${pass.reason})` : ""}?`, "resumed"],

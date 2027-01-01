@@ -3,8 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { parseDot } from "../src/dot/parse.ts";
@@ -15,6 +14,7 @@ import { createLocalExecutors, pickBackend } from "../src/exec/local.ts";
 import { agentOf, buildWorkflow } from "../src/workflow/model.ts";
 import { describeModel, modelKey, workflowModels } from "../src/workflow/models.ts";
 import { type Diagnostic, validateAgents, validateWorkflow } from "../src/workflow/validate.ts";
+import { tempDir } from "./helpers.ts";
 
 const build = (source: string) => buildWorkflow(parseDot(source));
 const messages = (ds: Diagnostic[], level: Diagnostic["level"]) => ds.filter((d) => d.level === level).map((d) => d.message);
@@ -142,7 +142,7 @@ describe("models per agent", () => {
 
 describe("agent-fab check", () => {
   it("reports an agent agent-fab does not have", () => {
-    const dir = mkdtempSync(join(tmpdir(), "agent-fab-check-"));
+    const dir = tempDir("agent-fab-check-");
     const file = join(dir, "w.dot");
     writeFileSync(file, `digraph W { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=kiro] start -> a -> exit }`);
     const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
@@ -152,7 +152,7 @@ describe("agent-fab check", () => {
   });
 
   it("accepts agent=claude on a node and on the graph", () => {
-    const dir = mkdtempSync(join(tmpdir(), "agent-fab-check-"));
+    const dir = tempDir("agent-fab-check-");
     const file = join(dir, "claude.dot");
     writeFileSync(file, `digraph W { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a", agent=claude] start -> a -> exit }`);
     const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
@@ -162,7 +162,7 @@ describe("agent-fab check", () => {
   });
 
   it("reports a return_to that is no agent stage", () => {
-    const dir = mkdtempSync(join(tmpdir(), "agent-fab-check-"));
+    const dir = tempDir("agent-fab-check-");
     const file = join(dir, "w.dot");
     writeFileSync(file, `digraph W { graph [return_to=checks] start [shape=Mdiamond] exit [shape=Msquare] a [prompt="a"] checks [script="true"] start -> a -> checks -> exit }`);
     const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");

@@ -1,0 +1,50 @@
+// Audit Claude Ticket: the bundled audit-ticket with Claude Code (opus) for the review. The repo's own agent
+// goes through the spec point by point; Claude tries to prove its verdicts wrong. For features where a wrong
+// "holds" is expensive, such as security. A ticket asks for it with a line
+//   **Workflow:** audit-claude-ticket
+//
+// Uses the prompts and scripts of the bundled workflow, which are in this repo. Needs the adapter and a
+// login, see docs/claude-code.md; what the review reads goes to Anthropic.
+
+digraph AuditClaudeTicket {
+    graph [goal="Audit the feature of the ticket {{ inputs.ticket }} against its spec", max_node_visits=6]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    // without a spec there is nothing to compare with: fail before an agent starts
+    spec [label="Find the spec", timeout="1m", shape=parallelogram, script="@../../examples/workflows/scripts/ticket/find-spec.sh"]
+
+    subgraph cluster_audit {
+        label = "Audit"
+        node [thread_id="inspect", fidelity="full", reasoning_effort="high"]
+
+        inspect [label="Audit", timeout="90m", prompt="@../../examples/workflows/prompts/ticket/feature-audit.md"]
+        fix     [label="Fix", timeout="30m", prompt="The check of the audit failed, see the output above. Fix what it names in the audit and its tickets. A point that was left out is tried like the others, not just given a verdict."]
+    }
+
+    points [label="Check points", timeout="5m", shape=parallelogram, script="@../../examples/workflows/scripts/ticket/check-audit.sh"]
+
+    // Own session: tries the points itself instead of judging the text
+    review [label="Review", agent="claude", model="opus", timeout="60m", reasoning_effort="high", output_schema="routing", prompt="@../../examples/workflows/prompts/ticket/feature-audit-review.md"]
+
+    again   [label="Next audit", timeout="1m", shape=parallelogram, script="@../../examples/workflows/scripts/ticket/next-audit.sh"]
+    resolve [label="Resolve ticket", shape=parallelogram, script="@../../examples/workflows/scripts/ticket/resolve.sh"]
+
+    start -> spec
+    spec -> inspect [condition="outcome=succeeded"]
+    inspect -> points
+    points -> review [condition="outcome=succeeded"]
+    points -> fix
+    fix -> points
+
+    // a review that changed files itself: check and review them like any other change
+    review -> points  [condition="preferred_label!=Changes && internal.stage_changed", weight=2]
+    // no verdict (timeout, no routing JSON): review again
+    review -> review  [condition="outcome=failed && !preferred_label"]
+    review -> again   [label="Approve"]
+    review -> inspect [label="Changes", weight=1]
+
+    again -> resolve [condition="outcome=succeeded"]
+    resolve -> exit  [condition="outcome=succeeded"]
+}

@@ -2,11 +2,9 @@
 // lib/update.dot, its scripts, the manager's rules, real git with conflicts, fake pi.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, LlmSessionOptions, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
@@ -14,13 +12,7 @@ import { runShell } from "../src/exec/local.ts";
 import { runKeys } from "../src/tui/list-view.ts";
 import { statusLine } from "../src/tui/run-status.ts";
 import { loadRunWorkflow, loadWorkflowFile } from "../src/workflow/load.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+import { git, makeRepo, strip, waitFor } from "./helpers.ts";
 
 /** calc.py with an operation table, as in the calculator the tickets built */
 const CALC = 'OPS = {\n    "add": lambda a, b: a + b,\n}\n';
@@ -39,21 +31,7 @@ const WORKFLOW = `digraph Mini {
   checks -> implement
 }`;
 
-function makeRepo(): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-update-")));
-  roots.push(root);
-  const repo = join(root, "calc");
-  mkdirSync(join(repo, ".board", "workflows"), { recursive: true });
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  writeFileSync(join(repo, "calc.py"), CALC);
-  writeFileSync(join(repo, ".board", "check.sh"), CHECK);
-  writeFileSync(join(repo, ".board", "workflows", "mini.dot"), WORKFLOW);
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
-  return repo;
-}
+const REPO_FILES = { "calc.py": CALC, ".board/check.sh": CHECK, ".board/workflows/mini.dot": WORKFLOW };
 
 /**
  * Fake pi: "implement" adds the run's operation (task "multiply" → a * b) and records it in
@@ -86,7 +64,7 @@ function fakePi(prompts: string[], options: { resolve?: "combine" | "leave-marke
             }
             git(o.cwd, "add", "-A");
             // commit as the prompt asks; check-resolved.sh would commit it too
-            git(o.cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-edit");
+            git(o.cwd, "commit", "-q", "--no-edit");
             return { text: "Kept both entries of the table.", aborted: false };
           }
           if (node === "review") return { text: 'Both operations work. {"outcome": "succeeded", "preferred_next_label": "Approve"}', aborted: false };
@@ -103,17 +81,9 @@ function fakePi(prompts: string[], options: { resolve?: "combine" | "leave-marke
   });
 }
 
-async function waitFor(check: () => boolean, ms = 20_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 20));
-  }
-}
-
 /** Two runs started from the same main, both editing calc.py's table; the first one merged */
 async function twoRunsFirstMerged(options: { resolve?: "combine" | "leave-markers" } = {}) {
-  const repo = makeRepo();
+  const repo = makeRepo(REPO_FILES);
   const prompts: string[] = [];
   const manager = new RunManager({ repo, executors: fakePi(prompts, options) });
   const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
@@ -187,7 +157,7 @@ describe("updating a run with its base branch", () => {
   });
 
   it("without a conflict, u merges in the base and runs checks and review, no resolve", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const prompts: string[] = [];
     const manager = new RunManager({ repo, executors: fakePi(prompts) });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
@@ -253,7 +223,7 @@ describe("scripts/update", () => {
   }
 
   function branchRepo(): string {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     git(repo, "checkout", "-q", "-b", "run/x");
     writeFileSync(join(repo, "calc.py"), withOp(CALC, "subtract", "a - b"));
     git(repo, "commit", "-qam", "run");

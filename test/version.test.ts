@@ -2,25 +2,14 @@
 // writing the commit into a build, and comparing them between the board/commands and a daemon.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { VERSION, buildCommit, formatVersion, readVersionFrom, sourceCommit, versionsCompatible } from "../src/version.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git, makeRepo, tempDir } from "./helpers.ts";
 
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-
-function temp(prefix = "agent-fab-version-"): string {
-  const d = realpathSync(mkdtempSync(join(SHORT_TMP, prefix)));
-  roots.push(d);
-  return d;
-}
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const temp = () => tempDir("agent-fab-version-");
 
 function packageDir(version = "0.19.1"): string {
   const dir = temp();
@@ -29,13 +18,7 @@ function packageDir(version = "0.19.1"): string {
 }
 
 function repo(version = "0.19.1"): string {
-  const dir = packageDir(version);
-  git(dir, "init", "-q", "-b", "main");
-  git(dir, "config", "user.email", "t@t");
-  git(dir, "config", "user.name", "t");
-  git(dir, "add", "-A");
-  git(dir, "commit", "-qm", "init");
-  return dir;
+  return makeRepo({ "package.json": JSON.stringify({ name: "agent-fab", version }) });
 }
 
 const head = (dir: string) => git(dir, "rev-parse", "--short=7", "HEAD");
@@ -133,8 +116,8 @@ describe("running from the sources", () => {
   const repoRoot = resolve(import.meta.dirname, "..");
 
   it("uses the checked-out commit, and a missing git does not stop agent-fab", () => {
-    const hash = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
-    const dirty = execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: repoRoot, encoding: "utf8" }).trim() !== "";
+    const hash = git(repoRoot, "rev-parse", "--short=7", "HEAD");
+    const dirty = git(repoRoot, "status", "--porcelain", "--untracked-files=no") !== "";
     const expected = formatVersion(VERSION, `${hash}${dirty ? "+" : ""}`);
     const noRepo = temp();
     const version = spawnSync(process.execPath, [bin, "--version"], { cwd: noRepo, encoding: "utf8" });
