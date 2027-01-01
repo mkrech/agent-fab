@@ -86,7 +86,7 @@ export function statusLine(state: RunState, now: number): string {
     case "cancelled":
       return c.gray("■ cancelled") + (state.versions?.length ? c.gray(` · v${state.versions.at(-1)!.n} mergeable`) : "");
     case "interrupted":
-      return c.orange(`⚠ interrupted at ${state.currentNode ?? "?"}`);
+      return c.orange(`⚠ interrupted at ${state.currentNode ?? "?"}${state.lost && state.error ? `: ${state.error}` : ""}`);
   }
 }
 

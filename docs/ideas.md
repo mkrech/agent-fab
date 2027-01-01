@@ -403,6 +403,32 @@ Extensions:
 - **Generate a workflow from a description:** "workflow with research, two reviews and a gate before the merge"
 - **Workflow retro:** evaluate `.board/runs/<id>.json` and suggest changes (e.g. "checks needed 3 rounds, raise `max_node_visits`?")
 
+## Autopilot with steering
+
+Today the autopilot works through a feature's tickets as they were written at the start. Nobody looks at the whole until the audit at the end. In practice the plan changes on the way: a trial shows that the next tickets have to be cut differently, two tickets turn out to be one, a gap shows up that the spec covers and no ticket does.
+
+Two modes, chosen when a pass starts:
+
+- **Fixed** (as today, the default): the tickets run as they are.
+- **Steered:** after each ticket, before the next one starts, an agent (the coach) compares the feature with its spec and adjusts the course. The person can steer, too: a message to the pass, such as "16 first, leave 18 out", reaches the coach before the next ticket, as `s` reaches an agent today.
+
+What the coach does after a ticket:
+
+- Check whether the ticket holds what it promises. If something serious is missing, the run goes back before others build on it.
+- Compare what is left with the spec: tickets that are outdated, double, too big or missing, their order and their workflow. It changes the tickets on the pass's collection branch and says why.
+- Write decisions and their reasons into a short notes file of the feature, so that the next round knows them.
+
+Rules:
+
+- `main` stays with the person: one merge at the end, with the changes to the plan as a list on top.
+- New work only when the spec asks for it. Everything else goes on a list of ideas; otherwise a feature never gets done.
+- The spec itself, dropping a ticket the spec needs, and costs that run away are for the person. Such a question is put aside, and tickets that do not depend on it go on.
+- The coach tries things out instead of retelling what a run says about itself, and it is not the model that built.
+
+Order: first the coach as a workflow of its own, like `audit-ticket`, whose proposals are looked at with `D` and taken with `m`; no new code. Only when they are good does the autopilot call it. Before that, try it on the history of a finished feature: would it have proposed what was done then?
+
+Close to it, and without a model: tell the person when a run is stuck (a stage silent for long, the same tests red twice, a third round of reviews, unusual costs), and a short report before the merge.
+
 ## Further ideas from the tests
 
 - **Resume runs after a restart** instead of marking them "interrupted" (reopen the pi session).

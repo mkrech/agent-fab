@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RunState } from "../src/engine/types.ts";
 import { renderBesideRun, renderDetail } from "../src/tui/detail-view.ts";
-import { stripTerminalSequences, visibleWidth } from "../src/tui/terminal-text.ts";
+import { visibleWidth } from "../src/tui/terminal-text.ts";
+import { strip } from "./helpers.ts";
 
 const stage = (nodeId: string, status = "succeeded", extra: object = {}) => ({ nodeId, label: nodeId, type: "agent", status, visit: 1, startedAt: 0, endedAt: 5000, ...extra });
 const run = (extra: object) => ({ id: "a", title: "02: Limits", status: "running", currentNode: "fix", history: [], context: {}, visits: {}, stats: { tokens: 0, cost: 0 }, createdAt: 0, updatedAt: 0, baseBranch: "main", ...extra }) as unknown as RunState;
@@ -12,7 +13,7 @@ const show = (state: RunState, width = 52, height = 24, unvisited: string[] = []
   const { lines, log } = renderBesideRun({ run: state, unvisited, now: 60_000 }, width, height);
   for (const l of lines) assert.equal(visibleWidth(l), width, l);
   assert.ok(lines.length <= height, `${lines.length} lines in ${height}`);
-  return { text: lines.map((l) => stripTerminalSequences(l).trimEnd()).join("\n"), lines: lines.length, log };
+  return { text: strip(lines), lines: lines.length, log };
 };
 
 describe("renderBesideRun", () => {
@@ -53,7 +54,7 @@ describe("renderBesideRun", () => {
       history: [stage("implement", "succeeded", { model: "prov/actual" }), stage("review", "succeeded")],
     });
     const detail = (i: number) =>
-      stripTerminalSequences(renderDetail({ run: state, stageIndex: i, scroll: 0, unvisited: [], now: 60_000 }, 160, 30).join("\n"));
+      strip(renderDetail({ run: state, stageIndex: i, scroll: 0, unvisited: [], now: 60_000 }, 160, 30).join("\n"));
     assert.match(detail(0), /Model\s+prov\/actual/);
     assert.doesNotMatch(detail(1), /Model/);
   });
@@ -72,7 +73,7 @@ describe("renderBesideRun", () => {
     assert.match(text, /DeepSeek-V4\.1-Flash-1214/);
     assert.match(text, /12k tok · \$0\.50/);
     assert.doesNotMatch(text, /my-lan-server/);
-    const details = stripTerminalSequences(
+    const details = strip(
       renderDetail({ run: run({ status: "succeeded", history: [stage("implement", "succeeded", { model: longModel })] }), stageIndex: 0, scroll: 0, unvisited: [], now: 60_000 }, 160, 30).join("\n"),
     );
     assert.ok(details.includes(longModel), "the full model stays in the stage's details");

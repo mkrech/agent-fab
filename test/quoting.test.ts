@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
 import { runShell } from "../src/exec/local.ts";
 import { loadWorkflowFile, loadWorkflowSource } from "../src/workflow/load.ts";
 import { placeholdersInShellQuotes, render, shellQuote } from "../src/workflow/template.ts";
+import { tempDir } from "./helpers.ts";
 
 const QUOTE_WARNING = /stands inside quotes in the script/;
 
@@ -42,7 +42,7 @@ describe("placeholdersInShellQuotes", () => {
 
 describe("why quoted placeholders are dangerous", () => {
   async function exec(script: string, task: string): Promise<string> {
-    const cwd = mkdtempSync(join(tmpdir(), "agent-fab-quote-"));
+    const cwd = tempDir("agent-fab-quote-");
     const rendered = render(script, { inputs: { task }, vars: {} }, shellQuote);
     const result = await runShell({ cwd, script: rendered, language: "shell", signal: new AbortController().signal, onOutput: () => {} });
     return result.output.trim();

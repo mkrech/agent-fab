@@ -1,15 +1,29 @@
 // Control client: talks to a running agent-fab over its socket (see protocol.ts). Used by the pi
 // extension; has no dependencies besides Node.
 
+import { randomUUID } from "node:crypto";
 import { readdirSync, unlinkSync } from "node:fs";
 import type { AutoAction, AutoPass, AutoPreview, AutoStartOptions } from "../board/auto.ts";
+import type { CopiedFiles } from "../exec/box-files.ts";
+import type { SandboxExit } from "../exec/sandbox.ts";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
-import { type AnswerParams, type BoardCall, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunDetails, type RunSummary, type RunsEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
+import { type AnswerParams, type BoardCall, type BoardInfo, type CreateTicketParams, type CreateTicketResult, type RunDetails, type RunSummary, type RunsEvent, type ShellEvent, type TicketSummary, lineReader, socketDir } from "./protocol.ts";
 
 const DEFAULT_TIMEOUT_MS = 3000;
 /** Starting a run may repeat the model check first, which waits up to a minute for an answer */
 const START_TIMEOUT_MS = 120_000;
+/** Opening a box may prepare its image first, and copying a big repo out of one takes its time */
+const BOX_TIMEOUT_MS = 30 * 60_000;
+
+/** What a shell in a run's box reads and writes here */
+export interface ShellIo {
+  stdin: NodeJS.ReadableStream;
+  stdout: NodeJS.WritableStream;
+  stderr: NodeJS.WritableStream;
+  /** Ends the shell */
+  signal?: AbortSignal;
+}
 
 /** The board is connected but did not answer a request in time: busy, or the machine slept */
 export class NoAnswerError extends Error {}
@@ -20,7 +34,7 @@ export class BoardClient {
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private readonly eventListeners = new Set<(e: RunsEvent) => void>();
-  private readonly anyEventListeners = new Set<(e: { event: string }) => void>();
+  private readonly anyEventListeners = new Set<(e: Record<string, unknown>) => void>();
   private readonly closeListeners = new Set<() => void>();
   private closed = false;
 
@@ -61,7 +75,7 @@ export class BoardClient {
   private dispatch(msg: Record<string, unknown>): void {
     if (typeof msg.event === "string") {
       if (msg.event === "runs") for (const l of this.eventListeners) l(msg as unknown as RunsEvent);
-      for (const l of this.anyEventListeners) l(msg as { event: string });
+      for (const l of this.anyEventListeners) l(msg);
       return;
     }
     const id = typeof msg.id === "number" ? msg.id : -1;
@@ -189,13 +203,55 @@ export class BoardClient {
     await this.request("subscribe");
   }
 
-  /** Receive every event (board, log, runs) */
-  onEvent(listener: (e: { event: string }) => void): void {
+  /** Receive every event (board, log, runs, shell); returns the stop */
+  onEvent(listener: (e: Record<string, unknown>) => void): () => void {
     this.anyEventListeners.add(listener);
+    return () => this.anyEventListeners.delete(listener);
   }
 
-  onClose(listener: () => void): void {
+  /** Write the run's current files into a new folder of this machine (an absolute path; default: next to the repo) */
+  files(runId: string, folder?: string): Promise<CopiedFiles> {
+    return this.request("call", { name: "files" satisfies BoardCall, args: [runId, ...(folder ? [folder] : [])] }, BOX_TIMEOUT_MS);
+  }
+
+  /** Open a shell in the run's box and connect it to `io`; resolves when the shell ended */
+  async shell(runId: string, io: ShellIo): Promise<Pick<SandboxExit, "code" | "signal">> {
+    const session = randomUUID();
+    const tell = (method: string, params = {}) => void this.request(method, { session, ...params }, 60_000).catch(() => {});
+    const ended = Promise.withResolvers<Pick<SandboxExit, "code" | "signal">>();
+    ended.promise.catch(() => {}); // the connection may end before anybody waits for the shell
+    const stopEvents = this.onEvent((raw) => {
+      if (raw.event !== "shell" || raw.session !== session) return;
+      const event = raw as unknown as ShellEvent;
+      if (event.stream !== "exit") io[event.stream].write(Buffer.from(event.data, "base64"));
+      else if (event.error) ended.reject(new Error(event.error));
+      else ended.resolve({ code: event.code, signal: event.signal });
+    });
+    const stopClose = this.onClose(() => ended.reject(new Error("agent-fab closed the connection")));
+    const onData = (chunk: Buffer | string) => tell("shell_input", { data: Buffer.from(chunk).toString("base64") });
+    const onEnd = () => tell("shell_eof");
+    const close = () => tell("shell_close");
+    io.signal?.addEventListener("abort", close);
+    try {
+      await this.request("shell_start", { run: runId, session }, BOX_TIMEOUT_MS);
+      if ((io.stdin as { readableEnded?: boolean }).readableEnded) onEnd();
+      io.stdin.on("data", onData).once("end", onEnd);
+      return await ended.promise;
+    } catch (err) {
+      close();
+      throw err;
+    } finally {
+      stopEvents();
+      stopClose();
+      io.signal?.removeEventListener("abort", close);
+      io.stdin.off("data", onData).off("end", onEnd).pause();
+    }
+  }
+
+  /** Called when the connection ends; returns the stop */
+  onClose(listener: () => void): () => void {
     this.closeListeners.add(listener);
+    return () => this.closeListeners.delete(listener);
   }
 
   close(): void {

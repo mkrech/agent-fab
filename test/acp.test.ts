@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, describe, it } from "node:test";
 import { type LlmSessionOptions, type LogEntry, ModelError, type RunStats, type UiRequest, type UiResponse } from "../src/engine/types.ts";
 import { AcpSession, acpModelValue, checkAcpModel, createClaudeBackend, createOpencodeBackend } from "../src/exec/acp.ts";
+import { tempDir, withEnv } from "./helpers.ts";
 
 // A fake ACP agent (protocol version 1) in the manner of `opencode acp`. It logs every message it
 // receives to FAKE_LOG and keeps its sessions in FAKE_STATE, so a second process can resume them.
@@ -122,7 +122,7 @@ let dir: string;
 let fakeAgent: string;
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "agent-fab-acp-"));
+  dir = tempDir("agent-fab-acp-");
   fakeAgent = join(dir, "fake-acp.mjs");
   writeFileSync(fakeAgent, FAKE_AGENT);
   chmodSync(fakeAgent, 0o755);
@@ -165,23 +165,6 @@ const methods = (h: Harness) => h.received().map((m) => m.method).filter(Boolean
 const sets = (h: Harness) => h.received().filter((m) => m.method === "session/set_config_option").map((m) => `${m.params!.configId}=${m.params!.value}`);
 const claudeHarness = (extra: Partial<LlmSessionOptions> = {}, env: Record<string, string> = {}, answer: (r: UiRequest) => UiResponse = () => ({ cancelled: true })): Harness =>
   harness(extra, { FAKE_CLAUDE: "1", ...env }, answer);
-
-async function withProcessEnv(over: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
-  const saved = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(over)) {
-    saved.set(key, process.env[key]);
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  try {
-    await fn();
-  } finally {
-    for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
 
 describe("AcpSession", () => {
   it("streams text, thinking and tools into the log, reports cost and tokens, and returns the turn's text", T, async () => {
@@ -395,19 +378,20 @@ describe("opencode backend", () => {
 describe("claude backend", () => {
   it("runs claude-agent-acp, or the command in AGENT_FAB_CLAUDE, and says how to install it when missing", T, async () => {
     assert.equal(createClaudeBackend().id, "claude");
+    assert.deepEqual(createClaudeBackend().sandboxNetwork?.(), { hosts: ["api.anthropic.com"], localPorts: [] }, "Claude opens only api.anthropic.com");
     const binDir = mkdtempSync(join(dir, "claude-bin-"));
     const command = join(binDir, "claude-agent-acp");
     writeFileSync(command, readFileSync(fakeAgent), { mode: 0o755 });
     chmodSync(command, 0o755);
     const h = claudeHarness();
-    await withProcessEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}`, AGENT_FAB_CLAUDE: undefined }, async () => {
+    await withEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}`, AGENT_FAB_CLAUDE: undefined }, async () => {
       const session = await createClaudeBackend().openSession(h.options);
       await session.close();
     });
     assert.ok(methods(h).includes("initialize"), "the default command is claude-agent-acp");
 
     const named = claudeHarness();
-    await withProcessEnv({ AGENT_FAB_CLAUDE: fakeAgent }, async () => {
+    await withEnv({ AGENT_FAB_CLAUDE: fakeAgent }, async () => {
       const session = await createClaudeBackend().openSession(named.options);
       await session.close();
     });
@@ -506,7 +490,7 @@ describe("claude backend", () => {
 
   it("checks a Claude model through the backend, setting the permission mode and removing its session", T, async () => {
     const logFile = join(dir, "claude-model-check.jsonl");
-    await withProcessEnv(
+    await withEnv(
       { FAKE_CLAUDE: "1", FAKE_LOG: logFile, FAKE_STATE: join(dir, "claude-model-check-sessions.json"), FAKE_MODEL: undefined, FAKE_NO_AUTO: undefined, FAKE_NO_ACCEPT: undefined, FAKE_MODE: undefined },
       async () => {
         await createClaudeBackend(fakeAgent).checkModel!({ provider: "anthropic", model: "opus" }, dir);

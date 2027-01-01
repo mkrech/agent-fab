@@ -1,0 +1,45 @@
+// Spike Claude Ticket: the bundled research-ticket with Claude Code (opus) as the one who tries, and with
+// more time. For a question that only a throwaway build can answer: does the whole thing work together?
+// The result is a document and the scripts of the trial next to it, under docs/research/<feature>/; nothing
+// in the product changes. The repo's own agent opens the sources, runs the scripts and compares. A ticket
+// asks for it with a line
+//   **Workflow:** spike-claude-ticket
+//
+// Uses the prompts and scripts of the bundled workflow, which are in this repo. Needs the adapter and a
+// login, see docs/claude-code.md; what the spike reads goes to Anthropic.
+
+digraph SpikeClaudeTicket {
+    graph [goal="Answer the question of the ticket {{ inputs.ticket }} with a throwaway build", max_node_visits=6]
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    subgraph cluster_spike {
+        label = "Spike"
+        node [thread_id="spike", fidelity="full", reasoning_effort="high", agent="claude", model="opus"]
+
+        spike [label="Spike", timeout="150m", prompt="@../../examples/workflows/prompts/ticket/research.md"]
+        fix   [label="Fix", timeout="20m", prompt="The check of the document failed, see the output above. Fix what it names in the document. A source that does not exist is not replaced by a guess: find one that says it, or take the statement out."]
+    }
+
+    sources [label="Check sources", timeout="10m", shape=parallelogram, script="@../../examples/workflows/scripts/ticket/check-research.sh"]
+
+    // Own session: opens the sources and runs the scripts itself instead of judging the text
+    review [label="Review", timeout="60m", reasoning_effort="high", output_schema="routing", prompt="@../../examples/workflows/prompts/ticket/research-review.md"]
+
+    resolve [label="Resolve ticket", shape=parallelogram, script="@../../examples/workflows/scripts/ticket/resolve.sh"]
+
+    start -> spike -> sources
+    sources -> review [condition="outcome=succeeded"]
+    sources -> fix
+    fix -> sources
+
+    // a review that changed files itself: check and review them like any other change
+    review -> sources  [condition="preferred_label!=Changes && internal.stage_changed", weight=2]
+    // no verdict (timeout, no routing JSON): review again
+    review -> review   [condition="outcome=failed && !preferred_label"]
+    review -> resolve  [label="Approve"]
+    review -> spike    [label="Changes", weight=1]
+
+    resolve -> exit [condition="outcome=succeeded"]
+}

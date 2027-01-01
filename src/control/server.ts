@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
 import { type Backlog, type Ticket, ticketStartBlocker } from "../board/backlog.ts";
-import type { RunManager } from "../board/manager.ts";
+import type { RunManager, RunShell } from "../board/manager.ts";
 import { findTicketWorkflow, workflowFileName, workflowOf, workflowProblem } from "../board/ticket-workflow.ts";
 import { DEFAULT_FEATURE, createTicket, ticketFeatures } from "../board/new-ticket.ts";
 import type { QuestionAnswer, RunState } from "../engine/types.ts";
@@ -20,6 +20,8 @@ import {
   type CreateTicketResult,
   PROTOCOL_VERSION,
   type RunSummary,
+  type ShellEvent,
+  type ShellOutput,
   type StartTicketParams,
   lineReader,
   runDetails,
@@ -207,9 +209,9 @@ export async function startControlServer(manager: RunManager, options: ControlSe
     sandbox: manager.sandbox,
     ...(manager.sandboxHosts.length > 0 ? { sandboxHosts: [...manager.sandboxHosts] } : {}),
   };
-  /** Is the run's worktree on disk? undefined where there are none (the demo) */
-  const worktreeExists = (s: RunState) => (manager.usesGit ? existsSync(s.worktree) : undefined);
-  const runs = (): RunSummary[] => manager.list().filter((s) => !s.merged).map((s) => summarizeRun(s, worktreeExists(s)));
+  /** Are the run's files still there? undefined where there are none (the demo) */
+  const filesThere = (s: RunState) => (manager.usesGit ? manager.filesThere(s) : undefined);
+  const runs = (): RunSummary[] => manager.list().filter((s) => !s.merged).map((s) => summarizeRun(s, filesThere(s)));
 
   const subscribers = new Set<Socket>();
   const connections = new Set<Socket>();
@@ -226,6 +228,18 @@ export async function startControlServer(manager: RunManager, options: ControlSe
   const lastBoard = new Map<string, string>();
   let lastBoardMeta = "";
   const logWatches = new Map<Socket, Map<string, { next: number; lastLength: number }>>();
+  /** Shells in the boxes of runs, by the session a client named; without `shell` it is still opening */
+  type ShellSession = { socket: Socket; shell?: RunShell };
+  const shellSessions = new Map<string, ShellSession>();
+  const closeShell = async (session: string): Promise<void> => {
+    const shell = shellSessions.get(session)?.shell;
+    shellSessions.delete(session);
+    // it ends only when all it wrote was read, also what waited for a slow client
+    shell?.stdout.resume();
+    shell?.stderr.resume();
+    await shell?.stop().catch(() => {});
+  };
+  const closeShellsOf = (socket: Socket) => Promise.all([...shellSessions].filter(([, entry]) => entry.socket === socket).map(([session]) => closeShell(session)));
   const steerable = () => manager.list().filter((s) => s.status === "running" && manager.canSteer(s.id)).map((s) => s.id);
   const autoPart = () => (options.auto ? { auto: shownPasses(options.auto.list()) } : {});
   const fullBoard = (): BoardEvent => {
@@ -407,7 +421,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
           if (typeof runId !== "string") throw new Error("run needs params.run");
           const state = manager.get(runId)?.state;
           if (!state || state.merged) throw new Error(`Run ${runId} not found`);
-          return send(socket, { id, result: runDetails(state, worktreeExists(state)) });
+          return send(socket, { id, result: runDetails(state, filesThere(state)) });
         }
         case "answer": {
           const params = (msg.params ?? {}) as AnswerParams;
@@ -419,6 +433,10 @@ export async function startControlServer(manager: RunManager, options: ControlSe
         case "subscribe_board":
         case "watch_log":
         case "unwatch_log":
+        case "shell_start":
+        case "shell_input":
+        case "shell_eof":
+        case "shell_close":
         case "call":
         case "shutdown":
           if (!options.daemon) throw new Error(`${msg.method} is only served by agent-fab serve`);
@@ -431,8 +449,42 @@ export async function startControlServer(manager: RunManager, options: ControlSe
     }
   };
 
+  /** Opens a shell in a run's box and passes on what it writes, until it ends */
+  const startShell = async (socket: Socket, id: number, run: string, session: string) => {
+    const entry: ShellSession = { socket };
+    const isOpen = () => shellSessions.get(session) === entry;
+    const tell = (output: ShellOutput) => send(socket, { event: "shell", session, ...output } satisfies ShellEvent);
+    shellSessions.set(session, entry);
+    try {
+      const shell = await manager.openShell(run);
+      if (!isOpen()) {
+        void shell.stop().catch(() => {});
+        throw new Error("the shell was closed before it opened");
+      }
+      entry.shell = shell;
+      send(socket, { id, result: true });
+      for (const stream of ["stdout", "stderr"] as const) {
+        const from = shell[stream];
+        from.on("data", (chunk: Buffer | string) => {
+          if (!isOpen()) return;
+          tell({ stream, data: Buffer.from(chunk).toString("base64") });
+          // a terminal that is slower than the shell must not fill the daemon's memory
+          if (!socket.writableNeedDrain) return;
+          from.pause();
+          socket.once("drain", () => from.resume());
+        });
+      }
+      const { code, signal, error } = await shell.exit.catch((err: Error) => ({ code: null, signal: null, error: err }));
+      tell({ stream: "exit", code, signal, ...(error ? { error: error.message } : {}) });
+    } catch (err) {
+      send(socket, { id, error: { message: (err as Error).message } });
+    } finally {
+      if (isOpen()) shellSessions.delete(session);
+    }
+  };
+
   const handleDaemon = (socket: Socket, id: number, method: string, params: unknown) => {
-    const p = (params ?? {}) as { run?: unknown; name?: unknown; args?: unknown };
+    const p = (params ?? {}) as { run?: unknown; name?: unknown; args?: unknown; session?: unknown; data?: unknown };
     switch (method) {
       case "subscribe_board":
         boardSubscribers.add(socket);
@@ -449,6 +501,22 @@ export async function startControlServer(manager: RunManager, options: ControlSe
       }
       case "unwatch_log":
         if (typeof p.run === "string") logWatches.get(socket)?.delete(p.run);
+        return send(socket, { id, result: true });
+      case "shell_start":
+        if (typeof p.run !== "string" || typeof p.session !== "string") throw new Error("shell_start needs params.run and params.session");
+        if (shellSessions.has(p.session)) throw new Error("this shell session exists already");
+        return void startShell(socket, id, p.run, p.session);
+      case "shell_input":
+      case "shell_eof": {
+        const stdin = shellSessions.get(String(p.session))?.shell?.stdin;
+        if (stdin?.writable) {
+          if (method === "shell_eof") stdin.end();
+          else stdin.write(Buffer.from(String(p.data), "base64"));
+        }
+        return send(socket, { id, result: true });
+      }
+      case "shell_close":
+        void closeShell(String(p.session));
         return send(socket, { id, result: true });
       case "call": {
         const name = p.name as (typeof BOARD_CALLS)[number];
@@ -483,6 +551,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
       subscribers.delete(socket);
       boardSubscribers.delete(socket);
       logWatches.delete(socket);
+      void closeShellsOf(socket);
       connections.delete(socket);
     });
     socket.on("error", () => socket.destroy());
@@ -517,6 +586,7 @@ export async function startControlServer(manager: RunManager, options: ControlSe
       unsubscribeAuto?.();
       if (pushTimer) clearTimeout(pushTimer);
       process.off("exit", removeOnExit);
+      await Promise.all([...shellSessions.keys()].map(closeShell));
       for (const s of connections) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       removeOnExit();

@@ -72,7 +72,7 @@ export function buildPreamble(state: RunState, fidelity: string, sub?: { name: s
   lines.push(`Goal: ${state.goal}`);
   if (sub) lines.push(`Sub-workflow ${sub.name}, its goal: ${sub.goal}`);
   if (fidelity === "truncate") return lines.join("\n");
-  lines.push(`Working directory: separate git worktree on branch ${state.branch} (base: ${state.baseBranch})`);
+  lines.push(`Working directory: ${state.box ? "separate clone in a sandbox" : "separate git worktree"} on branch ${state.branch} (base: ${state.baseBranch})`);
 
   const done = state.history.filter((s) => s.status !== "running" && s.status !== "waiting");
   if (done.length > 0) {

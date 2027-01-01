@@ -2,12 +2,9 @@
 // path, their ticket (i) and what they changed (D, from the merge commit).
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { after, describe, it } from "node:test";
-import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
 import type { AutoPass } from "../src/board/auto.ts";
 import { Backlog } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
@@ -15,25 +12,17 @@ import { SavedRuns } from "../src/board/saved-runs.ts";
 import type { LogEntry, RunState } from "../src/engine/types.ts";
 import { mergedRunDiff } from "../src/exec/git.ts";
 import { BoardApp, type Pane } from "../src/tui/app.ts";
+import { git, makeRepo, strip, waitFor } from "./helpers.ts";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-saved-")));
-after(() => rmSync(root, { recursive: true, force: true }));
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const path = (number: string) => `.scratch/aoc/issues/${number}-x.md`;
 
 /** A repo with a ticket file per entry (number → status) */
-function makeRepo(name: string, tickets: Record<string, string>): string {
-  const dir = join(root, name);
-  execFileSync("git", ["init", "-q", "-b", "main", dir]);
-  git(dir, "config", "user.email", "t@t");
-  git(dir, "config", "user.name", "t");
-  mkdirSync(join(dir, ".scratch/aoc/issues"), { recursive: true });
+function makeSavedRepo(tickets: Record<string, string>): string {
+  const files: Record<string, string> = {};
+  for (const [number, status] of Object.entries(tickets)) files[path(number)] = `# ${number}: Day ${number}\n\n**Status:** ${status}\n\nWhat to build on day ${number}\n`;
+  const dir = makeRepo(files);
   mkdirSync(join(dir, ".board/runs"), { recursive: true });
   writeFileSync(join(dir, ".git/info/exclude"), ".board/\n");
-  for (const [number, status] of Object.entries(tickets)) writeFileSync(join(dir, path(number)), `# ${number}: Day ${number}\n\n**Status:** ${status}\n\nWhat to build on day ${number}\n`);
-  git(dir, "add", ".scratch");
-  git(dir, "commit", "-q", "--allow-empty", "-m", "tickets");
   return dir;
 }
 
@@ -79,7 +68,7 @@ function merge(repo: string, id: string, file: string): void {
 
 describe("SavedRuns", () => {
   it("finds the last merged or delivered run of a ticket, or the one a pass merged", () => {
-    const repo = makeRepo("find", {});
+    const repo = makeSavedRepo({});
     let now = 0;
     const saved = new SavedRuns(repo, () => now);
     assert.equal(saved.forTicket(path("01")), undefined);
@@ -116,7 +105,7 @@ describe("SavedRuns", () => {
 
 describe("what the list shows of a closed run", () => {
   it("is when it started, how long it worked without interruptions, and what it used", () => {
-    const repo = makeRepo("past", { "01": "resolved", "02": "resolved" });
+    const repo = makeSavedRepo({ "01": "resolved", "02": "resolved" });
     const stats = { tokens: 1200, cost: 0.5 };
     save(repo, "aaa", "01", { createdAt: 1000, finishedAt: 25_000_000, activeMs: 286_000, stats });
     save(repo, "bbb", "02", { createdAt: 1000, finishedAt: 61_000 });
@@ -129,7 +118,7 @@ describe("what the list shows of a closed run", () => {
 
 describe("mergedRunDiff", () => {
   it("is what the run's merge commit brought in, also once another branch has it", async () => {
-    const repo = makeRepo("diff", {});
+    const repo = makeSavedRepo({});
     merge(repo, "abc123", "one.txt");
     merge(repo, "def456", "two.txt");
     git(repo, "checkout", "-q", "--orphan", "other");
@@ -138,11 +127,40 @@ describe("mergedRunDiff", () => {
     assert.doesNotMatch(diff, /two\.txt/);
     assert.equal(await mergedRunDiff(repo, "nope"), undefined);
   });
+
+  it("does not run external diff or textconv programs for a run saved from a sandbox", async () => {
+    const repo = makeSavedRepo({});
+    writeFileSync(join(repo, ".gitattributes"), "*.txt diff=evil\n");
+    writeFileSync(join(repo, "data.txt"), "base\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "base");
+    git(repo, "checkout", "-q", "-b", "run/abc");
+    writeFileSync(join(repo, "data.txt"), "changed\n");
+    git(repo, "commit", "-qam", "run change");
+    git(repo, "checkout", "-q", "main");
+    git(repo, "merge", "-q", "--no-ff", "-m", "agent-fab: T (Mini, run abc)", "run/abc");
+    save(repo, "abc", "01", { sandbox: "box" });
+    const marker = join(dirname(repo), "diff-program-ran");
+    const script = join(dirname(repo), "textconv.sh");
+    writeFileSync(script, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\ncat "$1"\n`, { mode: 0o755 });
+    git(repo, "config", "diff.evil.textconv", script);
+    const withTextconv = await mergedRunDiff(repo, "abc");
+    assert.match(withTextconv ?? "", /\+changed/);
+    assert.equal(existsSync(marker), false, "textconv program did not run for a sandboxed run");
+
+    git(repo, "config", "--unset", "diff.evil.textconv");
+    const external = join(dirname(repo), "external.sh");
+    writeFileSync(external, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\ngit diff --no-index -- "$2" "$5" || true\n`, { mode: 0o755 });
+    git(repo, "config", "diff.external", external);
+    const withExternal = await mergedRunDiff(repo, "abc");
+    assert.match(withExternal ?? "", /\+changed/);
+    assert.equal(existsSync(marker), false, "external diff program did not run for a sandboxed run");
+  });
 });
 
 describe("a merged or done ticket in the list", () => {
-  async function setup(name: string, pane?: Pane) {
-    const repo = makeRepo(name, { "01": "ready-for-agent", "02": "resolved", "03": "resolved" });
+  async function setup(pane?: Pane) {
+    const repo = makeSavedRepo({ "01": "ready-for-agent", "02": "resolved", "03": "resolved" });
     save(repo, "abc123", "01");
     save(repo, "def456", "02", { closed: "delivered", baseBranch: "main", context: { pr_url: "https://example.test/pr/7" } });
     merge(repo, "abc123", "one.txt");
@@ -151,16 +169,16 @@ describe("a merged or done ticket in the list", () => {
     const backlog = new Backlog(repo);
     await backlog.refresh();
     const app = new BoardApp({ manager, backlog, tui: { requestRender() {} }, terminal: { rows: 30, columns: 140 }, demo: false, onQuit: () => {}, ...(pane ? { pane } : {}) });
-    const screen = () => app.render(140).map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
+    const screen = () => strip(app.render(140));
     const until = async (what: RegExp) => {
-      for (let i = 0; i < 200 && !what.test(screen()); i++) await new Promise((r) => setTimeout(r, 10));
+      await waitFor(() => what.test(screen()), String(what), 2_000);
       assert.match(screen(), what);
     };
     return { app, screen, until, repo };
   }
 
   it("opens the path of its run with ⏎, from there the ticket with i and the changes with D; esc goes back step by step", async () => {
-    const { app, screen, until } = await setup("app-merged");
+    const { app, screen, until } = await setup();
     app.handleInput("j");
     assert.match(screen(), /▶ ◆ .*01 {2}Day 01/);
     assert.match(screen(), /⏎ run {2}i ticket/);
@@ -192,7 +210,7 @@ describe("a merged or done ticket in the list", () => {
   });
 
   it("shows the path its run took beside the list with v, the ticket with i", async () => {
-    const { app, screen } = await setup("app-beside");
+    const { app, screen } = await setup();
     app.handleInput("j");
     app.handleInput("v");
     assert.match(screen(), /│ +✓ merged into auto\/aoc[\s\S]*│ +─ Path · \d+ stages ─[\s\S]*✓ implement +agent +1m 00s[\s\S]*─ Last response · implement ─[\s\S]*What abc123 answered/);
@@ -207,7 +225,7 @@ describe("a merged or done ticket in the list", () => {
   });
 
   it("does so for done tickets; one without a saved run shows the ticket", async () => {
-    const { app, screen, until } = await setup("app-done");
+    const { app, screen, until } = await setup();
     app.handleInput("t");
     for (let i = 0; i < 3; i++) app.handleInput("j");
     assert.match(screen(), /▶ ✓ .*02 {2}Day 02/);
@@ -226,7 +244,7 @@ describe("a merged or done ticket in the list", () => {
   });
 
   it("joins append entries of a saved log before limiting, so the first stage stays with more than 3000 fragments", async () => {
-    const { app, repo } = await setup("app-log-appends");
+    const { app, repo } = await setup();
     const entries: LogEntry[] = [{ t: 1, nodeId: "implement", kind: "text", text: "first stage sentence: " }];
     let t = 2;
     for (let i = 0; i < 3500; i++) entries.push({ t: t++, nodeId: "implement", kind: "text", text: `word${i} `, append: true });
@@ -266,7 +284,7 @@ describe("a merged or done ticket in the list", () => {
       toFile() {},
       toggleSplit() {},
     };
-    const { app, screen, repo, until } = await setup("app-log", pane);
+    const { app, screen, repo, until } = await setup(pane);
     const entries = [
       { t: 1, nodeId: "implement", kind: "text" as const, text: "What **abc123** said", append: false },
       { t: 2, nodeId: "checks", kind: "command" as const, text: "$ npm test\nok", append: false },
@@ -309,7 +327,7 @@ describe("a merged or done ticket in the list", () => {
   });
 
   it("shows the saved log of a done ticket with w", async () => {
-    const { app, screen, repo } = await setup("app-log-done");
+    const { app, screen, repo } = await setup();
     const entries = [{ t: 1, nodeId: "implement", kind: "text" as const, text: "Done ticket log", append: false }];
     writeFileSync(join(repo, ".board/runs/def456.log.jsonl"), `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
     app.handleInput("t");
@@ -325,7 +343,7 @@ describe("a merged or done ticket in the list", () => {
   });
 
   it("says so instead of showing an empty view when a ticket has no saved log", async () => {
-    const { app, screen } = await setup("app-log-missing");
+    const { app, screen } = await setup();
     app.handleInput("j");
     assert.match(screen(), /▶ ◆ .*01 {2}Day 01/);
     app.handleInput("w");

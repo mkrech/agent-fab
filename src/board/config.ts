@@ -1,6 +1,6 @@
 // The repo's own agent-fab settings: .board/config.json, committed with the repo.
 //
-//   { "agent": "opencode", "sandbox": "none", "sandboxEnv": ["OPENAI_API_KEY"], "sandboxRead": ["~/.config/opencode"], "sandboxHosts": ["registry.npmjs.org", "*.example.com:443"], "zebra": false }
+//   { "agent": "opencode", "sandbox": "none", "sandboxEnv": ["OPENAI_API_KEY"], "sandboxHosts": ["registry.npmjs.org", "*.example.com:443"], "zebra": false }
 //   agent: pi, opencode or claude (see docs/workflows.md and docs/claude-code.md).
 //
 // agent: the agent of nodes without an agent attribute, when neither --agent nor AGENT_FAB_AGENT
@@ -12,24 +12,25 @@
 // sandboxEnv: names of host environment variables to pass into a sandboxed run. Names only, never
 // values, so that no secret ends up in git. A name whose variable is not set on the host is
 // reported once in the run's log.
-// sandboxRead: paths of the host a sandboxed run may read (in addition to what the agent backends
-// need). Paths that would open the whole home, the main checkout as a whole or its .board folder,
-// ~/.ssh or the login of gh or glab are refused (case-insensitively, as macOS paths may be written).
+// sandboxRead was removed: a sandbox has no folders of the host. A configuration that still has it
+// is refused; put what a run needs in the repo or install it by .board/sandbox/setup.sh.
 // sandboxFilters: names of git filter/merge/diff drivers the person allows to run on the host for
 // sandboxed runs, in addition to plain git-lfs, "git lfs" and git-crypt commands.
 // sandboxHosts: hosts every process of a sandboxed run may reach, agents and command stages, in
 // addition to what an agent needs for its model. Entries are host, host:port or *.example.com;
-// "*" allows every host. Nothing of a provider's own format belongs here.
-// sandboxEnv, sandboxRead, sandboxFilters and sandboxHosts are read from the main checkout when
-// the daemon starts, as sandbox.
+// "*" allows every host, if the provider can do that. Nothing of a provider's own format belongs here.
+// All sandbox settings are read from the main checkout when the daemon starts, as sandbox.
+// sandboxMemory, sandboxCpus: what one sandboxed run may take of the box's Docker, e.g. "2g" (or
+// "512m") and 2, which are the defaults.
 // zebra: false turns off the board list's background on every other line and on the selected one,
 // which suits dark terminal themes but not light ones (default true). Read when the board opens.
 
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { homedir } from "node:os";
-import { isAbsolute, join, parse, resolve, sep } from "node:path";
-import { sandboxProviderIds } from "../exec/sandbox.ts";
+import { join } from "node:path";
+import { REMOVED_SANDBOX_PROVIDERS, removedSandboxMessage, sandboxProviderIds } from "../exec/sandbox.ts";
+import { parseMemory, sandboxEnvProblem } from "../exec/sandbox-env.ts";
+import { splitHostAndPort, withoutTrailingDot } from "../exec/sandbox-hosts.ts";
 
 export const CONFIG_FILE = join(".board", "config.json");
 
@@ -37,9 +38,10 @@ export interface BoardConfig {
   agent?: string;
   sandbox?: string;
   sandboxEnv?: string[];
-  sandboxRead?: string[];
   sandboxFilters?: string[];
   sandboxHosts?: string[];
+  sandboxMemory?: string;
+  sandboxCpus?: number;
   zebra?: boolean;
 }
 
@@ -83,122 +85,16 @@ export function sandboxHostProblem(entry: string): string | undefined {
     const port = entry.slice(colon + 1);
     if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return `port "${port}" is not 1-65535`;
   }
-  if (hostPart === "") return "the host is empty";
-  if (hostPart.includes("*")) {
-    if (!hostPart.startsWith("*.") || hostPart.indexOf("*", 1) !== -1) return "a wildcard is only allowed as *.example.com";
-    const domain = hostPart.slice(2);
+  const host = withoutTrailingDot(hostPart);
+  if (host === "") return "the host is empty";
+  if (host.includes("*")) {
+    if (!host.startsWith("*.") || host.indexOf("*", 1) !== -1) return "a wildcard is only allowed as *.example.com";
+    const domain = host.slice(2);
     if (!domain.includes(".") || !validHostName(domain)) return "a wildcard needs a domain with at least two parts, e.g. *.example.com";
     return undefined;
   }
-  if (isIP(hostPart) === 4 || isIP(hostPart) === 6) return undefined;
-  if (!validHostName(hostPart)) return "not a host name or IP address";
-  return undefined;
-}
-
-/** Expand a path of sandboxRead: ~ and ~/… from the person's home, relative ones from the repo */
-export function resolveSandboxReadPath(path: string, repo: string): string {
-  const trimmed = path.trim();
-  if (trimmed === "~") return homedir();
-  if (trimmed.startsWith("~/")) return join(homedir(), trimmed.slice(2));
-  if (isAbsolute(trimmed)) return resolve(trimmed);
-  return resolve(repo, trimmed);
-}
-
-/**
- * Is child the parent itself or inside it? ("/" contains every absolute path). Compared without
- * letter case, because macOS file systems treat paths differing only in case as the same.
- */
-function atOrUnder(child: string, parent: string): boolean {
-  const c = child.toLowerCase();
-  const p = parent.toLowerCase();
-  if (p === parse(p).root) return c.startsWith(p);
-  return c === p || c.startsWith(`${p}${sep}`);
-}
-
-function overlaps(a: string, b: string): boolean {
-  return atOrUnder(a, b) || atOrUnder(b, a);
-}
-
-/** Existing path and its real path when a symlink resolves elsewhere */
-function spellings(path: string): string[] {
-  const resolved = resolve(path);
-  const out = [resolved];
-  try {
-    const real = realpathSync(resolved);
-    if (real !== resolved) out.push(real);
-  } catch {
-    // not there yet
-  }
-  return out;
-}
-
-/**
- * Why a sandboxRead path is refused: it would open the whole home, the main checkout as a whole or
- * a folder that contains it, the main checkout's .board folder, ~/.ssh, or the login of gh or
- * glab. undefined when the path is fine. `repo` resolves relative paths.
- */
-export function sandboxReadProblem(path: string, repo: string): string | undefined {
-  const target = resolveSandboxReadPath(path, repo);
-  const realTarget = existsSync(target) ? realpathSync(target) : target;
-  const raw = path.trim();
-  for (const h of spellings(homedir())) {
-    // the path is the home or a folder that contains it: it would open everything
-    if (atOrUnder(h, target) || atOrUnder(h, realTarget)) {
-      return `sandboxRead must not open the whole home directory (${raw})`;
-    }
-  }
-  const repos = spellings(repo);
-  for (const r of repos) {
-    // the main checkout as a whole, or a folder that contains it
-    if (atOrUnder(r, target) || atOrUnder(r, realTarget)) {
-      return `sandboxRead must not open the main checkout (${raw})`;
-    }
-  }
-  for (const r of repos) {
-    const board = join(r, ".board");
-    // the main checkout's .board folder (or anything inside or containing it)
-    if (overlaps(target, board) || overlaps(realTarget, board)) {
-      return `sandboxRead must not open the main checkout's .board folder (${raw})`;
-    }
-  }
-  const home = resolve(homedir());
-  const env = process.env;
-  const expand = (p: string) => resolve(home, p);
-  const ghDirs = new Set([join(home, ".config", "gh")]);
-  const glabDirs = new Set([
-    join(home, ".config", "glab-cli"),
-    join(home, ".config", "glab"),
-    join(home, "Library", "Application Support", "glab-cli"),
-  ]);
-  // gh prefers GH_CONFIG_DIR, then XDG_CONFIG_HOME; glab prefers GLAB_CONFIG_DIR, then XDG_CONFIG_HOME
-  // (on macOS its default without XDG_CONFIG_HOME is ~/Library/Application Support/glab-cli).
-  if (env.XDG_CONFIG_HOME) {
-    const xdg = expand(env.XDG_CONFIG_HOME);
-    ghDirs.add(join(xdg, "gh"));
-    glabDirs.add(join(xdg, "glab-cli"));
-  }
-  if (env.GH_CONFIG_DIR) ghDirs.add(expand(env.GH_CONFIG_DIR));
-  if (env.GLAB_CONFIG_DIR) glabDirs.add(expand(env.GLAB_CONFIG_DIR));
-  const sensitive: { paths: Iterable<string>; what: string }[] = [
-    { paths: [join(home, ".ssh")], what: "~/.ssh" },
-    { paths: ghDirs, what: "the login of gh" },
-    { paths: glabDirs, what: "the login of glab" },
-  ];
-  for (const { paths, what } of sensitive) {
-    for (const p of paths) {
-      const resolved = resolve(p);
-      const cands = [resolved];
-      try {
-        const real = realpathSync(resolved);
-        if (real !== resolved) cands.push(real);
-      } catch {
-        // not there
-      }
-      for (const c of cands) {
-        if (overlaps(target, c) || overlaps(realTarget, c)) return `sandboxRead must not open ${what} (${raw})`;
-      }
-    }
-  }
+  if (isIP(host) === 4 || isIP(host) === 6) return undefined;
+  if (!validHostName(host)) return "not a host name or IP address";
   return undefined;
 }
 
@@ -216,22 +112,30 @@ export function readBoardConfig(repo: string, knownSandboxes: readonly string[] 
     throw new Error(`${file} is not valid JSON: ${(err as Error).message}`);
   }
   if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error(`${file} must hold a JSON object, e.g. {"agent": "opencode"}`);
-  const { agent, zebra, sandbox, sandboxEnv, sandboxRead, sandboxFilters, sandboxHosts } = data as Record<string, unknown>;
+  const { agent, zebra, sandbox, sandboxEnv, sandboxRead, sandboxFilters, sandboxHosts, sandboxMemory, sandboxCpus } = data as Record<string, unknown>;
   if (agent !== undefined && (typeof agent !== "string" || agent.trim() === "")) throw new Error(`${file}: agent must be the name of an agent, e.g. "opencode"`);
   if (sandbox !== undefined && (typeof sandbox !== "string" || sandbox.trim() === "")) throw new Error(`${file}: sandbox must be the name of a sandbox provider, e.g. "none"`);
   if (zebra !== undefined && typeof zebra !== "boolean") throw new Error(`${file}: zebra must be true or false`);
+  if (sandboxRead !== undefined) {
+    throw new Error(`${file}: the sandbox has no folders of the host: "sandboxRead" was removed. Put what a run needs in the repo or install it in .board/sandbox/setup.sh`);
+  }
   const sandboxName = sandbox === undefined ? undefined : (sandbox as string).trim();
+  if (sandboxName !== undefined && REMOVED_SANDBOX_PROVIDERS.includes(sandboxName)) {
+    throw new Error(`${file}: ${removedSandboxMessage(sandboxName)}`);
+  }
   if (sandboxName !== undefined && !knownSandboxes.includes(sandboxName)) {
     throw new Error(`${file}: Unknown sandbox "${sandboxName}" (available: ${knownSandboxes.join(", ") || "none"})`);
   }
+  if (sandboxMemory !== undefined && (typeof sandboxMemory !== "string" || parseMemory(sandboxMemory) === undefined)) {
+    throw new Error(`${file}: sandboxMemory must be an amount with its unit, m or g, e.g. "2g"`);
+  }
+  if (sandboxCpus !== undefined && (typeof sandboxCpus !== "number" || !(sandboxCpus > 0))) throw new Error(`${file}: sandboxCpus must be a number above 0, e.g. 2`);
   const envNames = readStringList(file, "sandboxEnv", sandboxEnv, (name) => {
     if (!ENV_NAME.test(name)) {
       throw new Error(`${file}: sandboxEnv must hold variable names only, not values (e.g. "OPENAI_API_KEY")`);
     }
-  });
-  const readPaths = readStringList(file, "sandboxRead", sandboxRead, (path) => {
-    const problem = sandboxReadProblem(path, repo);
-    if (problem) throw new Error(`${file}: ${problem}`);
+    const problem = sandboxEnvProblem(name);
+    if (problem) throw new Error(`${file}: sandboxEnv cannot have "${name}": ${problem}`);
   });
   const filterNames = readStringList(file, "sandboxFilters", sandboxFilters);
   const hostNames = readSandboxHosts(file, sandboxHosts);
@@ -239,11 +143,20 @@ export function readBoardConfig(repo: string, knownSandboxes: readonly string[] 
     ...(agent === undefined ? {} : { agent: agent.trim() }),
     ...(sandboxName === undefined ? {} : { sandbox: sandboxName }),
     ...(envNames === undefined ? {} : { sandboxEnv: envNames }),
-    ...(readPaths === undefined ? {} : { sandboxRead: readPaths }),
     ...(filterNames === undefined ? {} : { sandboxFilters: filterNames }),
     ...(hostNames === undefined ? {} : { sandboxHosts: hostNames }),
+    ...(sandboxMemory === undefined ? {} : { sandboxMemory: sandboxMemory.trim() }),
+    ...(sandboxCpus === undefined ? {} : { sandboxCpus }),
     ...(zebra === undefined ? {} : { zebra }),
   };
+}
+
+/** Drop one trailing dot of the host part of a sandboxHosts entry, keeping an optional port */
+function normalizeSandboxHostEntry(entry: string): string {
+  if (entry.startsWith("[")) return entry;
+  const { host, port } = splitHostAndPort(entry);
+  const name = withoutTrailingDot(host);
+  return port === undefined ? name : `${name}:${port}`;
 }
 
 /** sandboxHosts: a list of host entries; refuses anything that is not a host, naming the entry */
@@ -256,7 +169,7 @@ function readSandboxHosts(file: string, value: unknown): string[] | undefined {
     const entry = raw.trim();
     const problem = entry === "" ? "the name is empty" : sandboxHostProblem(entry);
     if (problem) throw new Error(`${file}: sandboxHosts entry ${JSON.stringify(raw)} is not a host: ${problem}`);
-    out.push(entry);
+    out.push(normalizeSandboxHostEntry(entry));
   }
   return out;
 }

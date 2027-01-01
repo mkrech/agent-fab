@@ -4,11 +4,12 @@
 // agent-fab tool (tool-call.ts), the command line (src/cli.ts) calls them.
 
 import { existsSync } from "node:fs";
-import { type AutoAction, type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "../board/auto.ts";
+import { type AutoAction, type AutoPass, type AutoStartOptions, describePlan, formatPass, retryText, shownPasses } from "../board/auto.ts";
 import { basename, join } from "node:path";
 import { repoRoot } from "../exec/git.ts";
 import { BoardClient, type FoundBoard, findBoards } from "./client.ts";
 import { type BoardCall, type BoardInfo, type RunDetails, type RunSummary, type TicketSummary, boardLabels, matchesBoard } from "./protocol.ts";
+import { filesKind, filesOf } from "../engine/state.ts";
 import type { StageRecord } from "../engine/types.ts";
 import { startDaemonProcess } from "./start.ts";
 import { fabEnv } from "../env.ts";
@@ -32,13 +33,17 @@ export function diffSize(d: NonNullable<RunSummary["diff"]>): string {
 export function formatRun(r: RunSummary, full: boolean): string[] {
   const lines = [`  #${r.id} [${COLUMN_TITLES[r.column]}] ${r.title} — ${r.workflow}${r.node ? ` › ${r.node}` : ""} (${r.status})`];
   if (r.model) lines.push(`     model: ${r.model}`);
-  if (r.error && r.status === "failed") lines.push(`     error: ${r.error}`);
-  if (full && r.branch) lines.push(`     branch: ${r.branch}${r.baseBranch ? ` (from ${r.baseBranch})` : ""}${r.worktree ? ` in ${r.worktree}` : ""}`);
+  if (r.error && (r.status === "failed" || r.status === "interrupted")) lines.push(`     error: ${r.error}`);
+  if (full && r.branch) {
+    const where = r.worktree ? ` in ${r.worktree}` : r.box ? ` in a ${filesOf(r)}` : "";
+    lines.push(`     branch: ${r.branch}${r.baseBranch ? ` (from ${r.baseBranch})` : ""}${where}`);
+  }
   if (full && r.sandbox) lines.push(`     sandbox: ${r.sandbox}`);
   if (r.prUrl) lines.push(`     PR: ${r.prUrl}`);
   if (r.version) lines.push(`     published: ${r.version}`);
   if (r.diff) lines.push(`     diff: ${diffSize(r.diff)}`);
   if (r.worktreeGone) lines.push(`     ⚠ the worktree${r.worktree ? ` ${r.worktree}` : ""} is gone: discard the run (board_discard)`);
+  if (r.box === "gone") lines.push(`     ⚠ its box is gone, its commits are on ${r.branch ?? "its branch"}: merge them (board_merge) or discard the run (board_discard)`);
   // as the list on the board: the last check counts for a finished run that would be merged locally;
   // a run being delivered or updated, or delivered as a request, keeps an older result
   const base = r.base && !r.prUrl && r.status !== "running" && r.status !== "waiting" ? r.base : undefined;
@@ -211,7 +216,7 @@ export async function overview(boardQuery?: string, run?: string, compact = fals
           ? shown.map(
               (p) =>
                 `  autopilot ${p.feature}: ${p.closed ?? p.status}, ${p.tickets.filter((t) => t.result === "merged").length} merged on ${p.branch}` +
-                (p.status === "running" && p.retry ? `; waiting after a model error: ${p.retry.error}; next try at ${new Date(p.retry.at).toLocaleTimeString()}` : ""),
+                (p.status === "running" && p.retry ? `; ${retryText(p.retry)}; next try at ${new Date(p.retry.at).toLocaleTimeString()}` : ""),
             )
           : ["  Autopilot", ...shown.flatMap(formatPass)];
         return [text, ...autopilot].join("\n");
@@ -324,7 +329,7 @@ export async function startTicket(params: { ticket: string; board?: string }, he
   const { board, ticket, started } = await findTicketBoard(params.ticket, params.board, here);
   if (ticket.startBlocker) throw new Error(ticket.startBlocker);
   if (!confirm) throw new Error(`Starting a ticket ${NO_CONFIRM}`);
-  const ok = await confirm("Start ticket?", `${board.label}: ${ticket.id} ${ticket.title}\nWorkflow ${ticket.workflow ?? "implement-ticket"} in a new worktree. You merge the result on the board.`);
+  const ok = await confirm("Start ticket?", `${board.label}: ${ticket.id} ${ticket.title}\nWorkflow ${ticket.workflow ?? "implement-ticket"} in a worktree or box. You merge the result on the board.`);
   if (!ok) return `The user declined to start ${ticket.id}.`;
   const { run } = await withClient(board, (c) => c.startTicket(ticket.id));
   return `Started run #${run.id} for ticket ${ticket.id} (${ticket.title}) on ${board.label}${startedNote(started)}.`;
@@ -430,18 +435,21 @@ export async function mergeRun(params: { run: string; board?: BoardRef }, confir
   }
   if (!confirm) throw new Error(`Merging a run ${NO_CONFIRM}`);
   const target = r.version ?? r.branch ?? "the run's branch";
+  const kind = filesKind(r);
   const message = [
     `${board.label}: #${r.id} ${r.title}`,
     // the diff is the worktree's against the base, not the version's: shown only when the whole branch is merged
     `Merge ${target} into ${base} with --no-ff${r.version ? "" : diffNote(r)}.`,
     r.version
       ? "The last published version is merged; later, unpublished changes are not."
-      : "Uncommitted changes in the worktree are committed first.",
-    `Then the worktree${r.worktree ? ` ${r.worktree}` : ""} and the branch${r.branch ? ` ${r.branch}` : ""} are removed.`,
+      : r.box === "gone"
+        ? "Its box is gone: only what came out of it before is merged."
+        : `Uncommitted changes in the ${kind} are committed first.`,
+    `Then the ${filesOf(r)} and the branch${r.branch ? ` ${r.branch}` : ""} are removed.`,
   ];
   if (!(await confirm("Merge run?", message.join("\n")))) return `The user declined to merge #${r.id}.`;
   const notice = await boardCall<string | null>(board, "merge", r.id);
-  return `Merged ${target} of #${r.id} (${r.title}) into ${base} on ${board.label}; its worktree and branch are removed.${notice ? ` ${notice}.` : ""}`;
+  return `Merged ${target} of #${r.id} (${r.title}) into ${base} on ${board.label}; its ${kind} and branch are removed.${notice ? ` ${notice}.` : ""}`;
 }
 
 /**
@@ -457,7 +465,8 @@ export async function discardRun(params: { run: string; as?: "discarded" | "deli
   // as d on the board: only a run delivered as a request can be finished as delivered
   if (as === "delivered" && !r.prUrl) throw new Error(`Run #${r.id} was not delivered as a pull/merge request: discard it instead`);
   if (!confirm) throw new Error(`Discarding a run ${NO_CONFIRM}`);
-  const worktree = `the worktree${r.worktree ? ` ${r.worktree}` : ""}`;
+  const files = `the ${filesOf(r)}`;
+  const kind = filesKind(r);
   const branch = `branch${r.branch ? ` ${r.branch}` : ""}`;
   const head = `${board.label}: #${r.id} ${r.title} (${r.status})`;
   // discarding a delivered run is allowed, but if its request was merged, finishing it says so
@@ -466,17 +475,17 @@ export async function discardRun(params: { run: string; as?: "discarded" | "deli
     as === "delivered"
       ? await confirm(
           "Finish delivered run?",
-          `${head}\nIts pull/merge request${r.prUrl ? ` ${r.prUrl}` : ""} was merged. Remove ${worktree} and the local ${branch}? The request and the pushed branch stay as they are.`,
+          `${head}\nIts pull/merge request${r.prUrl ? ` ${r.prUrl}` : ""} was merged. Remove ${files} and the local ${branch}? The request and the pushed branch stay as they are.`,
         )
       : await confirm(
           "Discard run?",
-          `${head}\nDelete ${worktree} and the ${branch} with their changes${diffNote(r)}? Nothing is merged. This cannot be undone.${delivered}`,
+          `${head}\nDelete ${files} and the ${branch} with their changes${diffNote(r)}? Nothing is merged. This cannot be undone.${delivered}`,
         );
   if (!ok) return `The user declined to ${as === "delivered" ? "finish" : "discard"} #${r.id}.`;
   await boardCall(board, "discard", r.id, as);
   return as === "delivered"
-    ? `Finished #${r.id} (${r.title}) on ${board.label}: its worktree and local branch are removed.`
-    : `Discarded #${r.id} (${r.title}) on ${board.label}: its worktree and branch are deleted.`;
+    ? `Finished #${r.id} (${r.title}) on ${board.label}: its ${kind} and local branch are removed.`
+    : `Discarded #${r.id} (${r.title}) on ${board.label}: its ${kind} and branch are deleted.`;
 }
 
 /** Cancel an active run, as x on the board does, after the person confirms; its worktree stays */
@@ -485,14 +494,15 @@ export async function cancelRun(params: { run: string; board?: BoardRef }, confi
   if (!isActive(r)) throw new Error(`Run #${r.id} is not active (${r.status}): only running or waiting runs can be cancelled`);
   if (!confirm) throw new Error(`Cancelling a run ${NO_CONFIRM}`);
   const where = r.node ? ` at ${r.node}` : "";
+  const kind = filesKind(r);
   const ok = await confirm(
     "Cancel run?",
-    `${board.label}: #${r.id} ${r.title} (${r.status}${where})\nStop its agent now. The worktree and its changes are kept: resume it later (board_resume, or r on the board), or discard it.`,
+    `${board.label}: #${r.id} ${r.title} (${r.status}${where})\nStop its agent now. The ${kind} and its changes are kept: resume it later (board_resume, or r on the board), or discard it.`,
     r.id,
   );
   if (!ok) return `The user declined to cancel #${r.id}.`;
   await boardCall(board, "cancel", r.id);
-  return `Cancelled #${r.id} (${r.title}) on ${board.label}; its worktree is kept.`;
+  return `Cancelled #${r.id} (${r.title}) on ${board.label}; its ${kind} is kept.`;
 }
 
 // ---------------------------------------------------------------- Update, resume, steer, deliver
@@ -534,7 +544,7 @@ export async function returnRun(params: { run: string; notes: string; board?: Bo
   if (!confirm) throw new Error(`Returning a run ${NO_CONFIRM}`);
   const ok = await confirm(
     "Return run?",
-    `${board.label}: #${r.id} ${r.title}\nSend it back with these notes:\n${notes}\nIts worktree and agent session are kept; changes made there by hand are committed first, and checks and review run again.`,
+    `${board.label}: #${r.id} ${r.title}\nSend it back with these notes:\n${notes}\nIts ${filesKind(r)} and agent session are kept; changes made there by hand are committed first, and checks and review run again.`,
     r.id,
   );
   if (!ok) return `The user declined to return #${r.id}.`;
@@ -563,7 +573,7 @@ export async function resumeRun(params: { run: string; board?: BoardRef }, confi
   const where = r.node ? ` at ${r.node}` : "";
   const ok = await confirm(
     "Resume run?",
-    `${board.label}: #${r.id} ${r.title} (${r.status})\nContinue it${where}, in its worktree${r.worktree ? ` ${r.worktree}` : ""}. Its agent works again (and costs again); the workflow file is read anew, so changes to it apply from here on.`,
+    `${board.label}: #${r.id} ${r.title} (${r.status})\nContinue it${where}, in its ${filesOf(r)}. Its agent works again (and costs again); the workflow file is read anew, so changes to it apply from here on.`,
   );
   if (!ok) return `The user declined to resume #${r.id}.`;
   await boardCall(board, "resume", r.id);
@@ -630,7 +640,7 @@ export async function diffRun(params: { run: string; stat?: boolean; board?: str
   if (text.trim() === "") return `${head}: no changes`;
   const size = diffNote(r);
   if (text.length <= MAX_DIFF) return `${head}${size}\n\n${text}`;
-  const where = r.worktree ? `, or look at the worktree ${r.worktree}` : "";
+  const where = r.worktree || r.box === "there" ? `, or look at the ${filesOf(r)}` : "";
   return `${head}${size}\n(cut: the first ${MAX_DIFF} of ${text.length} characters; stat=true gives the size only${where})\n\n${text.slice(0, MAX_DIFF)}`;
 }
 

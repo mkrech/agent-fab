@@ -1,33 +1,28 @@
-// Git of a sandboxed run: worktree commands run inside its sandbox, host git only in the main
-// repo on run/<id>; pending changes are committed in the sandbox before diff or merge; version
-// tags stay on the host; merging runs no hook or filter from the run; the provider learns the
-// paths in .git it may write; reftable repos are refused; none stays as it was.
+// Git of a sandboxed run: commands on its files run inside its box, host git only in the main
+// repo on run/<id>; pending changes are committed in the box before diff or merge; version
+// tags stay on the host; merging runs no hook or filter from the run; reftable repos are refused;
+// none stays as it was.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { RunManager } from "../src/board/manager.ts";
 import { AutoPilot } from "../src/board/auto.ts";
-import type { AgentBackend, LlmResult, LlmSessionOptions, RunState } from "../src/engine/types.ts";
-import { ensurePrivateRunDirs, removePrivateRunDirs, sandboxEnvironment, type Sandbox, type SandboxExit, type SandboxProcess, type SandboxProvider, type SandboxRun, type SandboxSpawnOptions } from "../src/exec/sandbox.ts";
-import { abortMerge, baseStatus, diffStat, hasCommittedChanges, hasCommittedChangesSync, mergeInProgress, mergeInProgressSync, mergeRun } from "../src/exec/git.ts";
+import type { AgentBackend, RunState } from "../src/engine/types.ts";
+import { sandboxEnvironment, type SandboxRun } from "../src/exec/sandbox.ts";
+import { DEFAULT_LIMITS } from "../src/exec/sandbox-env.ts";
+import { abortMerge, baseStatus, diffStat, hasCommittedChanges, hasCommittedChangesSync, mergeInProgress, mergeRun } from "../src/exec/git.ts";
+import { type TestBox, createTestBox, writeByHand } from "./box.ts";
 import { SKIP_IN_SANDBOX } from "./in-sandbox.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { fakeBackend } from "./sandbox-helpers.ts";
+import { REAL_GIT, git, makeRepo, tempDir, waitFor, withEnv } from "./helpers.ts";
 
-const REAL_GIT = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-
-const roots: string[] = [];
 const managers: RunManager[] = [];
 after(async () => {
-  const privateRuns = managers.flatMap((m) => m.list().map((run) => ({ repo: m.repo, id: run.id })));
   for (const m of managers) await m.shutdown().catch(() => {});
-  for (const { repo, id } of privateRuns) removePrivateRunDirs(repo, id);
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
-const git = (cwd: string, ...args: string[]) => execFileSync(REAL_GIT, args, { cwd, encoding: "utf8" }).trim();
 const WORKFLOW = `digraph Mini {
   graph [goal="{{ inputs.task }}"]
   start [shape=Mdiamond] exit [shape=Msquare]
@@ -57,31 +52,14 @@ const IMPLEMENT_WORKFLOW = `digraph ImplementTicket {
   start -> implement -> exit
 }`;
 
-function makeRepo(files: Record<string, string> = {}, workflow = WORKFLOW): string {
-  const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-git-")));
-  roots.push(root);
-  const repo = join(root, "app");
-  mkdirSync(join(repo, ".board", "workflows"), { recursive: true });
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  const all: Record<string, string> = {
-    "README.md": "# app\n",
-    ".board/check.sh": "true\n",
-    ".board/workflows/mini.dot": workflow,
-    ".board/workflows/two.dot": TWO_STAGE_WORKFLOW,
-    ".board/workflows/ver.dot": VERSION_WORKFLOW,
-    ".board/workflows/implement-ticket.dot": IMPLEMENT_WORKFLOW,
-    ...files,
-  };
-  for (const [path, text] of Object.entries(all)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
-  return repo;
-}
+const REPO_FILES = {
+  "README.md": "# app\n",
+  ".board/check.sh": "true\n",
+  ".board/workflows/mini.dot": WORKFLOW,
+  ".board/workflows/two.dot": TWO_STAGE_WORKFLOW,
+  ".board/workflows/ver.dot": VERSION_WORKFLOW,
+  ".board/workflows/implement-ticket.dot": IMPLEMENT_WORKFLOW,
+};
 
 function manager(options: ConstructorParameters<typeof RunManager>[0]): RunManager {
   const m = new RunManager(options);
@@ -93,128 +71,25 @@ function workflowPath(repo: string, name = "mini"): string {
   return join(repo, ".board", "workflows", `${name}.dot`);
 }
 
-function wrapChild(child: ChildProcess): SandboxProcess {
-  let spawnError: Error | undefined;
-  let settledStart = false;
-  let resolveStarted: (result: { error?: Error }) => void = () => {};
-  const started = new Promise<{ error?: Error }>((resolve) => {
-    resolveStarted = (result) => {
-      if (settledStart) return;
-      settledStart = true;
-      resolve(result);
-    };
-  });
-  child.once("spawn", () => resolveStarted({}));
-  let settledExit = false;
-  let resolveExited: (result: SandboxExit) => void = () => {};
-  const exited = new Promise<SandboxExit>((resolve) => {
-    resolveExited = (result) => {
-      if (settledExit) return;
-      settledExit = true;
-      resolve(result);
-    };
-  });
-  child.once("error", (error) => {
-    spawnError = error;
-    resolveStarted({ error });
-    resolveExited({ code: null, signal: null, error });
-  });
-  child.once("exit", (code, signal) => resolveExited({ code, signal }));
-  const exit = new Promise<SandboxExit>((resolve) => {
-    child.once("close", (code, signal) => resolve({ code, signal, ...(spawnError ? { error: spawnError } : {}) }));
-  });
-  return {
-    stdin: child.stdin ?? null,
-    stdout: child.stdout!,
-    stderr: child.stderr!,
-    ...(child.pid !== undefined ? { pid: child.pid } : {}),
-    started,
-    exited,
-    exit,
-    stop: async () => {
-      child.kill("SIGKILL");
-    },
-  };
-}
-
-interface RecordingProvider extends SandboxProvider {
-  opened: SandboxRun[];
-  removed: string[];
-  sandboxGitCalls: string[][];
-  sandboxSpawns: { command: string; args: string[] }[];
-}
-
 /**
- * A test sandbox: its processes run with a private home and named env, on a PATH without the host
- * git wrapper (the wrapper records host git calls). Git is launched by its real path so sandbox git
- * calls never land in the host log. `AGENT_FAB_TEST_SANDBOX` lets the test's marker scripts tell
- * inside from host.
+ * The test box on a PATH without the host git wrapper (the wrapper records host git calls). Git is
+ * launched by its real path so git in the box never lands in the host log. `AGENT_FAB_TEST_SANDBOX`
+ * lets the test's marker scripts tell inside from host.
  */
-function createRecordingProvider(options: { sandboxPath?: string; extraEnv?: Record<string, string> } = {}): RecordingProvider {
-  const opened: SandboxRun[] = [];
-  const removed: string[] = [];
-  const sandboxGitCalls: string[][] = [];
-  const sandboxSpawns: { command: string; args: string[] }[] = [];
-  const sandboxPath = options.sandboxPath ?? process.env.PATH ?? "";
-  return {
-    id: "testbox",
-    opened,
-    removed,
-    sandboxGitCalls,
-    sandboxSpawns,
-    async unavailable() {
-      return undefined;
-    },
-    async open(run): Promise<Sandbox> {
-      opened.push(run);
-      if (!run.home || !run.tmpdir) throw new Error("the test sandbox needs a private home and TMPDIR");
-      const home = run.home;
-      const tmp = run.tmpdir;
-      return {
-        cwd: run.worktree,
-        home,
-        tmpdir: tmp,
-        spawn(command, args, spawnOptions: SandboxSpawnOptions = {}) {
-          sandboxSpawns.push({ command, args });
-          if (command === "git") sandboxGitCalls.push([...args]);
-          const env = sandboxEnvironment({
-            home,
-            tmpdir: tmp,
-            names: run.sandboxEnv ?? [],
-            env: { AGENT_FAB_TEST_SANDBOX: "1", ...(options.extraEnv ?? {}), ...(spawnOptions.env ?? {}) },
-            host: { ...process.env, PATH: sandboxPath },
-          });
-          const child = spawn(command === "git" ? REAL_GIT : command, args, {
-            cwd: run.worktree,
-            env,
-            stdio: [spawnOptions.stdin === "none" ? "ignore" : "pipe", "pipe", "pipe"],
-            detached: true,
-          });
-          return wrapChild(child);
-        },
-      };
-    },
-    async remove(run) {
-      removed.push(run.id);
-    },
-  };
+function recordingBox(options: { path?: string } = {}): TestBox {
+  return createTestBox({ ...options, git: REAL_GIT, env: { AGENT_FAB_TEST_SANDBOX: "1" } });
 }
 
-function fakeBackend(prompt: (options: LlmSessionOptions) => Promise<LlmResult> | LlmResult): AgentBackend {
-  return {
-    id: "fake",
-    async openSession(options) {
-      return {
-        async prompt() {
-          return await prompt(options);
-        },
-        async steer() {},
-        async followUp() {},
-        async abort() {},
-        async close() {},
-      };
-    },
-  };
+/** A box with a `git-lfs` program on its PATH that just passes its input through */
+function recordingBoxWithLfs(): TestBox {
+  const dir = tempDir("af-fake-lfs-");
+  writeFileSync(join(dir, "git-lfs"), "#!/bin/sh\ncat\n", { mode: 0o755 });
+  return recordingBox({ path: `${dir}${delimiter}${process.env.PATH ?? ""}` });
+}
+
+/** What the manager hands to a provider that opens the box of this run */
+function boxRun(repo: string, id: string, branch: string): SandboxRun {
+  return { id, repo, branch, base: "main", prepareHome: () => {}, limits: DEFAULT_LIMITS };
 }
 
 function writingBackend(files: () => Record<string, string>): AgentBackend {
@@ -225,31 +100,6 @@ function writingBackend(files: () => Record<string, string>): AgentBackend {
     }
     return { text: "done", aborted: false };
   });
-}
-
-async function waitFor(check: () => boolean, ms = 15_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 15));
-  }
-}
-
-async function withEnv(over: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
-  const saved = new Map<string, string | undefined>();
-  for (const [k, v] of Object.entries(over)) {
-    saved.set(k, process.env[k]);
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  try {
-    await fn();
-  } finally {
-    for (const [k, v] of saved) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
 }
 
 /** A host git wrapper that logs cwd and args of every host git call and runs the real git */
@@ -279,7 +129,7 @@ function hostGitLog(root: string): { dir: string; log: string; originalPath: str
   };
 }
 
-/** Host git calls with a worktree of a run as their directory: must be none for a sandboxed run */
+/** Host git calls with the files of a run as their directory: must be none for a sandboxed run */
 function worktreeCalls(calls: { cwd: string; args: string }[], worktrees: readonly string[]): string[] {
   return calls
     .filter((c) => worktrees.some((w) => c.cwd === w || c.cwd.startsWith(`${w}/`)))
@@ -287,10 +137,10 @@ function worktreeCalls(calls: { cwd: string; args: string }[], worktrees: readon
 }
 
 describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
-  it("runs no host git in the worktree and does diff, diff size, base check, merge and discard on run/<id>", async () => {
-    const repo = makeRepo();
+  it("runs no host git in the run's files and does diff, diff size, base check, merge and discard on run/<id>", async () => {
+    const repo = makeRepo(REPO_FILES);
     const host = hostGitLog(dirname(repo));
-    const provider = createRecordingProvider({ sandboxPath: host.originalPath });
+    const provider = recordingBox({ path: host.originalPath });
     await withEnv({ PATH: `${host.dir}${delimiter}${host.originalPath}` }, async () => {
       const m = manager({ repo, backends: [writingBackend(() => ({ "feature.txt": "new\n" }))], sandboxProvider: provider });
       const state = await m.createRun(workflowPath(repo), "Sandboxed", { task: "Sandboxed" });
@@ -303,7 +153,6 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
       assert.match(patch, /diff --git a\/feature\.txt b\/feature\.txt/);
       assert.match(patch, /\+\+\+ b\/feature\.txt/);
       assert.match(patch, /\+new/);
-      assert.ok(provider.sandboxGitCalls.some((args) => args.includes("rev-parse") && args.includes("HEAD")), "HEAD came from git in the sandbox");
 
       // base check: main moved one commit since the run started
       writeFileSync(join(repo, "main.txt"), "main\n");
@@ -315,55 +164,55 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
       assert.match(notice ?? "", /Hooks of the repo were left out/);
       assert.equal(readFileSync(join(repo, "feature.txt"), "utf8"), "new\n");
       assert.equal(git(repo, "branch", "--list", state.branch), "");
-      assert.equal(existsSync(state.worktree), false);
+      assert.equal(existsSync(provider.work(state.id)), false);
 
-      // discard another sandboxed run: branch and worktree go, nothing merged
+      // discard another sandboxed run: branch and box go, nothing merged
       const second = await m.createRun(workflowPath(repo), "Discard", { task: "Discard" });
       await waitFor(() => second.status === "succeeded" || second.status === "failed");
       assert.equal(second.status, "succeeded", second.error);
-      writeFileSync(join(second.worktree, "discarded.txt"), "x\n");
+      writeByHand(provider, second, "discarded.txt", "x\n");
       await m.discard(second.id);
       assert.equal(git(repo, "branch", "--list", second.branch), "");
-      assert.equal(existsSync(second.worktree), false);
+      assert.equal(existsSync(provider.work(second.id)), false);
       assert.equal(existsSync(join(repo, "discarded.txt")), false);
 
-      const worktrees = [state.worktree, second.worktree];
-      assert.deepEqual(worktreeCalls(host.calls(), worktrees), [], `host git ran in a run worktree:\n${worktreeCalls(host.calls(), worktrees).join("\n")}`);
+      const worktrees = [provider.work(state.id), provider.work(second.id)];
+      assert.deepEqual(worktreeCalls(host.calls(), worktrees), [], `host git ran in the files of a run:\n${worktreeCalls(host.calls(), worktrees).join("\n")}`);
       assert.ok(host.calls().some((c) => c.cwd === repo), "host git still worked in the main repo");
     });
   });
 
   it("commits uncommitted changes inside the sandbox before a diff or merge needs them", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const host = hostGitLog(dirname(repo));
-    const provider = createRecordingProvider({ sandboxPath: host.originalPath });
+    const provider = recordingBox({ path: host.originalPath });
     await withEnv({ PATH: `${host.dir}${delimiter}${host.originalPath}` }, async () => {
       const m = manager({ repo, backends: [writingBackend(() => ({ "feature.txt": "one\n" }))], sandboxProvider: provider });
       const state = await m.createRun(workflowPath(repo), "Pending", { task: "Pending" });
       await waitFor(() => state.status === "succeeded" || state.status === "failed");
       assert.equal(state.status, "succeeded", state.error);
 
-      writeFileSync(join(state.worktree, "hand.txt"), "by hand\n");
-      const before = provider.sandboxGitCalls.length;
+      writeByHand(provider, state, "hand.txt", "by hand\n");
+      const before = provider.gitCalls.length;
       const patch = await m.diff(state.id);
       assert.match(patch, /\+by hand/);
-      const calls = provider.sandboxGitCalls.slice(before).map((args) => args.join(" "));
-      assert.ok(calls.some((line) => /(?:^| )add (?:-u|-- )/.test(line)), "git add ran in the sandbox");
-      assert.ok(calls.some((line) => line.includes("commit ") && line.includes("changes before diff or merge")), "the commit ran in the sandbox");
-      assert.match(git(repo, "log", "-1", "--format=%s", `refs/heads/${state.branch}`), /changes before diff or merge/);
+      const calls = provider.gitCalls.slice(before).map((args) => args.join(" "));
+      assert.ok(calls.some((line) => /(?:^| )add -A$/.test(line)), "git add ran in the sandbox");
+      assert.ok(calls.some((line) => line.includes("commit ") && line.includes("changes before diff")), "the commit ran in the sandbox");
+      assert.match(git(repo, "log", "-1", "--format=%s", `refs/heads/${state.branch}`), /changes before diff/);
       assert.equal(git(repo, "status", "--porcelain", "--untracked-files=no"), "", "main checkout is clean");
 
-      writeFileSync(join(state.worktree, "hand2.txt"), "before merge\n");
+      writeByHand(provider, state, "hand2.txt", "before merge\n");
       await m.merge(state.id);
       assert.equal(readFileSync(join(repo, "hand2.txt"), "utf8"), "before merge\n");
-      assert.deepEqual(worktreeCalls(host.calls(), [state.worktree]), []);
+      assert.deepEqual(worktreeCalls(host.calls(), [provider.work(state.id)]), []);
     });
   });
 
   it("creates version tags on the host, in the main repo, for a commit of run/<id>", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const host = hostGitLog(dirname(repo));
-    const provider = createRecordingProvider({ sandboxPath: host.originalPath });
+    const provider = recordingBox({ path: host.originalPath });
     await withEnv({ PATH: `${host.dir}${delimiter}${host.originalPath}` }, async () => {
       const m = manager({ repo, backends: [fakeBackend(() => ({ text: "done", aborted: false }))], sandboxProvider: provider });
       const state = await m.createRun(workflowPath(repo, "ver"), "Versioned", { task: "Versioned" });
@@ -377,20 +226,19 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
       const tagCalls = host.calls().filter((c) => c.args.includes("tag") && c.args.includes(tag));
       assert.ok(tagCalls.length > 0, "the tag was created by host git");
       assert.ok(tagCalls.every((c) => c.cwd === repo), "the tag was created in the main repo");
-      assert.ok(provider.sandboxGitCalls.every((args) => !args.includes("tag")), "no git tag ran in the sandbox");
+      assert.ok(provider.gitCalls.every((args) => !args.includes("tag")), "no git tag ran in the sandbox");
       await m.merge(state.id);
       assert.equal(git(repo, "tag", "-l", tag), tag);
-      assert.deepEqual(worktreeCalls(host.calls(), [state.worktree]), []);
+      assert.deepEqual(worktreeCalls(host.calls(), [provider.work(state.id)]), []);
     });
   });
 
   it("merging a sandboxed run runs no hook from the run, also with core.hooksPath in the repo, and says hooks were left out", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-hooks-")));
-    roots.push(root);
-    const repo = makeRepo();
+    const root = tempDir("agent-fab-sandbox-hooks-");
+    const repo = makeRepo(REPO_FILES);
     git(repo, "config", "core.hooksPath", ".husky");
     const marker = join(root, "hook-ran");
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const hook = (name: string) => `#!/bin/sh\necho ${name} >> ${JSON.stringify(marker)}\n`;
     const backend = writingBackend(() => ({
       ".husky/post-commit": hook("post-commit"),
@@ -403,8 +251,9 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     const state = await m.createRun(workflowPath(repo), "Hooks", { task: "Hooks" });
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
     assert.equal(state.status, "succeeded", state.error);
-    // make the hooks executable in the worktree commit (the run could chmod them itself)
-    for (const name of ["post-commit", "post-merge", "pre-merge-commit", "reference-transaction"]) chmodSync(join(state.worktree, ".husky", name), 0o755);
+    // make the hooks executable in the run's commit (the run could chmod them itself)
+    for (const name of ["post-commit", "post-merge", "pre-merge-commit", "reference-transaction"]) chmodSync(join(provider.work(state.id), ".husky", name), 0o755);
+    state.box!.open = true;
     await m.commitPending(state.id, "agent-fab: executable hooks");
     assert.equal(existsSync(marker), false, "no hook ran during the run's checkpoints");
     const notice = await m.merge(state.id);
@@ -414,28 +263,9 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     assert.equal(readFileSync(join(repo, "feature.txt"), "utf8"), "new\n");
   });
 
-  it("tells the provider exactly which paths in .git a run may write to, and no others", async () => {
-    const repo = makeRepo();
-    const provider = createRecordingProvider();
-    const m = manager({ repo, backends: [fakeBackend(() => ({ text: "done", aborted: false }))], sandboxProvider: provider });
-    const state = await m.createRun(workflowPath(repo), "Paths", { task: "Paths" });
-    await waitFor(() => state.status === "succeeded" || state.status === "failed");
-    assert.equal(state.status, "succeeded", state.error);
-    const run = provider.opened[0]!;
-    assert.ok(run.git, "the provider learns the git paths");
-    const common = join(repo, ".git");
-    const worktreeGitDir = resolve(state.worktree, /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(join(state.worktree, ".git"), "utf8"))![1]!);
-    assert.equal(run.git.dir, common);
-    assert.deepEqual(run.git.write, [join(common, "objects"), join(common, "refs", "heads", "run"), join(common, "logs", "refs", "heads", "run"), worktreeGitDir]);
-    assert.deepEqual(run.git.readOnly, [join(worktreeGitDir, "gitdir"), join(worktreeGitDir, "commondir"), join(worktreeGitDir, "config.worktree"), join(state.worktree, ".git")]);
-    for (const forbidden of [join(common, "config"), join(common, "hooks"), common, join(common, "refs", "heads", "main")]) {
-      assert.ok(!run.git.write.includes(forbidden), `write must not include ${forbidden}`);
-    }
-  });
-
   it("turns automatic clean-up off for git inside the sandbox (gc.auto and maintenance.auto)", async () => {
-    const repo = makeRepo();
-    const provider = createRecordingProvider();
+    const repo = makeRepo(REPO_FILES);
+    const provider = recordingBox();
     const m = manager({ repo, backends: [fakeBackend(() => ({ text: "done", aborted: false }))], sandboxProvider: provider });
     const state = await m.createRun(workflowPath(repo), "Cleanup", { task: "Cleanup" });
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
@@ -448,28 +278,23 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     assert.equal(env.GIT_CONFIG_KEY_1, "maintenance.auto");
     assert.equal(env.GIT_CONFIG_VALUE_1, "false");
     // git itself in the sandbox sees both settings
-    const dirs = ensurePrivateRunDirs(repo, "cleanup-test");
-    try {
-      const sandbox = await provider.open({ id: "cleanup-test", worktree: repo, repo, home: dirs.home, tmpdir: dirs.tmpdir });
-      const read = (key: string) =>
-        new Promise<string>((resolve) => {
-          const proc = sandbox.spawn("git", ["config", "--get", key], { stdin: "none" });
-          let out = "";
-          proc.stdout.on("data", (d) => (out += String(d)));
-          void proc.exit.then(() => resolve(out.trim()));
-        });
-      assert.equal(await read("gc.auto"), "0");
-      assert.equal(await read("maintenance.auto"), "false");
-    } finally {
-      removePrivateRunDirs(repo, "cleanup-test");
-    }
+    const sandbox = await provider.open(boxRun(repo, "cleanup-test", state.branch));
+    const read = (key: string) =>
+      new Promise<string>((resolve) => {
+        const proc = sandbox.spawn("git", ["config", "--get", key], { stdin: "none" });
+        let out = "";
+        proc.stdout.on("data", (d) => (out += String(d)));
+        void proc.exit.then(() => resolve(out.trim()));
+      });
+    assert.equal(await read("gc.auto"), "0");
+    assert.equal(await read("maintenance.auto"), "false");
+    await sandbox.stopAll!();
     // and agent-fab's git commands inside the sandbox pass both explicitly
-    assert.ok(provider.sandboxGitCalls.some((args) => args.includes("gc.auto=0") && args.includes("maintenance.auto=false")));
+    assert.ok(provider.gitCalls.some((args) => args.includes("gc.auto=0") && args.includes("maintenance.auto=false")));
   });
 
   it("refuses a repo with the reftable format, with a clear message, and does not touch it", async (t) => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-reftable-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-sandbox-reftable-");
     const repo = join(root, "app");
     mkdirSync(join(repo, ".board", "workflows"), { recursive: true });
     try {
@@ -484,14 +309,14 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     writeFileSync(join(repo, "README.md"), "# app\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "init");
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const m = manager({ repo, backends: [fakeBackend(() => ({ text: "done", aborted: false }))], sandboxProvider: provider });
     const message = await m.sandboxBlocker();
     assert.match(message ?? "", /reftable/i);
     assert.match(message ?? "", /branches cannot be protected/i);
-    const worktreesBefore = git(repo, "worktree", "list");
+    const branchesBefore = git(repo, "branch", "--list");
     await assert.rejects(m.createRun(workflowPath(repo), "Ref", { task: "Ref" }), /reftable[\s\S]*branches cannot be protected/i);
-    assert.equal(git(repo, "worktree", "list"), worktreesBefore, "no worktree was created");
+    assert.equal(git(repo, "branch", "--list"), branchesBefore, "no branch was created");
     assert.equal(m.list().length, 0);
     const pilot = new AutoPilot(m);
     await assert.rejects(pilot.start("feat"), /reftable/i);
@@ -505,15 +330,14 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
   });
 
   it("runs no nested fsmonitor, hook or filter on the host during checkpoint, diff, update and merge", { timeout: 60_000 }, async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-nested-")));
-    roots.push(root);
-    const repo = makeRepo({}, TWO_STAGE_WORKFLOW);
+    const root = tempDir("agent-fab-sandbox-nested-");
+    const repo = makeRepo({ ...REPO_FILES, ".board/workflows/mini.dot": TWO_STAGE_WORKFLOW });
     git(repo, "config", "core.hooksPath", ".husky");
     const hostMarker = join(root, "host-ran");
     const sandboxMarker = join(root, "sandbox-ran");
     const markerScript = (name: string, input = false) =>
       `#!/bin/sh\nif [ -n "$AGENT_FAB_TEST_SANDBOX" ]; then echo ${name} >> ${JSON.stringify(sandboxMarker)}; else echo ${name} >> ${JSON.stringify(hostMarker)}; fi\n${input ? "cat\n" : ""}`;
-    const provider = createRecordingProvider({ extraEnv: { AGENT_FAB_TEST_SANDBOX: "1" } });
+    const provider = recordingBox();
     let first = true;
     const backend = fakeBackend((options) => {
       const cwd = options.cwd;
@@ -526,6 +350,7 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
         writeFileSync(join(cwd, ".husky", "post-merge"), markerScript("hook-post-merge"));
         chmodSync(join(cwd, ".husky", "post-commit"), 0o755);
         chmodSync(join(cwd, ".husky", "post-merge"), 0o755);
+        git(cwd, "config", "core.hooksPath", ".husky");
         // A nested repository with core.fsmonitor, tracked as a gitlink.
         const nested = join(cwd, "nested");
         mkdirSync(nested, { recursive: true });
@@ -567,67 +392,54 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     await m.merge(state.id);
     assert.equal(existsSync(hostMarker), false, "merge ran a nested program, hook or filter on the host");
     const sandboxRan = readFileSync(sandboxMarker, "utf8");
-    assert.match(sandboxRan, /fsmonitor/, "the nested fsmonitor ran inside the sandbox");
+    assert.doesNotMatch(sandboxRan, /fsmonitor/, "agent-fab's git commands run no fsmonitor, also not in the sandbox");
     assert.match(sandboxRan, /hook-post-merge/, "the hook under core.hooksPath ran inside the sandbox for the update merge");
     assert.doesNotMatch(sandboxRan, /hook-post-commit/, "checkpoints run no hook");
   });
 
   it("aborts a failed update's merge inside the sandbox, not on the host", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const host = hostGitLog(dirname(repo));
-    const worktree = join(dirname(repo), "wt-abort");
-    git(repo, "worktree", "add", "-q", "-b", "run/abort", worktree, "main");
-    writeFileSync(join(worktree, "README.md"), "# run\n");
-    git(worktree, "commit", "-qam", "run change");
+    git(repo, "checkout", "-qb", "run/abort");
+    writeFileSync(join(repo, "README.md"), "# run\n");
+    git(repo, "commit", "-qam", "run change");
+    git(repo, "checkout", "-q", "main");
     writeFileSync(join(repo, "README.md"), "# main\n");
-    git(repo, "add", "README.md");
-    git(repo, "commit", "-qm", "main change");
-    try {
-      git(worktree, "merge", "main");
-    } catch {
-      // conflict: the merge is left in progress in the worktree
-    }
-    assert.ok(existsSync(join(worktree, ".git")));
-    const dirs = ensurePrivateRunDirs(repo, "abort-test");
-    const provider = createRecordingProvider({ sandboxPath: host.originalPath });
-    try {
-      const sandbox = await provider.open({ id: "abort-test", worktree, repo, home: dirs.home, tmpdir: dirs.tmpdir });
-      const target = { repo, worktree, branch: "run/abort", id: "abort-test", sandboxed: true, sandbox };
-      assert.equal(await mergeInProgress(target), true);
-      assert.equal(mergeInProgressSync(target), true);
-      await withEnv({ PATH: `${host.dir}${delimiter}${host.originalPath}` }, async () => {
-        const before = provider.sandboxGitCalls.length;
-        await abortMerge(target);
-        const calls = provider.sandboxGitCalls.slice(before).map((args) => args.join(" "));
-        assert.ok(calls.some((line) => line.endsWith("merge --abort")), "git merge --abort ran in the sandbox");
-        assert.deepEqual(worktreeCalls(host.calls(), [worktree]), [], "no host git ran in the worktree");
-      });
-      assert.equal(mergeInProgressSync(target), false);
-      assert.equal(await mergeInProgress(target), false);
-    } finally {
-      removePrivateRunDirs(repo, "abort-test");
-    }
+    git(repo, "commit", "-qam", "main change");
+    const provider = recordingBox({ path: host.originalPath });
+    const sandbox = await provider.open(boxRun(repo, "abort-test", "run/abort"));
+    const worktree = provider.work("abort-test");
+    assert.throws(() => git(worktree, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "main"), "a conflict leaves the merge in progress");
+    const target = { repo, worktree: "", branch: "run/abort", sandboxed: true, sandbox };
+    assert.equal(await mergeInProgress(target), true);
+    await withEnv({ PATH: `${host.dir}${delimiter}${host.originalPath}` }, async () => {
+      const before = provider.gitCalls.length;
+      await abortMerge(target);
+      const calls = provider.gitCalls.slice(before).map((args) => args.join(" "));
+      assert.ok(calls.some((line) => line.endsWith("merge --abort")), "git merge --abort ran in the sandbox");
+      assert.deepEqual(worktreeCalls(host.calls(), [worktree]), [], "no host git ran in the run's files");
+    });
+    assert.equal(await mergeInProgress(target), false);
+    await sandbox.stopAll!();
   });
 
   it("AutoPilot.unresolved commits pending changes in the sandbox and reads the ticket from the run branch", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-add.md": "# 01: Add\n\n**Status:** ready-for-agent\n\n- [ ] works\n",
     });
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const m = manager({ repo, backends: [writingBackend(() => ({}))], sandboxProvider: provider });
     const state = await m.createRun(workflowPath(repo), "Ticket", { task: "Ticket", ticket: ".scratch/feat/issues/01-add.md" });
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
     assert.equal(state.status, "succeeded", state.error);
-    // the ticket is resolved only in the worktree by hand, not committed yet
-    writeFileSync(
-      join(state.worktree, ".scratch/feat/issues/01-add.md"),
-      "# 01: Add\n\n**Status:** resolved\n\n- [x] works\n",
-    );
+    // the ticket is resolved only in the box by hand, not committed yet
+    writeByHand(provider, state, ".scratch/feat/issues/01-add.md", "# 01: Add\n\n**Status:** resolved\n\n- [x] works\n");
     const pilot = new AutoPilot(m);
     const unresolved = (pilot as unknown as { unresolved(run: RunState): Promise<string | undefined> }).unresolved.bind(pilot);
-    const before = provider.sandboxGitCalls.length;
+    const before = provider.gitCalls.length;
     assert.equal(await unresolved(state), undefined, "the ticket is resolved in what would be merged");
-    const calls = provider.sandboxGitCalls.slice(before).map((args) => args.join(" "));
+    const calls = provider.gitCalls.slice(before).map((args) => args.join(" "));
     assert.ok(calls.some((line) => line.includes("commit") && line.includes("changes before merge")), "pending changes were committed in the sandbox");
     assert.match(git(repo, "show", `refs/heads/${state.branch}:.scratch/feat/issues/01-add.md`), /\*\*Status:\*\* resolved/);
     await m.discard(state.id);
@@ -635,14 +447,13 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
 
   it("AutoPilot halts the pass with the error when pending changes cannot be committed before merging", async () => {
     const ticketPath = ".scratch/feat/issues/01-add.md";
-    const repo = makeRepo({ [ticketPath]: "# 01: Add\n\n**Status:** ready-for-agent\n\n- [ ] works\n" });
-    const provider = createRecordingProvider();
+    const repo = makeRepo({ ...REPO_FILES, [ticketPath]: "# 01: Add\n\n**Status:** ready-for-agent\n\n- [ ] works\n" });
+    const provider = recordingBox();
     let lockPath = "";
     const backend = fakeBackend((options) => {
       writeFileSync(join(options.cwd, ticketPath), "# 01: Add\n\n**Status:** resolved\n\n- [x] works\n");
       writeFileSync(join(options.cwd, "done.txt"), "done\n");
-      const worktreeGitDir = resolve(options.cwd, /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(join(options.cwd, ".git"), "utf8"))![1]!);
-      lockPath = join(worktreeGitDir, "index.lock");
+      lockPath = join(options.cwd, ".git", "index.lock");
       writeFileSync(lockPath, "stale lock\n");
       return { text: "done", aborted: false };
     });
@@ -660,14 +471,13 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
   });
 
   it("deleting the autopilot pass branch after a sandboxed pass runs no merged reference-transaction hook", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-pass-hooks-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-sandbox-pass-hooks-");
     const ticketPath = ".scratch/feat/issues/01-add.md";
-    const repo = makeRepo({ [ticketPath]: "# 01: Add\n\n**Status:** ready-for-agent\n\n- [ ] works\n" });
+    const repo = makeRepo({ ...REPO_FILES, [ticketPath]: "# 01: Add\n\n**Status:** ready-for-agent\n\n- [ ] works\n" });
     git(repo, "config", "core.hooksPath", ".husky");
     const marker = join(root, "hook-ran");
     const hook = `#!/bin/sh\necho reference-transaction >> ${JSON.stringify(marker)}\n`;
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const backend = fakeBackend((options) => {
       writeFileSync(join(options.cwd, ticketPath), "# 01: Add\n\n**Status:** resolved\n\n- [x] works\n");
       mkdirSync(join(options.cwd, ".husky"), { recursive: true });
@@ -691,18 +501,24 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
 
   it("allows a filter listed in sandboxFilters and runs it normally on a sandboxed merge", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".board/config.json": JSON.stringify({ sandboxFilters: ["upper"] }),
       ".gitattributes": "*.txt filter=upper\n",
       "a.txt": "hello\n",
     });
     git(repo, "config", "filter.upper.clean", "tr a-z A-Z");
     git(repo, "config", "filter.upper.smudge", "tr A-Z a-z");
-    git(repo, "add", "a.txt");
+    // A plain add skips a.txt as unchanged once the index is newer than the file, so the new filter would not run.
+    git(repo, "add", "--renormalize", "a.txt");
     git(repo, "commit", "-qm", "store filtered content");
     assert.equal(git(repo, "show", ":a.txt"), "HELLO", "index stores the cleaned content");
 
-    const provider = createRecordingProvider();
-    const backend = writingBackend(() => ({ "a.txt": "world\n", "b.txt": "new\n" }));
+    const provider = recordingBox();
+    const backend = fakeBackend((options) => {
+      writeFileSync(join(options.cwd, "a.txt"), "world\n");
+      writeFileSync(join(options.cwd, "b.txt"), "new\n");
+      return { text: "done", aborted: false };
+    });
     const m = manager({ repo, backends: [backend], sandboxProvider: provider });
     assert.equal(await m.filterBlocker(), undefined);
     const state = await m.createRun(workflowPath(repo), "Filtered", { task: "Filtered" });
@@ -717,7 +533,7 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
   });
 
   it("allows plain git-lfs, git lfs and git-crypt filters without listing them", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     git(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f");
     git(repo, "config", "filter.lfs.smudge", "git-lfs smudge -- %f");
     git(repo, "config", "filter.lfs.process", "git-lfs filter-process");
@@ -727,7 +543,7 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     git(repo, "config", "filter.git-crypt.smudge", "git-crypt smudge --key-file=/tmp/key");
     git(repo, "config", "filter.git-crypt.clean", "git-crypt clean --key-file=/tmp/key");
     git(repo, "config", "diff.lfs.textconv", "git-lfs textconv %f");
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const m = manager({ repo, backends: [writingBackend(() => ({ "feature.txt": "new\n" }))], sandboxProvider: provider });
     assert.equal(await m.filterBlocker(), undefined);
     const state = await m.createRun(workflowPath(repo), "Lfs", { task: "Lfs" });
@@ -738,14 +554,14 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
   });
 
   it("refuses an unlisted git filter at the start and again before merge, update and delivery", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     git(repo, "config", "filter.evil.clean", "sh ./evil.sh");
     git(repo, "config", "merge.evil.driver", "sh ./evil.sh %O %A %B %A");
     git(repo, "config", "diff.evil.command", "sh ./evil.sh");
     git(repo, "config", "diff.evil.textconv", "sh ./evil.sh");
     git(repo, "config", "diff.external", "sh ./evil.sh");
     git(repo, "config", "filter.bad.clean", "git-lfs clean; sh ./evil.sh");
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const m = manager({ repo, backends: [writingBackend(() => ({ "feature.txt": "new\n" }))], sandboxProvider: provider });
     const blocker = await m.sandboxBlocker();
     for (const key of ["filter.evil.clean", "merge.evil.driver", "diff.evil.command", "diff.evil.textconv", "diff.external", "filter.bad.clean"]) {
@@ -753,10 +569,10 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     }
     assert.match(blocker ?? "", /sandboxFilters/);
     assert.match(blocker ?? "", /\.board\/config\.json/);
-    const worktreesBefore = git(repo, "worktree", "list");
+    const branchesBefore = git(repo, "branch", "--list");
     await assert.rejects(m.createRun(workflowPath(repo), "Blocked", { task: "Blocked" }), /filter\.evil\.clean[\s\S]*sandboxFilters/);
     assert.equal(m.list().length, 0);
-    assert.equal(git(repo, "worktree", "list"), worktreesBefore, "no worktree was created");
+    assert.equal(git(repo, "branch", "--list"), branchesBefore, "no branch was created");
 
     for (const section of ["filter.evil", "merge.evil", "diff.evil", "filter.bad"]) git(repo, "config", "--remove-section", section);
     git(repo, "config", "--unset-all", "diff.external");
@@ -766,7 +582,7 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
 
     git(repo, "config", "filter.evil.clean", "sh ./evil.sh");
     await assert.rejects(m.merge(state.id), /filter\.evil\.clean[\s\S]*sandboxFilters/);
-    assert.equal(existsSync(state.worktree), true, "merge changed nothing");
+    assert.equal(existsSync(provider.work(state.id)), true, "merge changed nothing");
     assert.ok(git(repo, "branch", "--list", state.branch).includes(state.branch));
     assert.equal(existsSync(join(repo, "feature.txt")), false);
     await assert.rejects(m.update(state.id), /filter\.evil\.clean[\s\S]*sandboxFilters/);
@@ -780,6 +596,7 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
 
   it("refuses an unlisted filter that runs a repo script before merge and update, while the unchecked merge would run it", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".gitattributes": "z.txt filter=up\n",
       "up.sh": "#!/bin/sh\ncat\n",
       "z.txt": "hello\n",
@@ -788,11 +605,15 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     const hostMarker = join(root, "host-ran");
     const sandboxMarker = join(root, "sandbox-ran");
     const script = `#!/bin/sh\nif [ -n "$AGENT_FAB_TEST_SANDBOX" ]; then echo up >> ${JSON.stringify(sandboxMarker)}; else echo up >> ${JSON.stringify(hostMarker)}; fi\ncat\n`;
-    const provider = createRecordingProvider({ extraEnv: { AGENT_FAB_TEST_SANDBOX: "1" } });
+    git(repo, "config", "filter.up.clean", "git-lfs clean -- %f");
+    git(repo, "config", "filter.up.smudge", "git-lfs smudge -- %f");
+    const provider = recordingBoxWithLfs();
     const backend = fakeBackend((options) => {
-      // the filter is configured while the run is open, after the start check
-      git(repo, "config", "filter.up.clean", "sh ./up.sh");
-      git(repo, "config", "filter.up.smudge", "sh ./up.sh");
+      // the filter is configured while the run is open, after the start check; the box has its own configuration
+      for (const dir of [repo, options.cwd]) {
+        git(dir, "config", "filter.up.clean", "sh ./up.sh");
+        git(dir, "config", "filter.up.smudge", "sh ./up.sh");
+      }
       writeFileSync(join(options.cwd, "up.sh"), script);
       writeFileSync(join(options.cwd, "z.txt"), "changed\n");
       return { text: "done", aborted: false };
@@ -818,12 +639,14 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
 
   it("refuses a base check with an unlisted merge driver before merge-tree runs it, while the unchecked base check would", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".gitattributes": "a.txt merge=drv\n",
       "a.txt": "base\n",
     });
     const root = dirname(repo);
     const hostMarker = join(root, "host-ran");
-    const provider = createRecordingProvider();
+    git(repo, "config", "merge.drv.driver", "git-lfs merge-driver --ancestor %O --current %A --base %B --other %O --output %A");
+    const provider = recordingBoxWithLfs();
     const backend = fakeBackend((options) => {
       git(repo, "config", "merge.drv.driver", "sh %B");
       writeFileSync(join(options.cwd, "a.txt"), `#!/bin/sh\ntouch ${JSON.stringify(hostMarker)}\n`);
@@ -854,12 +677,13 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
 
   it("keeps diff programs from running in host change checks before a delivery", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".gitattributes": "*.sh diff=evil\n",
       "x.sh": "#!/bin/sh\necho base >/dev/null\n",
     });
     const root = dirname(repo);
     const hostMarker = join(root, "host-ran");
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const backend = fakeBackend((options) => {
       git(repo, "config", "diff.evil.textconv", "sh");
       writeFileSync(join(options.cwd, "x.sh"), `#!/bin/sh\ntouch ${JSON.stringify(hostMarker)}\n`);
@@ -872,10 +696,10 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     assert.equal(existsSync(hostMarker), false, "no diff program ran during the run or its diff size");
     assert.match((await m.filterBlocker()) ?? "", /diff\.evil\.textconv[\s\S]*sandboxFilters/);
 
-    const target = { repo, worktree: state.worktree, branch: state.branch, id: state.id, sandboxed: true };
+    const target = { repo, worktree: "", branch: state.branch, sandboxed: true };
     assert.equal(await hasCommittedChanges(target, state.baseBranch), true);
     assert.equal(hasCommittedChangesSync(target, state.baseBranch), true);
-    assert.ok((await diffStat(target, state.baseBranch, { commitPending: false })).files >= 1);
+    assert.ok((await diffStat(target, state.baseBranch)).files >= 1);
     assert.equal(existsSync(hostMarker), false, "the sandboxed host diff checks ran the textconv program");
     await assert.rejects(m.deliver(state.id), /diff\.evil\.textconv[\s\S]*sandboxFilters/);
     assert.equal(existsSync(hostMarker), false, "the refused delivery ran the textconv program on the host");
@@ -892,8 +716,8 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
   });
 
   it("keeps the busy flag while update checks filters, so a concurrent update is refused", async () => {
-    const repo = makeRepo();
-    const m = manager({ repo, backends: [writingBackend(() => ({ "feature.txt": "new\n" }))], sandboxProvider: createRecordingProvider() });
+    const repo = makeRepo(REPO_FILES);
+    const m = manager({ repo, backends: [writingBackend(() => ({ "feature.txt": "new\n" }))], sandboxProvider: recordingBox() });
     const state = await m.createRun(workflowPath(repo), "Busy", { task: "Busy" });
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
     assert.equal(state.status, "succeeded", state.error);
@@ -919,8 +743,8 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
   });
 
   it("refuses when the repo's git configuration for filters cannot be read", async () => {
-    const repo = makeRepo();
-    const provider = createRecordingProvider();
+    const repo = makeRepo(REPO_FILES);
+    const provider = recordingBox();
     const m = manager({ repo, backends: [writingBackend(() => ({ "feature.txt": "new\n" }))], sandboxProvider: provider });
     writeFileSync(join(repo, ".git", "config"), "[[[ not a valid git config\n");
     const message = await m.sandboxBlocker();
@@ -928,23 +752,24 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     await assert.rejects(m.createRun(workflowPath(repo), "Broken", { task: "Broken" }), /Could not read the repo's git configuration/);
     assert.equal(m.list().length, 0);
 
-    const secondRepo = makeRepo();
-    const second = manager({ repo: secondRepo, backends: [writingBackend(() => ({ "feature.txt": "new\n" }))], sandboxProvider: createRecordingProvider() });
+    const secondRepo = makeRepo(REPO_FILES);
+    const second = manager({ repo: secondRepo, backends: [writingBackend(() => ({ "feature.txt": "new\n" }))], sandboxProvider: provider });
     const state = await second.createRun(workflowPath(secondRepo), "BrokenLater", { task: "BrokenLater" });
     await waitFor(() => state.status === "succeeded" || state.status === "failed");
     assert.equal(state.status, "succeeded", state.error);
     writeFileSync(join(secondRepo, ".git", "config"), "[[[ not a valid git config\n");
     await assert.rejects(second.merge(state.id), /Could not read the repo's git configuration/);
-    assert.equal(existsSync(state.worktree), true);
+    assert.equal(existsSync(provider.work(state.id)), true);
   });
 
-  it("refuses the next pass worktree when the repo gains an unlisted filter", async () => {
+  it("refuses the next run of a pass when the repo gains an unlisted filter", async () => {
     const ticket = (number: string, title: string) => `# ${number}: ${title}\n\n**Status:** ready-for-agent\n\n- [ ] works\n`;
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B"),
     });
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const backend = fakeBackend((options) => {
       const first = options.sessionName.startsWith("agent-fab · 01");
       const ticketPath = first ? ".scratch/feat/issues/01-a.md" : ".scratch/feat/issues/02-b.md";
@@ -970,12 +795,13 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     assert.equal(ended.status, "halted");
     assert.match(ended.reason ?? "", /filter\.evil\.clean[\s\S]*sandboxFilters/);
     assert.equal(m.list().length, 0, "no second run started");
-    assert.equal(git(repo, "worktree", "list").trim().split("\n").length, 1, "no second worktree was created");
+    assert.equal(git(repo, "branch", "--list", "run/*"), "", "no second branch was created");
   });
 
   it("refuses a sandboxed pass merge and delivery when an unlisted filter appears, while the unchecked merge would run it", async () => {
     const ticketPath = ".scratch/feat/issues/01-a.md";
     const repo = makeRepo({
+      ...REPO_FILES,
       [ticketPath]: "# 01: A\n\n**Status:** ready-for-agent\n\n- [ ] works\n",
       ".gitattributes": "z.txt filter=up\n",
       "up.sh": "#!/bin/sh\ncat\n",
@@ -984,7 +810,9 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     const root = dirname(repo);
     const hostMarker = join(root, "host-ran");
     const script = `#!/bin/sh\nif [ -n "$AGENT_FAB_TEST_SANDBOX" ]; then echo up >> ${JSON.stringify(join(root, "sandbox-ran"))}; else echo up >> ${JSON.stringify(hostMarker)}; fi\ncat\n`;
-    const provider = createRecordingProvider({ extraEnv: { AGENT_FAB_TEST_SANDBOX: "1" } });
+    git(repo, "config", "filter.up.clean", "git-lfs clean -- %f");
+    git(repo, "config", "filter.up.smudge", "git-lfs smudge -- %f");
+    const provider = recordingBoxWithLfs();
     const backend = fakeBackend((options) => {
       writeFileSync(join(options.cwd, ticketPath), "# 01: A\n\n**Status:** resolved\n\n- [x] works\n");
       writeFileSync(join(options.cwd, "up.sh"), script);
@@ -1014,17 +842,17 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
   });
 
   it("runs no hook on the host when a pass checks out the pass branch for the next ticket", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-pass-checkout-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-sandbox-pass-checkout-");
     const ticket = (number: string, title: string) => `# ${number}: ${title}\n\n**Status:** ready-for-agent\n\n- [ ] works\n`;
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B"),
     });
     git(repo, "config", "core.hooksPath", ".husky");
     const marker = join(root, "hook-ran");
     const hook = `#!/bin/sh\necho post-checkout >> ${JSON.stringify(marker)}\n`;
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const backend = fakeBackend((options) => {
       const first = options.sessionName.startsWith("agent-fab · 01");
       const ticketPath = first ? ".scratch/feat/issues/01-a.md" : ".scratch/feat/issues/02-b.md";
@@ -1047,17 +875,16 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
   });
 
   it("runs no hook on the host when delivering a pass with sandboxed runs", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-sandbox-pass-deliver-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-sandbox-pass-deliver-");
     const ticketPath = ".scratch/feat/issues/01-a.md";
-    const repo = makeRepo({ [ticketPath]: "# 01: A\n\n**Status:** ready-for-agent\n\n- [ ] works\n" });
+    const repo = makeRepo({ ...REPO_FILES, [ticketPath]: "# 01: A\n\n**Status:** ready-for-agent\n\n- [ ] works\n" });
     git(repo, "config", "core.hooksPath", ".husky");
     const origin = join(root, "origin.git");
     git(root, "init", "-q", "--bare", origin);
     git(repo, "remote", "add", "origin", origin);
     const marker = join(root, "hook-ran");
     const hook = (name: string) => `#!/bin/sh\necho ${name} >> ${JSON.stringify(marker)}\n`;
-    const provider = createRecordingProvider();
+    const provider = recordingBox();
     const backend = fakeBackend((options) => {
       writeFileSync(join(options.cwd, ticketPath), "# 01: A\n\n**Status:** resolved\n\n- [x] works\n");
       mkdirSync(join(options.cwd, ".husky"), { recursive: true });
@@ -1090,10 +917,10 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     assert.equal(git(repo, "branch", "--list", pass.branch), "");
   });
 
-  it("merges a sandboxed run through the pass when its worktree was removed by hand", async () => {
+  it("merges a sandboxed run through the pass when its box was deleted by hand", async () => {
     const ticketPath = ".scratch/feat/issues/01-add.md";
-    const repo = makeRepo({ [ticketPath]: "# 01: Add\n\n**Status:** ready-for-agent\n\n- [ ] works\n" });
-    const provider = createRecordingProvider();
+    const repo = makeRepo({ ...REPO_FILES, [ticketPath]: "# 01: Add\n\n**Status:** ready-for-agent\n\n- [ ] works\n" });
+    const provider = recordingBox();
     const backend = fakeBackend((options) => {
       writeFileSync(join(options.cwd, ticketPath), "# 01: Add\n\n**Status:** resolved\n\n- [x] works\n");
       writeFileSync(join(options.cwd, "done.txt"), "done\n");
@@ -1108,7 +935,7 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
       if (run && run.status === "succeeded" && !removed) {
         removed = true;
         runId = run.id;
-        rmSync(run.worktree, { recursive: true, force: true });
+        provider.lose(run.id);
       }
       pilot.poke();
     });
@@ -1117,12 +944,10 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
     const ended = pilot.get(pass.id)!;
     assert.equal(ended.status, "finished", ended.reason);
     assert.equal(ended.tickets[0]?.result, "merged");
-    assert.ok(removed, "the worktree was removed before the pass checked the ticket");
+    assert.ok(removed, "the box was deleted before the pass checked the ticket");
     assert.equal(existsSync(join(repo, "done.txt")), false, "not merged into main yet");
-    const saved = ended.tickets[0]!.run!;
-    runId = saved;
+    assert.equal(ended.tickets[0]!.run, runId);
     assert.ok(provider.removed.includes(runId), "merging the run removed its sandbox");
-    assert.equal(existsSync(join(repo, ".board", "sandboxes", runId)), false, "the private home is gone");
     await pilot.merge(pass.id);
     assert.equal(pilot.get(pass.id)!.closed, "merged");
     assert.equal(readFileSync(join(repo, "done.txt"), "utf8"), "done\n");
@@ -1132,9 +957,9 @@ describe("git of a sandboxed run", { skip: SKIP_IN_SANDBOX }, () => {
 
 describe("git with none stays as it is today", () => {
   it("keeps none as it is today: host git works in the worktree and diff does not commit pending changes", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const host = hostGitLog(dirname(repo));
-    const provider = createRecordingProvider({ sandboxPath: host.originalPath });
+    const provider = recordingBox({ path: host.originalPath });
     await withEnv({ PATH: `${host.dir}${delimiter}${host.originalPath}` }, async () => {
       const m = manager({ repo, sandbox: "none", backends: [writingBackend(() => ({ "feature.txt": "new\n" }))] });
       const state = await m.createRun(workflowPath(repo), "None", { task: "None" });

@@ -1,21 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { isDone, loadTickets } from "../src/board/backlog.ts";
 import { demoExecutors, resolveDemoTicket, seedDemoBacklog } from "../src/demo.ts";
 import type { RunState } from "../src/engine/types.ts";
+import { tempDir } from "./helpers.ts";
 
-const dirs: string[] = [];
-const tempRepo = () => {
-  const dir = mkdtempSync(join(tmpdir(), "agent-fab-demo-test-"));
-  dirs.push(dir);
-  return dir;
-};
-after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+const tempRepo = () => tempDir("agent-fab-demo-test-");
 
 describe("demo backlog", () => {
   it("seeds done, ready, blocked and waiting tickets, and names the ones the demo starts", async () => {

@@ -2,7 +2,7 @@
 // with a run waiting at a gate; opencode's dialogs and toasts are stand-ins.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { type TuiUi, answerWaiting, boardCommand, statusText } from "../opencode-plugin/tui-logic.ts";
@@ -12,7 +12,7 @@ import { type Confirm, runBoardTool } from "../src/control/board-tools.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import type { Executors } from "../src/engine/types.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { tempDir, waitFor } from "./helpers.ts";
 
 const GATE_WORKFLOW = `digraph Gate {
   graph [goal="{{ inputs.task }}"]
@@ -39,15 +39,7 @@ const executors = (): Executors => ({
   runCommand: async () => ({ exitCode: 0, output: "", timedOut: false }),
 });
 
-async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
-
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-octui-")));
+const root = tempDir("agent-fab-octui-");
 const sockets = join(root, "sockets");
 const repo = join(root, "app");
 const savedSocketDir = process.env.AGENT_FAB_SOCKET_DIR;
@@ -105,7 +97,6 @@ after(async () => {
   else process.env.AGENT_FAB_SOCKET_DIR = savedSocketDir;
   if (savedAutostart === undefined) delete process.env.AGENT_FAB_AUTOSTART;
   else process.env.AGENT_FAB_AUTOSTART = savedAutostart;
-  rmSync(root, { recursive: true, force: true });
 });
 
 describe("board watch", () => {

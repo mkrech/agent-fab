@@ -1,10 +1,10 @@
 // The board from the shell (src/cli.ts): against a real daemon with git worktrees and a fake agent.
 
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { after, afterEach, describe, it } from "node:test";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { afterEach, describe, it } from "node:test";
 import { promisify } from "node:util";
 import type { AutoPass } from "../src/board/auto.ts";
 import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
@@ -13,22 +13,16 @@ import { BoardClient, NoAnswerError } from "../src/control/client.ts";
 import { type BoardInfo, type RunDetails, type RunSummary, type TicketSummary, socketPath } from "../src/control/protocol.ts";
 import { startControlServer } from "../src/control/server.ts";
 import { type Daemon, startDaemon } from "../src/daemon.ts";
-import type { Executors } from "../src/engine/types.ts";
+import { type Executors, SetupError } from "../src/engine/types.ts";
 import { commitAll, headCommit } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
 import { CURRENT, VERSION, formatVersion } from "../src/version.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git, makeRepo, tempDir, waitFor } from "./helpers.ts";
 
-const roots: string[] = [];
 const daemons: Daemon[] = [];
 afterEach(async () => {
   for (const d of daemons.splice(0)) await d.stop("test end");
 });
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const ticket = (n: string, extra = "") => `# ${n}: Ticket ${n}\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n${extra}\n- [ ] works\n`;
 const FLOW = (middle: string) => `digraph T {
   graph [goal="{{ inputs.ticket }}"]
@@ -41,9 +35,7 @@ const FLOW = (middle: string) => `digraph T {
 
 /** A daemon over a repo with tickets: calc/01, 02 succeed, odd/01 fails, gate/01 asks, done/ has none open */
 async function board(work: () => Promise<void> = async () => {}) {
-  const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
-  roots.push(root);
-  const repo = join(root, "app");
+  const root = tempDir("agent-fab-cli-");
   const files = {
     ".scratch/calc/issues/01-one.md": ticket("01", "\n**Workflow:** good\n"),
     ".scratch/calc/issues/02-two.md": ticket("02", "\n**Workflow:** good\n"),
@@ -57,15 +49,7 @@ async function board(work: () => Promise<void> = async () => {}) {
     ".board/workflows/scripts/ticket/resolve.sh": readFileSync(join(BUNDLED_WORKFLOWS, "scripts", "ticket", "resolve.sh"), "utf8"),
     ".board/workflows/ask.dot": FLOW('ask [shape=hexagon, label="Go on?"]\n  start -> ask\n  ask -> resolve [label="Yes"]'),
   };
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
+  const repo = makeRepo(files);
   const told: string[] = [];
   const executors = (): Executors => ({
     async openSession() {
@@ -126,6 +110,14 @@ describe("agent-fab tickets, start and auto", () => {
     assert.match(ask.err, /waits for an answer: Go on\?/);
     await assert.rejects(run("start", "calc/09"), /09/);
     await assert.rejects(run("start", "gate/01"), /Ticket 01/);
+  });
+
+  it("shows in status why a run failed, below its line", async () => {
+    const { run } = await board(async () => {
+      throw new SetupError("Could not build the image:\nsetup.sh failed");
+    });
+    assert.equal((await run("start", "calc/01", "--wait")).code, EXIT.failed);
+    assert.match((await run("status")).out, /^  \w+  failed .*\n     error: Could not build the image:\n       setup\.sh failed$/m);
   });
 
   it("does not wait without --wait", async () => {
@@ -242,8 +234,7 @@ describe("agent-fab tickets, start and auto", () => {
     delete base.AGENT_FAB_DAEMON;
     delete base.AGENT_FAB_CONTROL;
     for (const name of ["AGENT_FAB_DAEMON", "AGENT_FAB_CONTROL"]) {
-      const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
-      roots.push(root);
+      const root = tempDir("agent-fab-cli-");
       git(root, "init", "-q");
       const sockDir = join(root, "s");
       const env = { ...base, AGENT_FAB_SOCKET_DIR: sockDir, [name]: "0" };
@@ -262,8 +253,7 @@ describe("agent-fab tickets, start and auto", () => {
     for (const key of Object.keys(base)) if (key === "PI_FAB" || key.startsWith("PI_FAB_")) delete base[key];
     delete base.AGENT_FAB_DAEMON;
     delete base.AGENT_FAB_CONTROL;
-    const sockets = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
-    roots.push(sockets);
+    const sockets = tempDir("agent-fab-cli-");
     const env = {
       ...base,
       AGENT_FAB_SOCKET_DIR: sockets,
@@ -291,8 +281,7 @@ describe("agent-fab tickets, start and auto", () => {
     for (const key of Object.keys(base)) if (key === "PI_FAB" || key.startsWith("PI_FAB_")) delete base[key];
     delete base.AGENT_FAB_DAEMON;
     delete base.AGENT_FAB_CONTROL;
-    const sockets = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
-    roots.push(sockets);
+    const sockets = tempDir("agent-fab-cli-");
     const result = spawnSync(process.execPath, [BIN, "status", "--all", "--json"], {
       encoding: "utf8",
       env: { ...base, AGENT_FAB_SOCKET_DIR: sockets, PI_FAB_DAEMON: "0", PI_FAB_CONTROL: "0" },
@@ -323,14 +312,6 @@ interface Shown {
 
 const BIN = resolve(import.meta.dirname, "../bin/agent-fab.ts");
 
-async function until(what: () => boolean, ms = 15_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!what()) {
-    if (Date.now() > end) throw new Error("waited too long");
-    await new Promise((r) => setTimeout(r, 20));
-  }
-}
-
 describe("agent-fab status, log, diff and watch", () => {
   /** A board with a finished run; its change is the ticket resolve.sh set to resolved */
   async function finished() {
@@ -358,8 +339,7 @@ describe("agent-fab status, log, diff and watch", () => {
   });
 
   it("prints the version with --version and -v, without a repo and without starting a daemon", () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-version-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-version-");
     const sockets = join(root, "s");
     const env = { ...process.env, AGENT_FAB_SOCKET_DIR: sockets };
     for (const flag of ["--version", "-v"]) {
@@ -371,8 +351,7 @@ describe("agent-fab status, log, diff and watch", () => {
   });
 
   it("refuses a daemon with another commit of the same version, naming both, but status still shows it", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-version-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-version-");
     const repo = join(root, "app");
     mkdirSync(repo, { recursive: true });
     const dir = join(root, "s");
@@ -431,8 +410,7 @@ describe("agent-fab status, log, diff and watch", () => {
   });
 
   it("tells that the demo board has no git when asked for a diff", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-cli-");
     const repo = join(root, "demo-repo");
     mkdirSync(repo, { recursive: true });
     const workflow = join(root, "mini.dot");
@@ -523,8 +501,7 @@ describe("agent-fab status, log, diff and watch", () => {
   });
 
   it("watches from before the daemon runs until after it stopped, a line of JSON per change", async () => {
-    const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-cli-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-cli-");
     const repo = join(root, "app");
     mkdirSync(repo);
     const dir = join(root, "s");
@@ -532,13 +509,13 @@ describe("agent-fab status, log, diff and watch", () => {
     const end = new AbortController();
     const done = runView(parseCli(["watch", "--json"]) as never, { io: { out: (t) => void lines.push(t), err: () => {} }, repo, dir, signal: end.signal });
     const last = () => JSON.parse(lines.at(-1) ?? "{}") as Shown;
-    await until(() => lines.length === 1);
+    await waitFor(() => lines.length === 1);
     assert.deepEqual(last(), { format: JSON_FORMAT, boards: [] });
     const server = await startControlServer(new RunManager({ repo, noGit: true }), { path: socketPath(repo, dir) });
-    await until(() => last().boards.length === 1);
+    await waitFor(() => last().boards.length === 1);
     assert.deepEqual(last().boards.map((b) => [b.name, b.runs]), [["app", []]]);
     await server.close();
-    await until(() => last().boards.length === 0);
+    await waitFor(() => last().boards.length === 0);
     assert.ok(lines.every((l) => !l.includes("\n")));
     end.abort();
     assert.equal(await done, EXIT.ok);
@@ -551,7 +528,7 @@ describe("agent-fab status, log, diff and watch", () => {
       const lines: string[] = [];
       const end = new AbortController();
       const done = runView(parseCli(["watch", ...args]) as never, { io: { out: (t) => void lines.push(t), err: () => {} }, repo, dir: join(root, "s"), signal: end.signal });
-      await until(() => lines.length > 0 && lines.at(-1) !== "");
+      await waitFor(() => lines.length > 0 && lines.at(-1) !== "");
       end.abort();
       await done;
       return lines;
@@ -610,7 +587,7 @@ describe("agent-fab merge, discard, answer and the rest that acts", () => {
   async function working() {
     const b = await board(() => new Promise<void>(() => {}));
     const { id } = JSON.parse((await b.run("start", "calc/01", "--json")).out) as RunSummary;
-    await until(() => b.daemon.manager.canSteer(id));
+    await waitFor(() => b.daemon.manager.canSteer(id));
     return { ...b, id };
   }
 
@@ -674,10 +651,10 @@ describe("agent-fab merge, discard, answer and the rest that acts", () => {
     assert.deepEqual(told, ["use board_merge, as written"]);
     const cancelled = await run("cancel", id, "--yes");
     assert.match(cancelled.out, /^Cancelled #/);
-    await until(() => daemon.manager.get(id)!.state.status === "cancelled");
+    await waitFor(() => daemon.manager.get(id)!.state.status === "cancelled");
     await assert.rejects(run("cancel", id, "--yes"), /is not active/);
     assert.equal((await run("resume", id, "--yes")).code, EXIT.ok);
-    await until(() => daemon.manager.canSteer(id));
+    await waitFor(() => daemon.manager.canSteer(id));
   });
 
   it("answers the question it was asked, not a newer one", async () => {
@@ -689,7 +666,7 @@ describe("agent-fab merge, discard, answer and the rest that acts", () => {
     assert.match(dry.out, /^Answer question\?\napp: #\w+ [^\n]*\nGo on\?: Yes$/);
     assert.equal(daemon.manager.get(id)!.state.status, "waiting");
     assert.equal((await run("answer", id, "Yes", "--question", question, "--yes")).code, EXIT.ok);
-    await until(() => daemon.manager.get(id)!.state.status === "succeeded");
+    await waitFor(() => daemon.manager.get(id)!.state.status === "succeeded");
   });
 
   it("writes a ticket and commits it", async () => {
@@ -725,7 +702,7 @@ describe("agent-fab merge, discard, answer and the rest that acts", () => {
   it("stops and resumes a running pass", async () => {
     const { run, daemon } = await board(() => new Promise<void>(() => {}));
     await run("auto", "calc");
-    await until(() => daemon.manager.list().some((s) => daemon.manager.canSteer(s.id)));
+    await waitFor(() => daemon.manager.list().some((s) => daemon.manager.canSteer(s.id)));
     assert.match((await run("auto-stop", "--yes")).out, /is stopped/);
     assert.match((await run("auto-resume", "--yes")).out, /is running/);
   });
@@ -748,8 +725,8 @@ describe("agent-fab merge, discard, answer and the rest that acts", () => {
     assert.match(preview.question!.message, /Send it back with these notes:\nline one\nline two/);
     assert.equal(daemon.manager.get(id)!.state.history.some((s) => s.type === "note"), false);
     assert.match((await says(true)("return", id, "make it clearer")).out, /Returned #/);
-    await until(() => daemon.manager.get(id)?.state.history.some((s) => s.type === "note" && s.notes === "make it clearer") ?? false);
-    await until(() => daemon.manager.get(id)!.state.status === "succeeded");
+    await waitFor(() => daemon.manager.get(id)?.state.history.some((s) => s.type === "note" && s.notes === "make it clearer") ?? false);
+    await waitFor(() => daemon.manager.get(id)!.state.status === "succeeded");
     await assert.rejects(run("return", id, "  ", "--yes"), /takes|notes/);
     assert.equal(asked.length, 1);
   });

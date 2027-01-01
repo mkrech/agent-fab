@@ -1,58 +1,39 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS, RunManager, escapeGitignore } from "../src/board/manager.ts";
 import { ModelError } from "../src/engine/types.ts";
 import type { AgentBackend, Executors, RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
 import { deliveryUnavailableReason, loadRunWorkflow } from "../src/workflow/load.ts";
+import { makeRepo, tempDir, waitFor } from "./helpers.ts";
 
 /** Real shell and git executors without pi */
 function createLocalExecutorsForTest(): Omit<Executors, "openSession"> {
   return { runCommand: runShell, checkpoint: commitAll, tag: tagHead, head: headCommit };
 }
 
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-
+/** Raw git output without the trim, for assertions that keep a trailing newline */
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }
 
-function makeRepo(): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-test-")));
-  roots.push(root);
-  const repo = join(root, "app");
-  mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "test@example.com");
-  git(repo, "config", "user.name", "Test");
-  writeFileSync(join(repo, "README.md"), "# app\n");
-  mkdirSync(join(repo, ".board"));
-  writeFileSync(join(repo, ".board", "check.sh"), "test -f feature.txt\n");
-  mkdirSync(join(repo, ".board", "workflows"));
-  writeFileSync(
-    join(repo, ".board", "workflows", "mini.dot"),
-    `digraph Mini {
-      graph [goal="{{ inputs.task }}"]
-      start [shape=Mdiamond] exit [shape=Msquare]
-      implement [prompt="Build {{ goal }}"]
-      checks [script="sh .board/check.sh"]
-      start -> implement -> checks
-      checks -> exit [condition="outcome=succeeded"]
-      checks -> implement
-    }`,
-  );
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "init");
-  return repo;
-}
+const REPO_FILES = {
+  "README.md": "# app\n",
+  ".board/check.sh": "test -f feature.txt\n",
+  ".board/workflows/mini.dot": `digraph Mini {
+    graph [goal="{{ inputs.task }}"]
+    start [shape=Mdiamond] exit [shape=Msquare]
+    implement [prompt="Build {{ goal }}"]
+    checks [script="sh .board/check.sh"]
+    start -> implement -> checks
+    checks -> exit [condition="outcome=succeeded"]
+    checks -> implement
+  }`,
+};
 
 /** Fake pi: writes feature.txt into the worktree on the first call */
 function fakeExecutors(_run: RunState): Executors {
@@ -75,17 +56,9 @@ function fakeExecutors(_run: RunState): Executors {
   };
 }
 
-async function waitFor(check: () => boolean, ms = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 20));
-  }
-}
-
 describe("RunManager with git", () => {
   it("creates a worktree, commits checkpoints, merges and cleans up", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const workflows = manager.listWorkflows();
     const mini = workflows.find((w) => w.name === "Mini");
@@ -127,7 +100,7 @@ describe("RunManager with git", () => {
   });
 
   it("records the model the agent session reports in the stage and in the run file", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const backend: AgentBackend = {
       id: "fake",
       async openSession(options) {
@@ -167,7 +140,7 @@ describe("RunManager with git", () => {
   });
 
   it("checks the models of all workflows once, refuses runs only after a failure, and checks again then", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     writeFileSync(
       join(repo, ".board", "workflows", "models.dot"),
       `digraph Models {
@@ -219,7 +192,7 @@ describe("RunManager with git", () => {
   });
 
   it("without a check function (demo, own executors) the models count as ok and nothing is checked", async () => {
-    const manager = new RunManager({ repo: makeRepo(), executors: fakeExecutors });
+    const manager = new RunManager({ repo: makeRepo(REPO_FILES), executors: fakeExecutors });
     const result = await manager.checkAllModels();
     assert.equal(result.state, "ok");
   });
@@ -247,7 +220,7 @@ describe("RunManager with git", () => {
         };
       },
     };
-    const manager = new RunManager({ repo: makeRepo(), backends: [backend] });
+    const manager = new RunManager({ repo: makeRepo(REPO_FILES), backends: [backend] });
     assert.equal((await manager.checkAllModels()).state, "ok");
     assert.ok(checked.length > 0, "models checked by the backend");
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
@@ -257,7 +230,7 @@ describe("RunManager with git", () => {
   });
 
   it("checks each model with its agent's backend and refuses workflows with an unknown agent", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     writeFileSync(
       join(repo, ".board", "workflows", "mixed.dot"),
       `digraph Mixed { graph [goal="{{ inputs.task }}"] start [shape=Mdiamond] exit [shape=Msquare]
@@ -293,7 +266,7 @@ describe("RunManager with git", () => {
   });
 
   it("aborts on merge conflicts without touching the repo", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const a = await manager.createRun(mini.path, "A", { task: "A" });
@@ -313,7 +286,7 @@ describe("RunManager with git", () => {
   });
 
   it("refuses the merge if the run creates a file that is untracked in the repo", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Z", { task: "Z" });
@@ -337,7 +310,7 @@ describe("RunManager with git", () => {
   });
 
   it("merges into the base without checking it out when another branch is checked out in the repo", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Y", { task: "Y" });
@@ -355,7 +328,7 @@ describe("RunManager with git", () => {
   });
 
   it("refuses the merge into a base that another worktree has checked out", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Y", { task: "Y" });
@@ -371,7 +344,7 @@ describe("RunManager with git", () => {
   });
 
   it("starts a run from another base branch and merges it there", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     await assert.rejects(manager.createRun(mini.path, "X", { task: "X" }, { base: "auto/nope" }), /The base branch "auto\/nope" does not exist/);
@@ -396,7 +369,7 @@ describe("RunManager with git", () => {
   });
 
   it("finishes a delivered run like a discard, but records it as delivered", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Z", { task: "Z" });
@@ -408,7 +381,7 @@ describe("RunManager with git", () => {
   });
 
   it("marks running runs as interrupted after a restart", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     mkdirSync(join(repo, ".board", "runs"), { recursive: true });
     const saved = { id: "abc", status: "waiting", history: [{ status: "waiting" }], pending: { id: "q" }, stats: { tokens: 0, cost: 0 } };
     writeFileSync(join(repo, ".board", "runs", "abc.json"), JSON.stringify(saved));
@@ -422,7 +395,7 @@ describe("RunManager with git", () => {
   });
 
   it("loads an intact run next to a truncated one, reports the broken file and leaves it unchanged", () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const runs = join(repo, ".board", "runs");
     mkdirSync(runs, { recursive: true });
     const saved = { id: "abc", status: "waiting", history: [{ status: "waiting" }], pending: { id: "q" }, stats: { tokens: 0, cost: 0 } };
@@ -443,7 +416,7 @@ describe("RunManager with git", () => {
   });
 
   it("loads a run file whose thread only has the old sessionFile field", () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const runs = join(repo, ".board", "runs");
     mkdirSync(runs, { recursive: true });
     const saved = {
@@ -462,7 +435,7 @@ describe("RunManager with git", () => {
   });
 
   it("logs a failed save once per run until a save succeeds again", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const logs: string[] = [];
     const manager = new RunManager({ repo, executors: fakeExecutors, log: (line) => logs.push(line) });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
@@ -499,7 +472,7 @@ describe("RunManager with git", () => {
   });
 
   it("repairs old interrupted state without an end time using the last activity", () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     mkdirSync(join(repo, ".board", "runs"), { recursive: true });
     const saved = { id: "old", status: "interrupted", createdAt: 1000, updatedAt: 5000, history: [{ status: "running", startedAt: 2000 }], stats: { tokens: 0, cost: 0 } };
     writeFileSync(join(repo, ".board", "runs", "old.json"), JSON.stringify(saved));
@@ -512,7 +485,7 @@ describe("RunManager with git", () => {
   });
 
   it("sets the running stage to cancelled on quit", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const slow: (run: RunState) => Executors = () => ({
       async openSession() {
         let abort: () => void = () => {};
@@ -539,7 +512,7 @@ describe("RunManager with git", () => {
   });
 
   it("resumes an interrupted run in the same worktree after a restart", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const hanging: (run: RunState) => Executors = () => ({
       async openSession() {
         let release: () => void = () => {};
@@ -583,7 +556,7 @@ describe("RunManager with git", () => {
   });
 
   it("resumes a run that failed on a model error in its review after implement, with implement running once", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     writeFileSync(
       join(repo, ".board", "workflows", "review.dot"),
       `digraph Review { graph [goal="{{ inputs.task }}"]
@@ -656,7 +629,7 @@ describe("RunManager with git", () => {
   });
 
   it("refuses a failed run for another reason and says why; model errors in delivery or update retry with p or u", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Refuse", { task: "Refuse" });
@@ -692,7 +665,7 @@ describe("RunManager with git", () => {
   });
 
   it("retries a model error inside a delivery or update with p or u", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const lib = join(repo, ".board", "workflows", "lib");
     mkdirSync(lib);
     writeFileSync(join(lib, "deliver-pr.dot"), `digraph D { start [shape=Mdiamond] exit [shape=Msquare]
@@ -757,7 +730,7 @@ describe("RunManager with git", () => {
   });
 
   it("loads failed run files saved before model errors were recorded", () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     mkdirSync(join(repo, ".board", "runs"), { recursive: true });
     const saved = {
       id: "oldfail",
@@ -784,7 +757,7 @@ describe("RunManager with git", () => {
   });
 
   it("refuses to resume without a worktree or with the wrong status", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Z", { task: "Z" });
@@ -797,7 +770,7 @@ describe("RunManager with git", () => {
   });
 
   it("versions: tags in real git, merges only the last version, discarding deletes the tags", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     writeFileSync(
       join(repo, ".board", "workflows", "ver.dot"),
       `digraph Ver {
@@ -852,7 +825,7 @@ describe("RunManager with git", () => {
   });
 
   it("blocks the local merge of a run delivered as a pull/merge request", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "PR", { task: "PR" });
@@ -866,7 +839,7 @@ describe("RunManager with git", () => {
   });
 
   it("delivers a finished run as PR/MR with p, using the repo's own lib/deliver-pr.dot", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     // the repo's delivery wins over the bundled one; pr.sh fails once, then reports a PR
     const lib = join(repo, ".board", "workflows", "lib");
     mkdirSync(lib);
@@ -908,7 +881,7 @@ describe("RunManager with git", () => {
   });
 
   it("checks that the delivery file is usable before asking, before starting and before resuming", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const lib = join(repo, ".board", "workflows", "lib");
     mkdirSync(lib);
     writeFileSync(join(lib, "deliver-pr.dot"), "digraph Broken { start [shape=Mdiamond] }");
@@ -940,7 +913,7 @@ describe("RunManager with git", () => {
   });
 
   it("names the reason when the delivery cannot be attached for other reasons than the file", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const lib = join(repo, ".board", "workflows", "lib");
     mkdirSync(lib);
     // the delivery file parses, but embeds another workflow, which is no longer supported
@@ -963,7 +936,7 @@ describe("RunManager with git", () => {
   });
 
   it("p: a failed delivery is retried even if its node got another ID; a run without changes is refused", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "M", { task: "M" });
@@ -987,7 +960,7 @@ describe("RunManager with git", () => {
   });
 
   it("p refuses a run without committed changes (asked from git)", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     writeFileSync(
       join(repo, ".board", "workflows", "noop.dot"),
       `digraph Noop { graph [goal="{{ inputs.task }}"]
@@ -1005,7 +978,7 @@ describe("RunManager with git", () => {
   });
 
   it("pull_request=true delivers a run with changes (asked from git)", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const lib = join(repo, ".board", "workflows", "lib");
     mkdirSync(lib);
     writeFileSync(
@@ -1030,7 +1003,7 @@ describe("RunManager with git", () => {
   });
 
   it("pull_request=true skips a run without changes (checked with git, not the cached diff)", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const lib = join(repo, ".board", "workflows", "lib");
     mkdirSync(lib);
     // a delivery that would fail if it ran
@@ -1059,7 +1032,7 @@ describe("RunManager with git", () => {
   });
 
   it("resume in a delivery: a broken workflow is named as such", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "M", { task: "M" });
@@ -1072,7 +1045,7 @@ describe("RunManager with git", () => {
   });
 
   it("after a failed delivery without a request, the run can still be merged locally", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const lib = join(repo, ".board", "workflows", "lib");
     mkdirSync(lib);
     writeFileSync(
@@ -1094,7 +1067,7 @@ describe("RunManager with git", () => {
   });
 
   it("refuses p for failed, stopped and versioned runs", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "X", { task: "X" });
@@ -1109,8 +1082,7 @@ describe("RunManager with git", () => {
   });
 
   it("rejects repos without a commit", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-empty-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-empty-");
     git(root, "init", "-q");
     const manager = new RunManager({ repo: root, executors: fakeExecutors });
     const quick = manager.listWorkflows().find((w) => w.name === "QuickTicket")!;
@@ -1120,7 +1092,7 @@ describe("RunManager with git", () => {
 
 describe("RunManager: worktree directory", () => {
   it("puts worktrees into a directory inside the repo and keeps it out of git status", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors, worktreeDir: ".worktrees" });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Feature X", { task: "Feature X" });
@@ -1136,7 +1108,7 @@ describe("RunManager: worktree directory", () => {
   });
 
   it("accepts an absolute directory outside the repo and creates it", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const dir = join(dirname(repo), "elsewhere", "wt");
     const manager = new RunManager({ repo, executors: fakeExecutors, worktreeDir: dir });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
@@ -1147,7 +1119,7 @@ describe("RunManager: worktree directory", () => {
   });
 
   it("defaults to next to the repo", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Feature X", { task: "Feature X" });
@@ -1158,7 +1130,7 @@ describe("RunManager: worktree directory", () => {
 
 describe("RunManager: worktree directory edge cases", () => {
   it("excludes worktrees placed directly in the repo root (--worktrees .)", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const manager = new RunManager({ repo, executors: fakeExecutors, worktreeDir: "." });
     const mini = manager.listWorkflows().find((w) => w.name === "Mini")!;
     const state = await manager.createRun(mini.path, "Feature X", { task: "Feature X" });
@@ -1167,7 +1139,7 @@ describe("RunManager: worktree directory edge cases", () => {
     assert.equal(git(repo, "status", "--porcelain"), "");
   });
   it("keeps state and worktrees out of git status when the repo is itself a linked worktree", async () => {
-    const main = makeRepo();
+    const main = makeRepo(REPO_FILES);
     const linked = join(dirname(main), "linked");
     git(main, "worktree", "add", "-q", "-b", "side", linked);
     const manager = new RunManager({ repo: linked, executors: fakeExecutors, worktreeDir: ".worktrees" });
@@ -1179,7 +1151,7 @@ describe("RunManager: worktree directory edge cases", () => {
   });
 
   it("excludes a worktree directory inside the repo whose name has pattern characters", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     mkdirSync(join(repo, "wtX")); // must stay visible: "wt*" or a character class would hide it
     writeFileSync(join(repo, "wtX", "keep.txt"), "x");
     for (const dir of ["wt[1]", "wt*"]) {
@@ -1192,7 +1164,7 @@ describe("RunManager: worktree directory edge cases", () => {
   });
 
   it("refuses a worktree directory that is a file", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo(REPO_FILES);
     const file = join(dirname(repo), "not-a-dir");
     writeFileSync(file, "x");
     const manager = new RunManager({ repo, executors: fakeExecutors, worktreeDir: file });
@@ -1203,8 +1175,7 @@ describe("RunManager: worktree directory edge cases", () => {
 
 describe("escapeGitignore", () => {
   it("makes the repo-root pattern match repo names with pattern characters literally", () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-ign-")));
-    roots.push(root);
+    const root = tempDir("agent-fab-ign-");
     git(root, "init", "-q");
     for (const name of ["app[1]", "a*b", "plain", "q?x"]) {
       writeFileSync(join(root, ".gitignore"), `/${escapeGitignore(name)}-run-*/\n`);

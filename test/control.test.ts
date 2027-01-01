@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { RunManager } from "../src/board/manager.ts";
@@ -8,20 +8,14 @@ import { BoardClient, findBoards } from "../src/control/client.ts";
 import { type BoardInfo, PROTOCOL_VERSION, type RunSummary, boardLabels, matchesBoard, socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
 import type { Executors } from "../src/engine/types.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { tempDir, waitFor } from "./helpers.ts";
 
-const roots: string[] = [];
 const servers: ControlServer[] = [];
+const managers: RunManager[] = [];
 after(async () => {
   for (const s of servers) await s.close();
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+  for (const m of managers) await m.shutdown().catch(() => {});
 });
-
-function tempDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(join(SHORT_TMP, prefix)));
-  roots.push(d);
-  return d;
-}
 
 const GATE_WORKFLOW = `digraph Gate {
   graph [goal="{{ inputs.task }}"]
@@ -53,14 +47,6 @@ const executors = (): Executors => ({
   },
 });
 
-async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
-
 /** A board (no git) with one run waiting at the gate, served on a socket in its own directory */
 async function boardWithGate() {
   const repo = tempDir("agent-fab-control-");
@@ -68,6 +54,7 @@ async function boardWithGate() {
   const workflow = join(repo, "gate.dot");
   writeFileSync(workflow, GATE_WORKFLOW);
   const manager = new RunManager({ repo, noGit: true, executors });
+  managers.push(manager);
   const server = await startControlServer(manager, { path: socketPath(repo, dir) });
   servers.push(server);
   const state = await manager.createRun(workflow, "Add rate limiting", { task: "Add rate limiting" });
@@ -174,6 +161,7 @@ describe("control socket", () => {
     const repo = tempDir("agent-fab-demo-");
     const dir = tempDir("agent-fab-sock-");
     const manager = new RunManager({ repo, noGit: true, executors });
+    managers.push(manager);
     const server = await startControlServer(manager, { demo: true, path: socketPath(repo, dir) });
     servers.push(server);
     const [board] = await findBoards(dir);

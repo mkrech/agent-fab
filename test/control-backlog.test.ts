@@ -2,8 +2,7 @@
 // board_start_ticket starts one after the user confirms. Real boards with git, fake pi.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
@@ -13,7 +12,7 @@ import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, findTicket, startControlServer } from "../src/control/server.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git, tempDir } from "./helpers.ts";
 
 interface Ctx {
   hasUI: boolean;
@@ -24,13 +23,12 @@ interface Tool {
   execute(id: string, params: Record<string, unknown>, signal: undefined, onUpdate: undefined, ctx: Ctx): Promise<{ content: { type: string; text: string }[] }>;
 }
 
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-ctl-backlog-")));
+const root = tempDir("agent-fab-ctl-backlog-");
 const sockets = join(root, "sockets");
 const servers: ControlServer[] = [];
 const managers: RunManager[] = [];
 const tools: Record<string, Tool> = {};
 const savedSocketDir = process.env.AGENT_FAB_SOCKET_DIR;
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 const ticket = (n: string, title: string, blockedBy: string, status = "ready-for-agent") =>
   `# ${n}: ${title}\n\n**What to build:** ${title}.\n\n**Blocked by:** ${blockedBy}\n\n**Status:** ${status}\n\n- [ ] ${title} works\n`;
@@ -55,8 +53,6 @@ async function board(dir: string, files: Record<string, string>): Promise<{ repo
   const repo = join(root, dir, "app");
   mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
   for (const [path, text] of Object.entries({ "README.md": "x\n", ...files })) {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);
@@ -90,7 +86,6 @@ after(async () => {
   for (const s of servers) await s.close();
   if (savedSocketDir === undefined) delete process.env.AGENT_FAB_SOCKET_DIR;
   else process.env.AGENT_FAB_SOCKET_DIR = savedSocketDir;
-  rmSync(root, { recursive: true, force: true });
 });
 
 const confirming = (answer: boolean, asked: string[] = [], cwd = root): Ctx => ({
@@ -220,7 +215,7 @@ describe("board_create_ticket", () => {
 
     const started = await call("board_start_ticket", { ticket: "texts/01" }, confirming(true, asked));
     assert.match(started, /^Started run/);
-    assert.match(asked.at(-1)!, /Workflow quick-ticket in a new worktree/);
+    assert.match(asked.at(-1)!, /Workflow quick-ticket in a worktree or box/);
     assert.equal(work.manager.list().find((r) => r.inputs.ticket?.includes("texts"))!.workflowName, "QuickTicket");
   });
 

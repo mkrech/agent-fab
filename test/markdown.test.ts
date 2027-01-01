@@ -7,8 +7,7 @@ import { renderDetail } from "../src/tui/detail-view.ts";
 import { QuestionDialog } from "../src/tui/dialogs.ts";
 import { renderMarkdown } from "../src/tui/markdown.ts";
 import { loadWorkflowSource } from "../src/workflow/load.ts";
-
-const strip = (lines: readonly string[]) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).join("\n");
+import { strip, waitFor } from "./helpers.ts";
 
 const PLAN = `# Implementation plan: calculator CLI
 
@@ -38,7 +37,8 @@ describe("renderMarkdown", () => {
   });
 
   it("removes escape sequences from the text", () => {
-    const text = strip(renderMarkdown("Plan \x1b]0;title\x07with \x1b[31mred\x1b[0m", 40));
+    // only the colours renderMarkdown adds: strip() would also hide a title sequence it let through
+    const text = renderMarkdown("Plan \x1b]0;title\x07with \x1b[31mred\x1b[0m", 40).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).join("\n");
     assert.equal(text, "Plan with red");
   });
 });
@@ -110,12 +110,8 @@ describe("the runner marks what a gate shows", () => {
     const state = createRunState({ id: "r", title: "t", workflow: workflow!, workflowPath: "x.dot", repo: "/r", repoName: "r", worktree: "/r", branch: "run/r", baseBranch: "main", inputs: {} });
     const runner = new WorkflowRunner(workflow!, state, executors);
     void runner.run();
-    const start = Date.now();
-    while (!state.pending) {
-      if (Date.now() - start > 2000) throw new Error("no question");
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    const q = state.pending;
+    await waitFor(() => state.pending !== undefined, 2_000);
+    const q = state.pending!;
     await runner.cancel();
     return q;
   }

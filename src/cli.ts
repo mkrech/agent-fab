@@ -8,6 +8,8 @@
 // question. These are the board tools of the plugins (src/control/board-tools.ts) with another way to
 // ask. The agent of a run may use nothing but status (startedByFab): it would steer the board it runs on.
 
+import { resolve } from "node:path";
+import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { type AutoPass, type AutoStartOptions, describePlan, formatPass, shownPasses } from "./board/auto.ts";
@@ -16,17 +18,19 @@ import {
   mergeRun, passAction, resumeRun, returnRun, steerRun, updateRun, withClient, writeTicket,
 } from "./control/board-tools.ts";
 import { watchBoards } from "./control/board-watch.ts";
-import { BoardClient, type FoundBoard, NoAnswerError, findBoards, notListening } from "./control/client.ts";
+import { BoardClient, type FoundBoard, NoAnswerError, type ShellIo, findBoards, notListening } from "./control/client.ts";
 import { type BoardInfo, type RunSummary, type TicketSummary, boardLabels, socketPath } from "./control/protocol.ts";
+import { shellHint } from "./engine/state.ts";
 import { startedByFab } from "./env.ts";
 import { splitPatch } from "./exec/git.ts";
+import { sanitize } from "./tui/draw.ts";
 import { type VersionInfo, CURRENT, formatVersion, versionsCompatible } from "./version.ts";
 
 const RUN_ACTIONS = ["merge", "deliver", "discard", "cancel", "update", "resume", "return"] as const;
 const PASS_ACTIONS = ["auto-stop", "auto-resume", "auto-merge", "auto-deliver", "auto-discard"] as const;
 const ACTIONS = [...RUN_ACTIONS, "answer", "steer", "new", ...PASS_ACTIONS] as const;
 
-export const CLI_COMMANDS = ["tickets", "start", "auto", "status", "log", "diff", "watch", ...ACTIONS] as const;
+export const CLI_COMMANDS = ["tickets", "start", "auto", "status", "log", "diff", "shell", "files", "watch", ...ACTIONS] as const;
 
 /** Of the JSON of status, watch and what acts: counts up when a field goes or changes its meaning, not when one is added */
 export const JSON_FORMAT = 1;
@@ -51,6 +55,8 @@ export type DaemonCommand = Common & (
   | { name: "auto"; feature: string; limits: AutoStartOptions; wait: boolean; dryRun: boolean }
   | { name: "log"; run: string; stages: number }
   | { name: "diff"; run: string; stat: boolean }
+  | { name: "shell"; run: string }
+  | { name: "files"; run: string; folder?: string }
   | ActCommand
 );
 
@@ -76,6 +82,10 @@ export interface CliIo {
   err: (text: string) => void;
   /** Asks the person yes or no; missing where nobody can be asked (no terminal) */
   ask?: (question: string) => Promise<boolean>;
+  /** Raw streams of an interactive shell; without stdin, the shell gets an empty input at once */
+  stdin?: NodeJS.ReadableStream;
+  stdout?: NodeJS.WritableStream;
+  stderr?: NodeJS.WritableStream;
 }
 
 /** The command in args (its name first); throws what is wrong with them */
@@ -117,6 +127,15 @@ export function parseCli(args: readonly string[]): CliCommand {
   if (name === "diff") {
     const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, stat: { type: "boolean", default: false } } });
     return { name, ...base(values), run: runId(positionals), stat: values.stat };
+  }
+  if (name === "shell") {
+    const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+    return { name, ...base(values), run: runId(positionals) };
+  }
+  if (name === "files") {
+    const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+    const folder = positionals.length > 1 ? { folder: one(positionals.slice(1), "new folder") } : {};
+    return { name, ...base(values), run: runId(positionals.slice(0, 1)), ...folder };
   }
   if (name !== "auto") return parseAct(name, rest);
   const { values, positionals } = parseArgs({
@@ -372,7 +391,10 @@ async function showStatus(command: ViewCommand, options: ViewOptions): Promise<n
     io.out(`agent-fab ${version} ${info.daemon ? "daemon" : "demo board"} for ${info.demo ? name : info.repo}, PID ${info.pid}, since ${since}${info.agent ? `, agent ${info.agent}` : ""}`);
     if (!versionsCompatible(local, info)) io.out(`  this agent-fab is ${thisAgent}: agent-fab stop, then agent-fab, to run it`);
     if (runs.length === 0) io.out("  no runs");
-    for (const r of runs) io.out(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.model ? `  ${r.model}` : ""}${r.question ? `  (waits: ${r.question.title})` : ""}`);
+    for (const r of runs) {
+      io.out(`  ${r.id}  ${r.status.padEnd(11)} ${r.title}${r.model ? `  ${r.model}` : ""}${r.question ? `  (waits: ${r.question.title})` : ""}`);
+      if (r.error && (r.status === "failed" || r.status === "interrupted")) io.out(`     error: ${sanitize(r.error).replaceAll("\n", "\n       ")}`);
+    }
     if (autopilot.length > 0) io.out("  autopilot:");
     for (const p of autopilot) for (const line of formatPass(p)) io.out(`  ${line}`);
   }
@@ -415,6 +437,25 @@ async function watchRuns(command: ViewCommand, options: ViewOptions): Promise<nu
 
 const NOT_FOR_RUNS = "The agent of a run cannot use the board it runs on";
 
+/** How many of the paths that files left out it names */
+const MAX_LEFT_OUT = 20;
+
+/** Raw streams for an interactive shell; without them, what the shell writes goes through io.out and io.err */
+function shellStreams(io: CliIo): ShellIo {
+  const writer = (write: (text: string) => void) =>
+    new Writable({
+      write(chunk: Buffer | string, _encoding, done) {
+        write(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk));
+        done();
+      },
+    });
+  return {
+    stdin: io.stdin ?? Readable.from([]),
+    stdout: io.stdout ?? writer(io.out),
+    stderr: io.stderr ?? writer(io.err),
+  };
+}
+
 /** Carry out a command on the repo's daemon; returns the exit code */
 export async function runCli(
   command: DaemonCommand,
@@ -437,6 +478,22 @@ export async function runCli(
     const json = (value: unknown) => io.out(JSON.stringify(value, null, 2));
 
     if (acts(command)) return await act(command, { path: client.path, info, label: info.repoName }, io);
+
+    if (command.name === "shell") {
+      if (io.ask) io.err(shellHint(command.run));
+      return (await client.shell(command.run, shellStreams(io))).code ?? 1;
+    }
+
+    if (command.name === "files") {
+      const { folder, leftOut } = await client.files(command.run, command.folder && resolve(command.folder));
+      if (command.json) json({ format: JSON_FORMAT, run: command.run, folder, leftOut });
+      else io.out(folder);
+      if (leftOut.length > 0) {
+        const names = leftOut.slice(0, MAX_LEFT_OUT).map((path) => sanitize(path).replaceAll("\n", " "));
+        io.err(`Left out, because they lead out of the folder or cannot be written here: ${names.join(", ")}${leftOut.length > names.length ? ` and ${leftOut.length - names.length} more` : ""}`);
+      }
+      return EXIT.ok;
+    }
 
     if (command.name === "tickets") {
       const all = await client.backlog();

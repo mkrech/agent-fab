@@ -3,9 +3,9 @@
 // installed `pi` binary and additionally need the extension UI dialogs.
 
 import { existsSync } from "node:fs";
-import { StringDecoder } from "node:string_decoder";
 import { type LlmResult, type LlmSession, type LlmSessionOptions, ModelError, type RunStats, type UiRequest } from "../engine/types.ts";
 import { FAB_MARKER, fabEnv } from "../env.ts";
+import { attachLineReader } from "./lines.ts";
 import { noneProvider, type Sandbox, type SandboxProcess } from "./sandbox.ts";
 
 export interface PiRpcOptions {
@@ -29,25 +29,6 @@ interface Pending {
   reject: (err: Error) => void;
 }
 
-/** Reads stdout line by line, split only at LF (not readline, see pi docs) */
-function attachLineReader(stream: NodeJS.ReadableStream, onLine: (line: string) => void): void {
-  const decoder = new StringDecoder("utf8");
-  let buffer = "";
-  stream.on("data", (chunk: Buffer | string) => {
-    buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
-    let idx: number;
-    while ((idx = buffer.indexOf("\n")) !== -1) {
-      const line = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 1);
-      onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
-    }
-  });
-  stream.on("end", () => {
-    buffer += decoder.end();
-    if (buffer) onLine(buffer);
-  });
-}
-
 export class PiRpcProcess {
   private proc: SandboxProcess | undefined;
   private readonly pending = new Map<string, Pending>();
@@ -55,6 +36,10 @@ export class PiRpcProcess {
   private nextId = 0;
   private stderr = "";
   private exitError: Error | undefined;
+  /** What pi, or its sandbox, said last on standard error, once it has ended */
+  get exitReason(): string {
+    return this.exitError ? this.stderr.trim().slice(-500) : "";
+  }
   private readonly options: PiRpcOptions;
   onUiRequest: ((request: UiRequest) => Promise<Record<string, unknown>>) | undefined;
 
@@ -232,6 +217,13 @@ export function piModelName(model: unknown): string | undefined {
   return `${provider}/${id}`;
 }
 
+/** Is this file there? A box has files of its own, which the host does not see */
+async function isFileIn(sandbox: Sandbox, path: string): Promise<boolean> {
+  if (!sandbox.home) return existsSync(path);
+  const { code } = await sandbox.spawn("test", ["-f", path], { stdin: "none" }).exit;
+  return code === 0;
+}
+
 /** A pi session for an agent or prompt node (or a whole thread) */
 export class PiSession implements LlmSession {
   private readonly proc: PiRpcProcess;
@@ -251,7 +243,8 @@ export class PiSession implements LlmSession {
 
   /** extraArgs: pi arguments for extensions, skills and MCP (see workflow/pi-resources.ts); sandbox: default none at cwd */
   static async open(options: LlmSessionOptions, sessionDir: string, command?: string, extraArgs: string[] = [], sandbox?: Sandbox): Promise<PiSession> {
-    const resume = options.resume && existsSync(options.resume) ? options.resume : undefined;
+    const resolved = sandbox ?? (await noneProvider.open({ id: options.runId, worktree: options.cwd }));
+    const resume = options.resume && (await isFileIn(resolved, options.resume)) ? options.resume : undefined;
     const args = ["--session-dir", sessionDir, "--name", options.sessionName];
     if (resume) args.push("--session", resume);
     if (options.kind === "prompt") args.push("--no-tools");
@@ -259,7 +252,6 @@ export class PiSession implements LlmSession {
     if (options.model) args.push("--model", options.model);
     if (options.thinking) args.push("--thinking", options.thinking);
     args.push(...extraArgs);
-    const resolved = sandbox ?? (await noneProvider.open({ id: options.runId, worktree: options.cwd }));
     const proc = new PiRpcProcess({
       cwd: options.cwd,
       args,
@@ -350,7 +342,7 @@ export class PiSession implements LlmSession {
             resolve({ aborted: event.aborted === true });
           } else if (event.type === "__exit") {
             off();
-            reject(new Error("pi exited during the stage"));
+            reject(new Error(`pi exited during the stage${this.proc.exitReason ? `: ${this.proc.exitReason}` : ""}`));
           }
         });
       });

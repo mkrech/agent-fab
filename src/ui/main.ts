@@ -3,10 +3,13 @@
 // bin/agent-fab.ts starts it (src/ui-process.ts).
 
 import { createCliRenderer } from "@opentui/core";
+import { openSync } from "node:fs";
 import { join } from "node:path";
+import { ReadStream } from "node:tty";
 import { Backlog } from "../board/backlog.ts";
 import { BOARD_DIR } from "../board/manager.ts";
 import { RemoteBoard } from "../control/remote-board.ts";
+import { shellHint } from "../engine/state.ts";
 import type { UiSetup } from "../ui-process.ts";
 import { CURRENT } from "../version.ts";
 import { mountScreen } from "./screen.ts";
@@ -64,11 +67,34 @@ const stop = () =>
     return "Stopped the agent-fab daemon of this repo.";
   });
 
+/** Ends the shell that has the terminal now */
+let shell: AbortController | undefined;
+const openShellInTerminal = async (runId: string) => {
+  if (shell) return;
+  shell = new AbortController();
+  let input: ReadStream | undefined;
+  try {
+    await renderer.suspend();
+    try {
+      // a stream of its own: ^D ends it for good, and the board still needs its keys
+      input = new ReadStream(openSync("/dev/tty", "r"));
+      process.stderr.write(`${shellHint(runId)}\n`);
+      await remote.shell(runId, { stdin: input, stdout: process.stdout, stderr: process.stderr, signal: shell.signal });
+    } finally {
+      input?.destroy();
+      await renderer.resume();
+    }
+  } finally {
+    shell = undefined;
+  }
+};
+
 const screen = mountScreen(renderer, {
   manager: remote,
   demo: setup.demo ?? false,
   backlog: new Backlog(remote.repo, { noGit: setup.demo ?? false }),
   onQuit: () => void quit(),
+  onShell: openShellInTerminal,
   ...(setup.daemon ? { onStop: () => void stop() } : {}),
   onMark: (text) => void renderer.copyToClipboardOSC52(text),
   onFail: (err) => {
@@ -89,6 +115,8 @@ remote.onClose(() => {
   leaving = true;
   void leave(setup.daemon ? `The agent-fab daemon of this repo stopped; see ${join(remote.repo, BOARD_DIR, "daemon.log")}.` : undefined, 1);
 });
-for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.on(signal, () => void quit());
+for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => void quit());
+// ^C is a key on the board, but a signal while a shell has the terminal
+process.on("SIGINT", () => (shell ? shell.abort() : void quit()));
 if (!setup.demo) screen.app.offerResume();
 if (setup.warning) screen.app.warn(setup.warning);

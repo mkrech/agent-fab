@@ -1,0 +1,32 @@
+// Straight Simplify Claude: straight-ticket with opencode (its own default model) as the builder and
+// Claude Code (opus) at the end. opencode implements and simplifies once, in a session of its own; then
+// Claude simplifies, so another and stronger model has the last word, and repairs what Verify finds.
+// Always forwards, no review, the approval is the merge (D diff, m merge). A ticket asks for it with a line
+//   **Workflow:** straight-simplify-claude
+//
+// Uses far less of the Claude plan's limits than straight-implement-claude, where Claude builds. Needs the
+// adapter and a login, see docs/claude-code.md; the code goes to Anthropic. Only with "sandbox": "none".
+
+digraph StraightSimplifyClaude {
+    graph [goal="Implement and simplify {{ inputs.ticket }}"]
+    rankdir=LR
+
+    start [shape=Mdiamond, label="Start"]
+    exit  [shape=Msquare, label="Exit"]
+
+    preflight  [label="Preflight", shape=parallelogram, phase="plan", script="@scripts/check.sh", timeout="20m", max_retries=0]
+    implement  [label="Implement", agent="opencode", prompt="Read the ticket {{ inputs.ticket }} and the feature's spec (../spec.md next to its folder) if there is one, and implement every step. Make all the code changes described in the ticket, and nothing it lists as not needed. Change only what the ticket needs. A bug you find that does not belong to it you do not fix, unless the ticket cannot be met without it: name it at the end of your answer under Found, not changed. Use red/green TDD. Tick each acceptance criterion you met in the ticket file (- [ ] becomes - [x]) and change nothing else in it.", reasoning_effort="high"]
+    simplify_1 [label="Simplify 1", agent="opencode", phase="work", prompt="@prompts/simplify-first.md", reasoning_effort="high"]
+    simplify_2 [label="Simplify 2", agent="claude", model="opus", phase="work", prompt="@prompts/simplify.md", reasoning_effort="high"]
+    verify     [label="Verify", shape=parallelogram, script="@scripts/verify.sh", timeout="20m", goal_gate=true, retry_target="fixup"]
+    fixup      [label="Fixup", agent="claude", model="opus", prompt="The verify step failed. Read the output from context and fix all lint, type, test, docs and build failures. If merging the base branch did not work, merge $AGENT_FAB_BASE_BRANCH yourself, resolve the conflicts so that the changes of both sides keep working, and commit the merge.", reasoning_effort="high", max_visits=3]
+    resolve    [label="Resolve ticket", shape=parallelogram, script="@scripts/resolve.sh"]
+
+    start -> preflight
+    preflight -> implement [condition="outcome=succeeded"]
+    implement -> simplify_1 -> simplify_2 -> verify
+    verify -> resolve [condition="outcome=succeeded"]
+    verify -> fixup
+    fixup -> verify
+    resolve -> exit [condition="outcome=succeeded"]
+}

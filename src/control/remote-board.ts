@@ -9,7 +9,7 @@ import { type Autopilot, type Board, type BoardRun, trimLog } from "../board/boa
 import { BOARD_DIR, type ModelCheckState, type UnreadableRunFile, type WorkflowInfo, listWorkflowsOf, mergeTargetOf } from "../board/manager.ts";
 import type { LogEntry, QuestionAnswer, RunState } from "../engine/types.ts";
 import { type VersionInfo, formatVersion, versionsCompatible } from "../version.ts";
-import { BoardClient } from "./client.ts";
+import { BoardClient, type ShellIo } from "./client.ts";
 import type { BoardCall, BoardEvent, BoardInfo, LogEvent } from "./protocol.ts";
 
 /** Actions like merge or a model check may take minutes; a dead daemon closes the socket anyway */
@@ -74,9 +74,9 @@ export class RemoteBoard implements Board {
       const first = new Promise<void>((resolve) => {
         client.onEvent((e) => {
           if (e.event === "board") {
-            board.applyBoard(e as BoardEvent);
+            board.applyBoard(e as unknown as BoardEvent);
             resolve();
-          } else if (e.event === "log") board.applyLog(e as LogEvent);
+          } else if (e.event === "log") board.applyLog(e as unknown as LogEvent);
         });
       });
       await client.request("subscribe_board");
@@ -288,5 +288,10 @@ export class RemoteBoard implements Board {
 
   diff(id: string): Promise<string> {
     return this.call("diff", id);
+  }
+
+  /** Open a shell in the run's box; resolves when it ended */
+  async shell(id: string, io: ShellIo): Promise<void> {
+    await this.client.shell(id, io);
   }
 }

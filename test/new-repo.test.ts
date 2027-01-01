@@ -1,19 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { git, tempDir } from "./helpers.ts";
 
 const SCRIPT = resolve(import.meta.dirname, "../scripts/new-repo.sh");
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-new-repo-")));
-after(() => rmSync(root, { recursive: true, force: true }));
+const root = tempDir("agent-fab-new-repo-");
 
 function run(...args: string[]) {
   const r = spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8" });
   return { code: r.status, out: r.stdout + r.stderr };
 }
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 describe("scripts/new-repo.sh", () => {
   it("creates a Python repo with the project file, agent-fab's workflows and two commits", () => {
@@ -36,7 +34,7 @@ describe("scripts/new-repo.sh", () => {
     git(dir, "init", "-q", "-b", "main");
     writeFileSync(join(dir, "a.txt"), "hi\n");
     git(dir, "add", "-A");
-    git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first");
+    git(dir, "commit", "-qm", "first");
 
     assert.equal(run(dir).code, 0);
     assert.equal(git(dir, "log", "--format=%s"), "agent-fab setup\nfirst");

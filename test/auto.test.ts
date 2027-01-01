@@ -2,9 +2,8 @@
 // and a fake agent that implements a ticket and resolves it, as implement-ticket does.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { type AutoPass, AutoPilot, chooseNextTicket, chosenTickets, describePlan, formatPass, meanTicketTime, passPlan, passStats, plannedTickets, ticketTime } from "../src/board/auto.ts";
 import { Backlog, type Ticket, loadTickets } from "../src/board/backlog.ts";
@@ -15,16 +14,13 @@ import { startControlServer, startTicket } from "../src/control/server.ts";
 import { type Executors, ModelError, type RunState } from "../src/engine/types.ts";
 import { commitAll, headCommit, tagHead } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git, makeRepo, tempDir, waitFor } from "./helpers.ts";
 
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-auto-")));
+const root = tempDir("agent-fab-auto-");
 const managers: RunManager[] = [];
 after(async () => {
   for (const m of managers) await m.shutdown().catch(() => {});
-  rmSync(root, { recursive: true, force: true });
 });
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 const WORKFLOW = `digraph ImplementTicket {
   graph [goal="Implement the ticket {{ inputs.ticket }}"]
@@ -38,24 +34,7 @@ const WORKFLOW = `digraph ImplementTicket {
 const ticket = (number: string, title: string, status: string, blockedBy = "None") =>
   `# ${number}: ${title}\n\n**Blocked by:** ${blockedBy}\n**Status:** ${status}\n\n- [ ] works\n`;
 
-let n = 0;
-/** A repo with an ImplementTicket workflow and these ticket files (path → text), all committed */
-function makeRepo(tickets: Record<string, string>): string {
-  const repo = join(root, `repo${++n}`);
-  mkdirSync(join(repo, ".board", "workflows"), { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  writeFileSync(join(repo, ".board", "workflows", "implement-ticket.dot"), WORKFLOW);
-  writeFileSync(join(repo, ".board", "check.sh"), "test ! -f broken.txt\n");
-  for (const [path, text] of Object.entries(tickets)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
-  return repo;
-}
+const REPO_FILES = { ".board/workflows/implement-ticket.dot": WORKFLOW, ".board/check.sh": "test ! -f broken.txt\n" };
 
 interface Agent {
   /** Ticket paths that break the checks while this is true */
@@ -110,20 +89,8 @@ function pilotFor(repo: string, agent: Agent, now?: () => number): { manager: Ru
 }
 
 async function settled(pilot: AutoPilot, pass: AutoPass, ms = 20_000): Promise<AutoPass> {
-  const start = Date.now();
-  while (pilot.get(pass.id)!.status === "running") {
-    if (Date.now() - start > ms) throw new Error(`pass still running: ${JSON.stringify(pilot.get(pass.id))}`);
-    await new Promise((r) => setTimeout(r, 25));
-  }
+  await waitFor(() => pilot.get(pass.id)!.status !== "running", "the pass to end", ms);
   return pilot.get(pass.id)!;
-}
-
-async function until(check: () => boolean, what: string, ms = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error(`timed out: ${what}`);
-    await new Promise((r) => setTimeout(r, 10));
-  }
 }
 
 const results = (pass: AutoPass) => pass.tickets.map((t) => `${t.number} ${t.result}${t.reason ? `: ${t.reason}` : ""}`);
@@ -131,6 +98,7 @@ const results = (pass: AutoPass) => pass.tickets.map((t) => `${t.number} ${t.res
 describe("AutoPilot", () => {
   it("works through a feature's ready tickets on a collection branch and leaves main alone", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-human"),
       ".scratch/feat/issues/03-c.md": ticket("03", "C", "ready-for-agent", "02"),
@@ -204,6 +172,7 @@ describe("AutoPilot", () => {
 
   it("keeps a ticket that is not ready-for-agent off the pass, also when it starts blocked", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-human", "01"),
       ".scratch/feat/issues/03-c.md": ticket("03", "C", "ready-for-agent", "02"),
@@ -230,6 +199,7 @@ describe("AutoPilot", () => {
 
   it("halts at the first failing run and goes on once it is discarded and the pass resumed", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent"),
       ".scratch/feat/issues/03-c.md": ticket("03", "C", "ready-for-agent"),
@@ -256,6 +226,7 @@ describe("AutoPilot", () => {
 
   it("returns the failed run of a halted pass; resuming the pass merges it and goes on", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent"),
     });
@@ -271,7 +242,7 @@ describe("AutoPilot", () => {
     rmSync(join(run.worktree, "broken.txt"));
     agent.failing.clear();
     await manager.returnRun(runId, "the checks failed because of broken.txt; fix it");
-    await until(() => run.status === "succeeded", "the returned run succeeds");
+    await waitFor(() => run.status === "succeeded", "the returned run succeeds");
 
     pass = await settled(pilot, await pilot.resume(pass.id));
     assert.equal(pass.status, "finished");
@@ -280,7 +251,7 @@ describe("AutoPilot", () => {
   });
 
   it("stays running and retries a model error after 5, 15, 30 and then 60 minutes", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const t0 = Date.parse("2026-12-14T20:00:00Z");
     let clock = t0;
     const agent: Agent = { failing: new Set(), modelError: (node) => node === "implement" };
@@ -289,7 +260,7 @@ describe("AutoPilot", () => {
     const waits = [5, 15, 30, 60, 60];
     let t = t0;
     for (const [i, minutes] of waits.entries()) {
-      await until(() => {
+      await waitFor(() => {
         const retry = pilot.get(pass.id)?.retry;
         return retry?.failures === i + 1 && retry.at === t + minutes * 60_000;
       }, `wait ${i + 1}`);
@@ -315,6 +286,7 @@ describe("AutoPilot", () => {
     const two = `digraph Two { graph [goal="{{ inputs.ticket }}"] start [shape=Mdiamond] exit [shape=Msquare]
       work [prompt="{{ goal }}"] review [prompt="review"] start -> work -> review -> exit }`;
     const repo = makeRepo({
+      ...REPO_FILES,
       ".board/workflows/two.dot": two,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent").replace("\n\n- [ ]", "\n**Workflow:** two\n\n- [ ]"),
     });
@@ -332,11 +304,11 @@ describe("AutoPilot", () => {
     let clock = t0;
     const { pilot } = pilotFor(repo, agent, () => clock);
     const pass = await pilot.start("feat");
-    await until(() => pilot.get(pass.id)?.retry?.at === t0 + 5 * 60_000, "first wait");
+    await waitFor(() => pilot.get(pass.id)?.retry?.at === t0 + 5 * 60_000, "first wait");
     clock = t0 + 5 * 60_000;
     pilot.poke();
     // work succeeds on the retry, then review fails: the series starts at 5 minutes again
-    await until(() => pilot.get(pass.id)?.retry?.at === t0 + 10 * 60_000, "review fails after the retry");
+    await waitFor(() => pilot.get(pass.id)?.retry?.at === t0 + 10 * 60_000, "review fails after the retry");
     assert.equal(pilot.get(pass.id)!.retry!.failures, 1);
     clock = t0 + 10 * 60_000;
     pilot.poke();
@@ -346,7 +318,7 @@ describe("AutoPilot", () => {
   });
 
   it("halts with the provider's error at its deadline, and resuming the pass resumes the run", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const t0 = Date.parse("2026-12-14T20:00:00Z");
     let clock = t0;
     let outage = true;
@@ -357,12 +329,12 @@ describe("AutoPilot", () => {
     let t = t0;
     for (const [i, minutes] of [5, 15, 30].entries()) {
       const wait = minutes * 60_000;
-      await until(() => pilot.get(pass.id)?.retry?.failures === i + 1 && pilot.get(pass.id)?.retry?.at === t + wait, `wait ${i + 1}`);
+      await waitFor(() => pilot.get(pass.id)?.retry?.failures === i + 1 && pilot.get(pass.id)?.retry?.at === t + wait, `wait ${i + 1}`);
       t += wait;
       clock = t;
       pilot.poke();
     }
-    await until(() => pilot.get(pass.id)?.status === "halted", "halt at the deadline");
+    await waitFor(() => pilot.get(pass.id)?.status === "halted", "halt at the deadline");
     const halted = pilot.get(pass.id)!;
     assert.equal(halted.retry, undefined);
     assert.match(halted.reason!, /failed on a model error/);
@@ -378,12 +350,12 @@ describe("AutoPilot", () => {
   });
 
   it("stops at once while waiting and resumes nothing afterwards", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const t0 = Date.parse("2026-12-14T20:00:00Z");
     let clock = t0;
     const { manager, pilot } = pilotFor(repo, { failing: new Set(), modelError: (node) => node === "implement" }, () => clock);
     const pass = await pilot.start("feat");
-    await until(() => pilot.get(pass.id)?.retry?.at === t0 + 5 * 60_000, "the wait");
+    await waitFor(() => pilot.get(pass.id)?.retry?.at === t0 + 5 * 60_000, "the wait");
     const runId = pass.current!;
     await pilot.stop(pass.id);
     assert.equal(pilot.get(pass.id)!.status, "stopped");
@@ -399,7 +371,7 @@ describe("AutoPilot", () => {
   });
 
   it("goes on with a run resumed by hand while it waits, without resuming it again", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const t0 = Date.parse("2026-12-14T20:00:00Z");
     let clock = t0;
     let fail = true;
@@ -413,7 +385,7 @@ describe("AutoPilot", () => {
     };
     const { manager, pilot } = pilotFor(repo, agent, () => clock);
     const pass = await pilot.start("feat");
-    await until(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
+    await waitFor(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
     const runId = pass.current!;
     await manager.resume(runId);
     const done = await settled(pilot, pass);
@@ -428,7 +400,7 @@ describe("AutoPilot", () => {
   });
 
   it("starts the ticket afresh when the run is discarded while it waits, without resuming it", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const t0 = Date.parse("2026-12-14T20:00:00Z");
     let clock = t0;
     let fail = true;
@@ -442,7 +414,7 @@ describe("AutoPilot", () => {
     };
     const { manager, pilot } = pilotFor(repo, agent, () => clock);
     const pass = await pilot.start("feat");
-    await until(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
+    await waitFor(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
     const oldRun = pass.current!;
     await manager.discard(oldRun);
     const done = await settled(pilot, pass);
@@ -456,7 +428,7 @@ describe("AutoPilot", () => {
   });
 
   it("is interrupted when the daemon stops while waiting, and resuming the pass resumes the run", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const t0 = Date.parse("2026-12-14T20:00:00Z");
     const clock = t0;
     let fail = true;
@@ -470,7 +442,7 @@ describe("AutoPilot", () => {
     };
     const { manager, pilot } = pilotFor(repo, agent, () => clock);
     const pass = await pilot.start("feat");
-    await until(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
+    await waitFor(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
     const runId = pass.current!;
     pilot.shutdown();
     assert.equal(pilot.get(pass.id)!.status, "interrupted");
@@ -492,36 +464,36 @@ describe("AutoPilot", () => {
   });
 
   it("halts with the error when a run cannot be resumed at its retry time", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const t0 = Date.parse("2026-12-14T20:00:00Z");
     let clock = t0;
     const { manager, pilot } = pilotFor(repo, { failing: new Set(), modelError: (node) => node === "implement" }, () => clock);
     const pass = await pilot.start("feat");
-    await until(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
+    await waitFor(() => pilot.get(pass.id)?.retry !== undefined, "the wait");
     writeFileSync(join(repo, ".board", "workflows", "implement-ticket.dot"), "digraph {");
     clock = t0 + 5 * 60_000;
     pilot.poke();
-    await until(() => pilot.get(pass.id)?.status === "halted", "halt after a failed resume");
+    await waitFor(() => pilot.get(pass.id)?.status === "halted", "halt after a failed resume");
     const halted = pilot.get(pass.id)!;
     assert.equal(halted.retry, undefined);
-    assert.match(halted.reason!, /could not be resumed after a model error/);
+    assert.match(halted.reason!, /failed on a model error and could not be resumed/);
     assert.match(halted.reason!, /Invalid workflow/);
     assert.equal(manager.get(pass.current!)!.state.status, "failed", "the run stays on the board");
   });
 
   it("re-arms the retry timer when it wakes before the wait is over", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const t0 = Date.parse("2026-12-14T20:00:00Z");
     const clock = t0;
     const { manager, pilot } = pilotFor(repo, { failing: new Set(), modelError: (node) => node === "implement" }, () => clock);
     const pass = await pilot.start("feat");
-    await until(() => pilot.get(pass.id)?.retry?.at === t0 + 5 * 60_000, "the wait");
+    await waitFor(() => pilot.get(pass.id)?.retry?.at === t0 + 5 * 60_000, "the wait");
     const timers = (pilot as unknown as { retryTimers: Map<string, NodeJS.Timeout> }).retryTimers;
     assert.ok(timers.has(pass.id));
     clearTimeout(timers.get(pass.id)!);
     timers.delete(pass.id); // as the timer callback does before it wakes the pass early
     pilot.poke();
-    await until(() => timers.has(pass.id), "timer armed again");
+    await waitFor(() => timers.has(pass.id), "timer armed again");
     assert.equal(pilot.get(pass.id)!.retry!.at, t0 + 5 * 60_000);
     assert.equal(manager.get(pass.current!)!.state.status, "failed", "not resumed before its time");
     pilot.shutdown();
@@ -529,6 +501,7 @@ describe("AutoPilot", () => {
 
   it("shows a resumed model-error run as running and keeps planning the next ticket while it works", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "01"),
     });
@@ -545,7 +518,7 @@ describe("AutoPilot", () => {
     };
     const { manager, pilot } = pilotFor(repo, agent, () => clock);
     const pass = await pilot.start("feat", { hours: 0.01 });
-    await until(() => pilot.get(pass.id)?.status === "halted", "halt at the deadline");
+    await waitFor(() => pilot.get(pass.id)?.status === "halted", "halt at the deadline");
     assert.match(pilot.get(pass.id)!.reason!, /403 Forbidden/);
 
     outage = false;
@@ -565,6 +538,7 @@ describe("AutoPilot", () => {
 
   it("shows a run resumed by hand before the pass resume as running and keeps planning the next ticket", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "01"),
     });
@@ -581,13 +555,13 @@ describe("AutoPilot", () => {
     };
     const { manager, pilot } = pilotFor(repo, agent, () => clock);
     const pass = await pilot.start("feat", { hours: 0.01 });
-    await until(() => pilot.get(pass.id)?.status === "halted", "halt at the deadline");
+    await waitFor(() => pilot.get(pass.id)?.status === "halted", "halt at the deadline");
     const runId = pass.current!;
 
     outage = false;
     paused = true;
     await manager.resume(runId);
-    await until(() => manager.get(runId)?.state.status === "running", "the run resumed by hand");
+    await waitFor(() => manager.get(runId)?.state.status === "running", "the run resumed by hand");
     await pilot.resume(pass.id);
     const running = pilot.get(pass.id)!;
     assert.equal(running.status, "running");
@@ -603,6 +577,7 @@ describe("AutoPilot", () => {
 
   it("shows a run that succeeded before the pass resume as running until it is merged", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "01"),
     });
@@ -612,12 +587,12 @@ describe("AutoPilot", () => {
     const agent: Agent = { failing: new Set(), modelError: (node) => outage && node === "implement" };
     const { manager, pilot } = pilotFor(repo, agent, () => clock);
     const pass = await pilot.start("feat", { hours: 0.01 });
-    await until(() => pilot.get(pass.id)?.status === "halted", "halt at the deadline");
+    await waitFor(() => pilot.get(pass.id)?.status === "halted", "halt at the deadline");
     const runId = pass.current!;
 
     outage = false;
     await manager.resume(runId);
-    await until(() => manager.get(runId)?.state.status === "succeeded", "the run succeeded by hand");
+    await waitFor(() => manager.get(runId)?.state.status === "succeeded", "the run succeeded by hand");
     let mergeStarted!: () => void;
     let releaseMerge!: () => void;
     const started = new Promise<void>((r) => (mergeStarted = r));
@@ -646,6 +621,7 @@ describe("AutoPilot", () => {
   it("runs each ticket with the workflow it names, and passes over one that names none there is", async () => {
     const named = (text: string, workflow: string) => text.replace("\n\n- [ ]", `\n**Workflow:** ${workflow}\n\n- [ ]`);
     const repo = makeRepo({
+      ...REPO_FILES,
       ".board/workflows/quick-ticket.dot": WORKFLOW.replace("ImplementTicket", "QuickTicket"),
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": named(ticket("02", "B", "ready-for-agent"), "quick-ticket"),
@@ -680,6 +656,7 @@ describe("AutoPilot", () => {
 
   it("halts at a run that ended without resolving its ticket, and goes on once it is merged by hand", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       // ends well, but leaves the ticket open, as versions-ticket does when its time is up
       ".board/workflows/part.dot": `digraph Part { graph [goal="{{ inputs.ticket }}"] start [shape=Mdiamond] exit [shape=Msquare]
         work [script="echo part > part.txt"] start -> work -> exit }`,
@@ -707,6 +684,7 @@ describe("AutoPilot", () => {
 
   it("judges a run with versions by its last version, which is what it would merge", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       // the ticket is resolved after the last version: m would not bring that in
       ".board/workflows/late.dot": `digraph Late { graph [goal="{{ inputs.ticket }}"] start [shape=Mdiamond] exit [shape=Msquare]
         work [script="echo part > part.txt", version=true]
@@ -727,7 +705,7 @@ describe("AutoPilot", () => {
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent"),
     };
-    const limited = pilotFor(makeRepo(tickets), { failing: new Set() }).pilot;
+    const limited = pilotFor(makeRepo({ ...REPO_FILES, ...tickets }), { failing: new Set() }).pilot;
     const one = await settled(limited, await limited.start("feat", { maxTickets: 1 }));
     assert.equal(one.status, "finished");
     assert.equal(one.reason, "1 ticket(s) merged, the limit");
@@ -735,7 +713,7 @@ describe("AutoPilot", () => {
 
     let clock = Date.parse("2026-12-14T20:00:00Z");
     const agent: Agent = { failing: new Set(), onPrompt: () => (clock += 2 * 3_600_000) };
-    const timed = pilotFor(makeRepo(tickets), agent, () => clock).pilot;
+    const timed = pilotFor(makeRepo({ ...REPO_FILES, ...tickets }), agent, () => clock).pilot;
     const late = await settled(timed, await timed.start("feat", { hours: 1 }));
     assert.equal(late.branch, "auto/feat-2026-12-14");
     assert.equal(late.status, "finished");
@@ -751,7 +729,7 @@ describe("AutoPilot", () => {
       ".scratch/feat/issues/04-d.md": ticket("04", "D", "ready-for-agent"),
       ".scratch/feat/issues/05-e.md": ticket("05", "E", "needs-triage"),
     };
-    const { pilot } = pilotFor(makeRepo(tickets), { failing: new Set() });
+    const { pilot } = pilotFor(makeRepo({ ...REPO_FILES, ...tickets }), { failing: new Set() });
     await assert.rejects(pilot.preview("feat", { tickets: ["05"] }), /Ticket 05 \(E\) is needs-triage, not ready-for-agent/);
     await assert.rejects(pilot.preview("feat", { tickets: ["9"] }), /No ticket 9 in feat/);
     await assert.rejects(pilot.preview("feat", { tickets: [] }), /No tickets chosen/);
@@ -776,14 +754,14 @@ describe("AutoPilot", () => {
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "03"),
       ".scratch/feat/issues/03-c.md": ticket("03", "C", "ready-for-agent"),
     };
-    const { pilot } = pilotFor(makeRepo(tickets), { failing: new Set() });
+    const { pilot } = pilotFor(makeRepo({ ...REPO_FILES, ...tickets }), { failing: new Set() });
     const pass = await settled(pilot, await pilot.start("feat", { tickets: ["01", "02"], maxTickets: 5 }));
     assert.equal(pass.reason, "no chosen ticket left that can run");
     assert.deepEqual(results(pass), ["01 merged", "02 skipped: blocked by 03 (03 not in this pass)"]);
   });
 
   it("refuses a second pass and unknown features; stop cancels the run and resume continues it", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     // the agent works until the test lets it finish
@@ -798,9 +776,7 @@ describe("AutoPilot", () => {
     await assert.rejects(pilot.preview("feat"), /is running; stop it first/, "the plan would not start anyway");
     await pilot.stop(pass.id);
     release();
-    for (const start = Date.now(); run.status === "running"; await new Promise((r) => setTimeout(r, 20))) {
-      if (Date.now() - start > 10_000) throw new Error("run still running");
-    }
+    await waitFor(() => run.status !== "running", 10_000);
     assert.equal(pilot.get(pass.id)!.status, "stopped");
     assert.equal(pilot.get(pass.id)!.reason, "stopped by you");
     assert.equal(run.status, "cancelled", "the run is cancelled and stays on the board");
@@ -813,6 +789,7 @@ describe("AutoPilot", () => {
 
   it("starts no ticket by hand that the running pass takes in turn (board_start_ticket)", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent"),
     });
@@ -824,13 +801,12 @@ describe("AutoPilot", () => {
     await pilot.stop(pass.id);
     release();
     const run = manager.get(pass.current!)!.state;
-    for (const start = Date.now(); run.status === "running"; await new Promise((r) => setTimeout(r, 20))) {
-      if (Date.now() - start > 10_000) throw new Error("run still running");
-    }
+    await waitFor(() => run.status !== "running", 10_000);
   });
 
   it("lets a new pass discard an open one that merged nothing, once its run is off the board", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent"),
     });
@@ -842,9 +818,7 @@ describe("AutoPilot", () => {
     const run = manager.get(empty.current!)!.state;
     await pilot.stop(empty.id);
     release();
-    for (const start = Date.now(); run.status === "running"; await new Promise((r) => setTimeout(r, 20))) {
-      if (Date.now() - start > 10_000) throw new Error("run still running");
-    }
+    await waitFor(() => run.status !== "running", 10_000);
     await assert.rejects(
       pilot.start("feat"),
       new RegExp(
@@ -870,6 +844,7 @@ describe("AutoPilot", () => {
 
   it("previews the plan, and takes a pass over only once it stopped and its run is off the board", async () => {
     const repo = makeRepo({
+      ...REPO_FILES,
       ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent"),
       ".scratch/feat/issues/02-b.md": ticket("02", "B", "ready-for-agent", "01"),
       ".scratch/feat/issues/03-c.md": ticket("03", "C", "ready-for-agent", "02"),
@@ -888,6 +863,7 @@ describe("AutoPilot", () => {
     await assert.rejects(pilot.merge(pass.id), new RegExp(`Run ${pass.current} \\(02: B\\) of pass ${pass.id} is still on the board \\(failed\\): discard the run first \\(d on its line, or board_discard\\)`));
     await manager.discard(pass.current!);
     // a look at the branch in a worktree of its own: git could not delete it after the merge
+    const n = 1;
     const look = join(root, `look${n}`);
     git(repo, "worktree", "add", "-q", look, pass.branch);
     const before = git(repo, "rev-parse", "main");
@@ -919,7 +895,7 @@ describe("AutoPilot", () => {
   });
 
   it("starts no run when the pass is stopped while it reads the backlog", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const manager = new RunManager({ repo, executors: executors({ failing: new Set() }) });
     managers.push(manager);
     let reads = 0;
@@ -934,10 +910,8 @@ describe("AutoPilot", () => {
       },
     });
     const starting = pilot.start("feat");
-    for (const start = Date.now(); !pilot.active; await new Promise((r) => setTimeout(r, 10))) {
-      if (Date.now() - start > 10_000) throw new Error("no pass");
-    }
-    await pilot.stop(pilot.active.id);
+    await waitFor(() => Boolean(pilot.active), 10_000);
+    await pilot.stop(pilot.active!.id);
     release();
     const pass = await starting;
     assert.equal(pass.status, "stopped");
@@ -946,7 +920,7 @@ describe("AutoPilot", () => {
   });
 
   it("marks a pass that ran when the daemon stopped as interrupted", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     mkdirSync(join(repo, ".board", "auto"), { recursive: true });
     const saved: AutoPass = {
       id: "abc123",
@@ -1101,7 +1075,7 @@ describe("chooseNextTicket", () => {
 
 describe("auto_ requests on the socket", () => {
   it("lists, starts and refuses passes; a board without autopilot refuses them", async () => {
-    const repo = makeRepo({ ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
+    const repo = makeRepo({ ...REPO_FILES, ".scratch/feat/issues/01-a.md": ticket("01", "A", "ready-for-agent") });
     const { manager, pilot } = pilotFor(repo, { failing: new Set() });
     const sockets = join(root, "sockets");
     const server = await startControlServer(manager, { path: socketPath(repo, sockets), auto: pilot });

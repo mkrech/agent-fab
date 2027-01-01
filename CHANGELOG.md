@@ -2,6 +2,24 @@
 
 What changed in each release of agent-fab (called pi-fab up to 0.6.1). pi shows the entries newer than your installed version after `pi update --extensions`.
 
+## [Unreleased]
+
+## [0.21.0] - 2027-01-01
+
+Each run can work in a box of its own, a container without your files, with only the hosts you name and without your keys. This takes the place of `srt`.
+
+- Removed: the `srt` sandbox (`"sandbox": "srt"`) and `sandboxRead`. A `.board/config.json` that still has one of them is refused with a message: set `"sandbox"` to `"openshell"` or `"none"`, stop the daemon and start it again. Runs that began under `srt` can only be discarded; commit what is left in their worktree and merge `run/<id>` by hand before. When none is open any more, delete `.board/sandboxes/`: it can hold copies of your pi settings and login
+- Added: `"sandbox": "openshell"` on macOS runs the agents and command stages of a run from start to merge in a box. It is a container that [OpenShell](https://github.com/ai-openshell/openshell) 0.1.12 starts and watches, on Docker in a Colima profile that only agent-fab uses. Install Colima, Docker's command and OpenShell, then run `agent-fab sandbox setup` once; `sandbox status`, `stop` and `remove` check, stop and delete it. `"none"` stays the default and needs none of this. See `docs/sandbox.md`
+- Added: no folder of the Mac is in a box. The repo goes in as a clone, and only the commits of `run/<id>` come out, checked by git, with the content of new Git LFS files. A merge or discard deletes the box. All boxes share the Linux kernel of one VM; `docs/sandbox.md` says what that means
+- Added: pi, opencode and Claude Code work in a box with copies of your settings, extensions, plugins and skills. API keys and logins that agent-fab recognizes stay outside: the box has placeholders, and OpenShell puts the real key into requests to its own hosts only. What cannot go in is named in the run's log. Claude Code needs `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in the daemon's environment
+- Added: a box reaches only `sandboxHosts`, the model servers in your agents' settings (one on this Mac too, with exactly its port) and nothing else; the run's log names each refused host. `sandboxMemory` (default `"2g"`) and `sandboxCpus` (default `2`) limit a box, `.board/sandbox/setup.sh` installs what a repo needs in it
+- Added: a run survives when the box, Docker, its VM or OpenShell's gateway goes away. The stage gets no result, the run goes on once by itself with its files and the agent's session, and otherwise waits for `r`. A box that cannot be used at all fails the run at once and says what to do
+- Added: `agent-fab shell <run>` (`S` on the board) opens a shell in a run's box, and `agent-fab files <run> [folder]` copies its current files into a new folder on the host
+- Changed: `sandboxHosts` cannot be `["*"]` with `openshell`, a host without a port means 443 and 80, and `sandboxEnv` refuses names agent-fab sets itself (such as `PATH`, `HOME`, `GIT_AUTHOR_*`) and logins such as `GH_TOKEN` and `SSH_AUTH_SOCK`
+- Not yet: a run in a box cannot be delivered as a pull or merge request (`p`, `pull_request=true`); merge it with `m`. Linux is not supported
+- Changed: when pi exits during a stage, the error has what it said last
+- Changed: the code review of `thorough-ticket` also weighs what a change costs: it asks whether something people wait for became clearly slower, and in later rounds sends back a fix that is much slower or much more code than its problem needs
+
 ## [0.20.0] - 2026-12-26
 
 - Fixed: `.board/config.json` `sandboxRead` refuses the main checkout as a whole, a folder that contains it and its `.board` folder (a single file or folder in the main checkout stays allowed), also when a path is written in another letter case on macOS such as `~/.SSH`; a run whose attached update or delivery uses opencode says in its log that opencode reaches every server on this machine; and `docs/getting-started.md` and `docs/sandbox.md` describe the listed and model hosts, opencode's local binding and what `sandboxRead` refuses

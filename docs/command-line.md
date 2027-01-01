@@ -11,6 +11,8 @@ The board from the shell, for scripts, cron and agents without a plugin. The com
 | `agent-fab status [repo]` | the repo's daemon, its version and runs and the autopilot (`--json` has the version number and commit in fields of their own); works with a daemon of any version or commit |
 | `agent-fab log <run>` | a run's stages, the last agent response and the last command output |
 | `agent-fab diff <run>` | a run's changes against its base branch, as a patch for `git apply` (binary files included); whose they are and their size go to stderr |
+| `agent-fab shell <run>` | a shell in the run's box, in the folder of the run; see [Looking into a box](sandbox.md#looking-into-a-box) |
+| `agent-fab files <run> [folder]` | the run's current files into a new folder on the host; see [Looking into a box](sandbox.md#looking-into-a-box) |
 | `agent-fab watch [repo]` | the runs now and after every change, a line for each with its question, until `^C`; also from before the daemon starts until after it stopped |
 
 What acts on a run, a pass or the backlog asks first:
@@ -19,10 +21,10 @@ What acts on a run, a pass or the backlog asks first:
 |---|---|
 | `agent-fab merge <run>` | merge a finished run into its base branch, like `m`. When the base moved, it says so and merges nothing |
 | `agent-fab update <run>` | bring a finished run up to date with its base, like `u` |
-| `agent-fab deliver <run>` | push it and open a pull or merge request, like `p` |
-| `agent-fab discard <run>` | delete its worktree and branch, like `d`; with `--delivered`, finish a run whose request was merged |
+| `agent-fab deliver <run>` | push it and open a pull or merge request, like `p`; only for a finished run without a box: sandboxed runs cannot be delivered (`p` and `pull_request=true` are refused), so merge locally or use `"sandbox": "none"` |
+| `agent-fab discard <run>` | delete its worktree or box and its branch, like `d`; with `--delivered`, finish a run whose request was merged |
 | `agent-fab cancel <run>`, `agent-fab resume <run>` | stop an active run, continue an interrupted, cancelled or model-error run where it stopped, like `x` and `r` |
-| `agent-fab return <run> "<notes>"` | send a finished run back with notes on what should be better, like `R`: commits changes made in the worktree by hand first, keeps its worktree and session, and runs checks and reviews again from the first agent stage (or `return_to`). Notes may span several lines and must not be empty |
+| `agent-fab return <run> "<notes>"` | send a finished run back with notes on what should be better, like `R`: commits changes made in the worktree or box by hand first, keeps both the files and the session, and runs checks and reviews again from the first agent stage (or `return_to`). Notes may span several lines and must not be empty |
 | `agent-fab answer <run> <option>` | answer its question with the key or text of an option. `--text` adds a note, or is the answer where free text is asked for |
 | `agent-fab steer <run> "<message>"` | tell its agent something now, with `--follow-up` after its current turn; kept with the stage that got it and given to later stages in their context |
 | `agent-fab new "<title>"` | write a ticket and commit it, like `n`: `--feature`, `--what`, `--criterion` (once for each), `--blocked-by 02,03`, `--workflow` |

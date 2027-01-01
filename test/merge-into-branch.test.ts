@@ -1,24 +1,19 @@
 // Merging into a branch that no worktree has checked out (git merge-tree, commit-tree, update-ref).
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { MergeConflictError, branchExists, checkedOutBranches, mergeIntoBranch } from "../src/exec/git.ts";
+import { git, tempDir } from "./helpers.ts";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-merge-")));
-after(() => rmSync(root, { recursive: true, force: true }));
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const root = tempDir("agent-fab-merge-");
 
 /** main with a.txt; side and feat branch off it, each with its own commit; main stays checked out */
 function repo(name: string, featText: string): string {
   const dir = join(root, name);
-  execFileSync("git", ["init", "-q", "-b", "main", dir]);
-  git(dir, "config", "user.email", "t@t");
-  git(dir, "config", "user.name", "t");
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
   const commit = (branch: string, file: string, text: string) => {
     git(dir, "checkout", "-q", branch);
     writeFileSync(join(dir, file), text);

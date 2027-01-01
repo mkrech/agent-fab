@@ -2,7 +2,7 @@
 // with a run that waits at a gate.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { type BoardSummary, actsUnasked, callTool, watchBoards } from "../plugin-shared/agent-fab.ts";
@@ -14,7 +14,7 @@ import { socketPath } from "../src/control/protocol.ts";
 import { type ControlServer, resolveAnswer, startControlServer } from "../src/control/server.ts";
 import { type ToolInput, toolCall } from "../src/control/tool-call.ts";
 import type { Executors } from "../src/engine/types.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { tempDir, waitFor } from "./helpers.ts";
 
 const GATE_WORKFLOW = `digraph Gate {
   graph [goal="{{ inputs.task }}"]
@@ -33,21 +33,13 @@ const executors = (): Executors => ({
   runCommand: async () => ({ exitCode: 0, output: "", timedOut: false }),
 });
 
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-plugin-")));
+const root = tempDir("agent-fab-plugin-");
 const sockets = join(root, "sockets");
 const repo = join(root, "app");
 const workflow = join(root, "gate.dot");
 const savedSocketDir = process.env.AGENT_FAB_SOCKET_DIR;
 let server: ControlServer;
 let manager: RunManager;
-
-async function waitFor(check: () => boolean, ms = 15_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
 
 const question = (id: string) => manager.get(id)?.state.pending;
 
@@ -72,7 +64,6 @@ after(async () => {
   await server.close();
   if (savedSocketDir === undefined) delete process.env.AGENT_FAB_SOCKET_DIR;
   else process.env.AGENT_FAB_SOCKET_DIR = savedSocketDir;
-  rmSync(root, { recursive: true, force: true });
 });
 
 describe("callTool", () => {

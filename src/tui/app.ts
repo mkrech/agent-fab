@@ -62,6 +62,8 @@ export interface AppOptions {
   onStop?: () => void;
   /** The repo's tickets; default: the ticket files under .scratch in the manager's repo */
   backlog?: Backlog;
+  /** Open a shell in the run's box and keep the board out of the way until it ends */
+  onShell?: (runId: string) => Promise<void>;
 }
 
 const NO_PANE: Pane = { scrollBy() {}, scrollTo() {}, page: 10, below: 0, toFile() {}, toggleSplit() {} };
@@ -85,6 +87,7 @@ export class BoardApp implements BoardHost {
   private readonly zebra: boolean;
   readonly onQuit: () => void;
   readonly onStop: (() => void) | undefined;
+  readonly onShell: ((runId: string) => Promise<void>) | undefined;
   readonly backlog: Backlog;
   /** The runs that left the board, for the tickets they did; the demo has none */
   readonly saved: SavedRuns | undefined;
@@ -119,6 +122,7 @@ export class BoardApp implements BoardHost {
     this.demo = options.demo;
     this.onQuit = options.onQuit;
     this.onStop = options.onStop;
+    this.onShell = options.onShell;
     this.backlog = options.backlog ?? new Backlog(this.manager.repo, { noGit: this.demo });
     this.saved = this.demo ? undefined : new SavedRuns(this.manager.repo);
     // ?.: headless terminals (snapshot script, tests) have neither
@@ -159,6 +163,15 @@ export class BoardApp implements BoardHost {
       this.notify((err as Error).message, "error");
     }
     this.tui.requestRender();
+  }
+
+  shell(runId: string): void {
+    const open = this.onShell;
+    if (!open) {
+      this.notify("This board cannot open a shell in a box", "error");
+      return;
+    }
+    void this.attempt(() => open(runId));
   }
 
   /** What became of a run that left the board */

@@ -2,29 +2,27 @@
 // and told to be renamed to .dot.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import type { Backlog } from "../src/board/backlog.ts";
 import type { Board } from "../src/board/board.ts";
 import { BUNDLED_WORKFLOWS, legacyWorkflowFiles, listWorkflowsOf, RunManager } from "../src/board/manager.ts";
 import { installBoardFiles } from "../src/board/setup.ts";
 import { BoardApp } from "../src/tui/app.ts";
-import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
+import { git, strip, tempDir } from "./helpers.ts";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-legacy-")));
-after(() => rmSync(root, { recursive: true, force: true }));
+const root = tempDir("agent-fab-legacy-");
 const BIN = resolve(import.meta.dirname, "../bin/agent-fab.ts");
 
 /** A repo whose .board/workflows holds the bundled examples renamed to .fabro, as older versions set it up */
 function oldRepo(name: string): string {
   const repo = join(root, name);
   mkdirSync(repo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "init");
   const target = join(repo, ".board", "workflows");
   cpSync(BUNDLED_WORKFLOWS, target, { recursive: true });
   const rename = (dir: string) => {
@@ -92,7 +90,7 @@ describe("workflow file extensions", () => {
       demo: false,
       onQuit: () => {},
     });
-    const text = app.render(500).map((line) => stripTerminalSequences(line).trimEnd()).join("\n");
+    const text = strip(app.render(500));
     assert.match(text, /\.board\/workflows\/old\.fabro.*rename to \.board\/workflows\/old\.dot/);
     assert.match(text, /\.board\/workflows\/lib\/update\.fabro.*rename to \.board\/workflows\/lib\/update\.dot/);
     assert.match(text, /Rename them to \.dot/);

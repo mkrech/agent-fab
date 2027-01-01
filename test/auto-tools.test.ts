@@ -4,11 +4,10 @@
 
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
-import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
 import type { AutoPass } from "../src/board/auto.ts";
@@ -18,13 +17,12 @@ import { RemoteBoard } from "../src/control/remote-board.ts";
 import { Backlog } from "../src/board/backlog.ts";
 import { heldByPass } from "../src/tui/autopilot-view.ts";
 import { BoardApp } from "../src/tui/app.ts";
-import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { type Daemon, keepAwake, startDaemon } from "../src/daemon.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git as gitAt, makeRepo, strip, tempDir, waitFor } from "./helpers.ts";
 
 interface Ctx {
   hasUI: boolean;
@@ -44,12 +42,21 @@ const WORKFLOW = `digraph ImplementTicket {
 const ticket = (number: string, title: string, status = "ready-for-agent", blockedBy = "None") =>
   `# ${number}: ${title}\n\n**Blocked by:** ${blockedBy}\n**Status:** ${status}\n`;
 
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-auto-tools-")));
+const root = tempDir("agent-fab-auto-tools-");
 const sockets = join(root, "sockets");
-const repo = join(root, "app");
+const repo = makeRepo({
+  "README.md": "# app\n",
+  ".board/workflows/implement-ticket.dot": WORKFLOW,
+  ".scratch/calc/issues/01-add.md": ticket("01", "Add"),
+  ".scratch/calc/issues/02-sub.md": ticket("02", "Sub", "ready-for-agent", "01"),
+  ".scratch/calc/issues/03-docs.md": ticket("03", "Docs", "ready-for-human"),
+  ".scratch/misc/issues/01-misc.md": ticket("01", "Misc"),
+  ".scratch/ui/issues/01-dark.md": ticket("01", "Dark"),
+  ".scratch/api/issues/01-get.md": ticket("01", "Get"),
+});
 const tools: Record<string, Tool> = {};
 const saved = { socketDir: process.env.AGENT_FAB_SOCKET_DIR, autostart: process.env.AGENT_FAB_AUTOSTART };
-const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+const git = (...args: string[]) => gitAt(repo, ...args);
 let daemon: Daemon;
 
 /** Fake agent: writes done-<NN>.txt and resolves the ticket in the run's worktree */
@@ -89,11 +96,7 @@ const call = async (tool: string, params: Record<string, unknown>, ctx: Ctx = co
   (await tools[tool]!.execute("t", params, undefined, undefined, ctx)).content[0]!.text;
 
 async function settled(id: string): Promise<AutoPass> {
-  const start = Date.now();
-  while (daemon.auto.get(id)!.status === "running") {
-    if (Date.now() - start > 20_000) throw new Error("pass still running");
-    await new Promise((r) => setTimeout(r, 25));
-  }
+  await waitFor(() => daemon.auto.get(id)!.status !== "running");
   return daemon.auto.get(id)!;
 }
 
@@ -101,26 +104,6 @@ before(async () => {
   process.env.AGENT_FAB_SOCKET_DIR = sockets;
   process.env.AGENT_FAB_AUTOSTART = "0";
   extension({ on() {}, registerCommand() {}, registerTool: (t: Tool & { name: string }) => (tools[t.name] = t) } as never);
-  const files: Record<string, string> = {
-    "README.md": "# app\n",
-    ".board/workflows/implement-ticket.dot": WORKFLOW,
-    ".scratch/calc/issues/01-add.md": ticket("01", "Add"),
-    ".scratch/calc/issues/02-sub.md": ticket("02", "Sub", "ready-for-agent", "01"),
-    ".scratch/calc/issues/03-docs.md": ticket("03", "Docs", "ready-for-human"),
-    ".scratch/misc/issues/01-misc.md": ticket("01", "Misc"),
-    ".scratch/ui/issues/01-dark.md": ticket("01", "Dark"),
-    ".scratch/api/issues/01-get.md": ticket("01", "Get"),
-  };
-  mkdirSync(repo, { recursive: true });
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "t@example.com");
-  git("config", "user.name", "t");
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
   const manager = new RunManager({ repo, executors });
   daemon = await startDaemon({ repo, manager, socket: socketPath(repo, sockets), idleMs: 0, log: () => {} });
 });
@@ -131,7 +114,6 @@ after(async () => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  rmSync(root, { recursive: true, force: true });
 });
 
 describe("autopilot tools", () => {
@@ -197,7 +179,7 @@ describe("autopilot tools", () => {
 });
 
 describe("the autopilot on the board", () => {
-  const screen = (app: BoardApp) => app.render(160).map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
+  const screen = (app: BoardApp) => strip(app.render(160));
   /** The text of the open dialog, its wrapped lines joined */
   const dialog = (app: BoardApp) =>
     screen(app)
@@ -206,13 +188,6 @@ describe("the autopilot on the board", () => {
       .map((l) => l.slice(l.indexOf("│") + 1, l.lastIndexOf("│")).trim())
       .join(" ")
       .replace(/\s+/g, " ");
-  async function until(check: () => boolean, what: string): Promise<void> {
-    const start = Date.now();
-    while (!check()) {
-      if (Date.now() - start > 20_000) throw new Error(`timed out: ${what}`);
-      await new Promise((r) => setTimeout(r, 25));
-    }
-  }
 
   it("A asks which feature, shows the plan, starts the pass, and m takes it over", async () => {
     const board = await RemoteBoard.connect(socketPath(repo, sockets));
@@ -233,18 +208,18 @@ describe("the autopilot on the board", () => {
         app.render(160);
       }
       app.handleInput("A");
-      await until(() => /Start autopilot/.test(screen(app)), "the plan");
+      await waitFor(() => /Start autopilot/.test(screen(app)), "the plan");
       assert.match(dialog(app), /1 ticket, one after another[\s\S]*from main[\s\S]*01 +Dark/);
       app.handleInput("n");
       assert.equal(daemon.auto.list().filter((p) => p.feature === "ui").length, 0, "n starts nothing");
 
       app.handleInput("A");
-      await until(() => /Start autopilot/.test(screen(app)), "the plan again");
+      await waitFor(() => /Start autopilot/.test(screen(app)), "the plan again");
       app.handleInput("y");
-      await until(() => daemon.auto.list().some((p) => p.feature === "ui"), "the pass");
+      await waitFor(() => daemon.auto.list().some((p) => p.feature === "ui"), "the pass");
       const passesBefore = daemon.auto.list().length - 1;
       const pass = await settled(daemon.auto.list().find((p) => p.feature === "ui")!.id);
-      await until(() => /ui .*✓ autopilot \w+ .*1 merged/.test(screen(app)), "the pass on the feature's line");
+      await waitFor(() => /ui .*✓ autopilot \w+ .*1 merged/.test(screen(app)), "the pass on the feature's line");
       assert.match(screen(app), new RegExp(`✓ Autopilot pass ${pass.id} over ui started on ${pass.branch}`), "in the ticker's line for a while");
       (app as unknown as { message?: unknown }).message = undefined;
       app.handleInput("A");
@@ -255,7 +230,7 @@ describe("the autopilot on the board", () => {
       assert.match(overview, /m merge {2}p PR {2}d discard {2}esc back/, "no new pass until this one is taken over");
       assert.doesNotMatch(overview, /x stop|r resume/);
       app.handleInput("s");
-      await until(() => screen(app).includes(`Pass ${pass.id} (ui) is finished, not taken over yet`), "s says why no new pass starts");
+      await waitFor(() => screen(app).includes(`Pass ${pass.id} (ui) is finished, not taken over yet`), "s says why no new pass starts");
       assert.equal(daemon.auto.list().length, passesBefore + 1, "and starts none");
       (app as unknown as { message?: unknown }).message = undefined;
 
@@ -273,9 +248,9 @@ describe("the autopilot on the board", () => {
       app.handleInput("m");
       assert.match(dialog(app), new RegExp(`Merge ${pass.branch} \\(1 ticket\\(s\\)\\) into main \\(--no-ff\\) and delete it\\?`));
       app.handleInput("y");
-      await until(() => daemon.auto.get(pass.id)!.closed === "merged", "the merge");
-      await until(() => /merged into main/.test(screen(app)), "the overview after the merge");
-      await until(() => screen(app).includes(`✓ Pass ${pass.id} merged into main`), "the message");
+      await waitFor(() => daemon.auto.get(pass.id)!.closed === "merged", "the merge");
+      await waitFor(() => /merged into main/.test(screen(app)), "the overview after the merge");
+      await waitFor(() => screen(app).includes(`✓ Pass ${pass.id} merged into main`), "the message");
       assert.equal(backlog.get("ui/01")?.status, "resolved", "read again before the message, not up to 2 s later");
       assert.equal(readFileSync(join(repo, "done-01.txt"), "utf8"), "done\n");
       assert.doesNotMatch(screen(app), /m merge/, "taken over: nothing left to do with it");
@@ -331,7 +306,7 @@ describe("the autopilot on the board", () => {
     app.handleInput("x");
     assert.match(dialog(app), /Stop pass p1 over calc\? Its active run is cancelled and stays on the board/);
     app.handleInput("y");
-    await until(() => acted.length === 1, "stop");
+    await waitFor(() => acted.length === 1, "stop");
     assert.deepEqual(acted, ["stop p1"]);
 
     assert.match(screen(app), /✓ Pass p1 stopped/);
@@ -355,7 +330,7 @@ describe("the autopilot on the board", () => {
     app.handleInput("d");
     assert.match(dialog(app), /Delete auto\/calc-x with its 0 merged ticket\(s\), without merging\? The tickets stay open\./);
     app.handleInput("n");
-    await until(() => acted.length === 2, "resume");
+    await waitFor(() => acted.length === 2, "resume");
     assert.deepEqual(acted, ["stop p1", "resume p1"]);
     app.handleInput("\x1b");
     assert.match(screen(app), /calc .*⏸ autopilot p1 · stopped by the user · 0 merged\n/);
@@ -369,7 +344,7 @@ describe("the autopilot on the board", () => {
     app.handleInput("p");
     assert.match(dialog(app), /Push auto\/calc-x \(1 ticket\(s\)\) and open a pull\/merge request into main, listing its tickets\?/);
     app.handleInput("y");
-    await until(() => acted.length === 3, "deliver");
+    await waitFor(() => acted.length === 3, "deliver");
     assert.equal(acted[2], "deliver p1");
   });
 });
@@ -399,7 +374,7 @@ esac
     process.env.PATH = `${bin}:${savedPath}`;
     const origin = join(root, "github", "app.git");
     mkdirSync(origin, { recursive: true });
-    execFileSync("git", ["init", "-q", "--bare", origin]);
+    git("init", "-q", "--bare", origin);
     git("remote", "add", "origin", origin);
     git("push", "-q", "origin", "main");
   });
@@ -426,11 +401,7 @@ esac
     process.env.FAKE_GO = go;
     const asked: string[] = [];
     const delivering = call("board_auto_deliver", { pass: pass.id }, confirming(true, asked));
-    const start = Date.now();
-    while (!readFileSync(log, "utf8").includes("gh pr create")) {
-      if (Date.now() - start > 20_000) throw new Error("no pr create");
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    await waitFor(() => readFileSync(log, "utf8").includes("gh pr create"));
     try {
       for (const action of [daemon.auto.merge, daemon.auto.discard, daemon.auto.deliver, daemon.auto.resume]) {
         await assert.rejects(action.call(daemon.auto, pass.id), new RegExp(`Pass ${pass.id} is being delivered as a pull/merge request; wait until that is done`), action.name);

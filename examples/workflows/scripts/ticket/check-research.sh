@@ -86,15 +86,10 @@ while IFS= read -r line; do
       : >"$curlerr"
       code=$(curl -sSL -D "$headers" -o "$body" -w '%{http_code}' --proto '=http,https' --max-time 25 -A 'Mozilla/5.0 (compatible; link check)' "$url" 2>"$curlerr")
       rc=$?
-      # A sandbox proxy answers a host it refuses with 403 (or a refused CONNECT); a refused
-      # host is not a page that exists, and this script cannot check whether the host exists.
+      # Inside a sandbox a host it refuses is answered with 403; a refused host is not a page
+      # that exists, and this script cannot check whether the host exists.
       refused=0
-      if grep -qiE '^x-proxy-error:[[:space:]]*(blocked-by-allowlist|blocked-by-sandbox-runtime|host_not_allowed|address_not_allowed)' "$headers" ||
-        grep -q 'Connection blocked by network allowlist' "$body" ||
-        grep -qiE 'CONNECT tunnel failed, response 403|HTTP code 403 from proxy|blocked-by-allowlist|host is not on the allow list|Connection blocked to ' "$curlerr"; then
-        refused=1
-      fi
-      if [ "$refused" = 0 ] && [ -n "${AGENT_FAB_SANDBOX_PROCESS:-}" ] && [ "$code" = 403 ]; then
+      if [ -n "${AGENT_FAB_SANDBOX_PROCESS:-}" ] && [ "$code" = 403 ]; then
         refused=1
       fi
       if [ "$refused" = 1 ]; then

@@ -44,7 +44,7 @@
 
   <rect x="290" y="225" width="390" height="80" class="box" fill="#e8f6ec" stroke="#3c9a5f"/>
   <text x="485" y="250" text-anchor="middle" class="t">RunManager · Backlog</text>
-  <text x="485" y="270" text-anchor="middle" class="s">src/board · runs, worktrees, merge, update, model check</text>
+  <text x="485" y="270" text-anchor="middle" class="s">src/board · runs, worktrees/boxes, merge, update, model check</text>
   <text x="485" y="288" text-anchor="middle" class="s">tickets from .scratch/*/issues</text>
 
   <rect x="290" y="340" width="185" height="130" class="box" fill="#e8f6ec" stroke="#3c9a5f"/>
@@ -59,7 +59,7 @@
   <text x="587" y="366" text-anchor="middle" class="t">Executors</text>
   <text x="587" y="386" text-anchor="middle" class="s">src/exec</text>
   <text x="587" y="406" text-anchor="middle" class="l">pi over RPC</text>
-  <text x="587" y="421" text-anchor="middle" class="l">shell in the worktree</text>
+  <text x="587" y="421" text-anchor="middle" class="l">shell in the worktree or box</text>
   <text x="587" y="436" text-anchor="middle" class="l">git: checkpoints, merge</text>
   <text x="587" y="456" text-anchor="middle" class="l">or simulated (--demo)</text>
 
@@ -73,7 +73,7 @@
 
   <rect x="760" y="240" width="310" height="110" class="box" fill="#fff" stroke="#888"/>
   <text x="780" y="266" class="t">Target repo</text>
-  <text x="780" y="286" class="s">main checkout · ../repo-run-&lt;id&gt; worktrees</text>
+  <text x="780" y="286" class="s">main checkout · ../repo-run-&lt;id&gt; worktrees · boxes</text>
   <text x="780" y="304" class="s">.board/: check.sh, runs, sessions</text>
   <text x="780" y="322" class="s">.scratch/&lt;feature&gt;/issues/*.md (tickets)</text>
   <text x="780" y="339" class="l">state and sessions are not committed</text>
@@ -100,7 +100,8 @@
   <path d="M475,405 L495,405" class="ln"/>
   <path d="M680,270 L760,295" class="ln"/>
   <text x="706" y="304" class="l">worktrees,</text>
-  <text x="706" y="318" class="l">merge</text>
+  <text x="706" y="318" class="l">boxes,</text>
+  <text x="706" y="332" class="l">merge</text>
   <path d="M680,240 L760,165" class="ln"/>
   <text x="726" y="215" class="l">loads</text>
   <path d="M680,420 L760,430" class="ln"/>
@@ -112,6 +113,6 @@
   <text x="30" y="530" class="t">How it fits together</text>
   <text x="30" y="552" class="s">The TUI and the control socket both act on one RunManager, so a key on the board and a tool call in pi do the same thing.</text>
   <text x="30" y="571" class="s">The runner executes a workflow graph against the Executors interface; the RunManager passes real ones (pi, shell, git) or the demo's.</text>
-  <text x="30" y="590" class="s">Every run gets its own git worktree and branch; merging, the update with the base and the delivery as PR/MR happen there.</text>
+  <text x="30" y="590" class="s">Every run gets its own branch in a git worktree or box; the update with the base happens there, and delivery as PR/MR too, but only without a box.</text>
   <text x="30" y="609" class="s">Tickets and workflows are files in the repo; runs see only what is committed.</text>
 </svg>

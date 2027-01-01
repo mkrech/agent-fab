@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { RunManager } from "../src/board/manager.ts";
@@ -13,20 +13,12 @@ import type { Executors, RunState } from "../src/engine/types.ts";
 import { commitAll } from "../src/exec/git.ts";
 import { runShell } from "../src/exec/local.ts";
 import { CURRENT, VERSION, formatVersion, type VersionInfo } from "../src/version.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git as gitAt, makeRepo, tempDir, waitFor } from "./helpers.ts";
 
-const roots: string[] = [];
 const daemons: Daemon[] = [];
 after(async () => {
   for (const d of daemons) await d.stop("test end");
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
-
-function tempDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(join(SHORT_TMP, prefix)));
-  roots.push(d);
-  return d;
-}
 
 const GATE_WORKFLOW = `digraph Gate {
   graph [goal="{{ inputs.task }}"]
@@ -56,14 +48,6 @@ const executors = (): Executors => ({
     return { exitCode: 0, output: "", timedOut: false };
   },
 });
-
-async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > ms) throw new Error("Timeout");
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
 
 /**
  * A daemon for a repo with the gate workflow, on a socket of its own: by default no git and the
@@ -365,19 +349,13 @@ const gitExecutors = (run: RunState): Executors => ({
 
 /** A daemon for a git repo with the mini workflow, its own update and delivery */
 async function gitDaemon() {
-  const repo = join(tempDir("agent-fab-git-"), "app");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
-  const lib = join(repo, ".board", "workflows", "lib");
-  mkdirSync(lib, { recursive: true });
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "t@example.com");
-  git("config", "user.name", "t");
-  writeFileSync(join(repo, "README.md"), "# app\n");
-  writeFileSync(join(repo, ".board", "workflows", "mini.dot"), MINI_WORKFLOW);
-  writeFileSync(join(lib, "update.dot"), UPDATE_WORKFLOW);
-  writeFileSync(join(lib, "deliver-pr.dot"), DELIVER_WORKFLOW);
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
+  const repo = makeRepo({
+    "README.md": "# app\n",
+    ".board/workflows/mini.dot": MINI_WORKFLOW,
+    ".board/workflows/lib/update.dot": UPDATE_WORKFLOW,
+    ".board/workflows/lib/deliver-pr.dot": DELIVER_WORKFLOW,
+  });
+  const git = (...args: string[]) => gitAt(repo, ...args);
   const manager = new RunManager({ repo, executors: gitExecutors });
   const d = await startDaemon({ repo, manager, socket: socketPath(repo, tempDir("agent-fab-sock-")), idleMs: 0, log: () => {} });
   daemons.push(d);
@@ -480,11 +458,8 @@ describe("RemoteBoard with git", () => {
 
 describe("agent-fab serve, status and stop", () => {
   it("serves a git repo until agent-fab stop", { timeout: 30_000 }, async () => {
-    const repo = tempDir("agent-fab-serve-");
+    const repo = makeRepo({});
     const sockets = tempDir("agent-fab-sock-");
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
-    git("init", "-q", "-b", "main");
-    git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
     const env = { ...process.env, AGENT_FAB_SOCKET_DIR: sockets, AGENT_FAB_IDLE_MINUTES: "0" };
     const bin = join(import.meta.dirname, "..", "bin", "agent-fab.ts");
     const child = spawn(process.execPath, [bin, "serve", repo, "--pi", "false"], { env, stdio: ["ignore", "ignore", "pipe"] });

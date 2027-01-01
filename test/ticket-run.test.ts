@@ -1,12 +1,9 @@
 // Starting a run for a backlog ticket: implement-ticket, the resolve script, the dialog, the rules.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, describe, it } from "node:test";
-import { stripTerminalSequences } from "../src/tui/terminal-text.ts";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
 import { loadTickets, runForTicket, TICKET_WORKFLOW, ticketStartBlocker, type Ticket } from "../src/board/backlog.ts";
 import { BUNDLED_WORKFLOWS, RunManager } from "../src/board/manager.ts";
 import type { Executors, RunState } from "../src/engine/types.ts";
@@ -17,30 +14,7 @@ import { StartTicketDialog } from "../src/tui/dialogs.ts";
 import { loadWorkflowFile } from "../src/workflow/load.ts";
 import { str } from "../src/workflow/model.ts";
 import { render, shellQuote } from "../src/workflow/template.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-const strip = (lines: readonly string[]) => lines.map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-
-function tempRepo(files: Record<string, string>): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-ticket-")));
-  roots.push(root);
-  const repo = join(root, "app");
-  mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "t@t");
-  git(repo, "config", "user.name", "t");
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(repo, path)), { recursive: true });
-    writeFileSync(join(repo, path), text);
-  }
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "init");
-  return repo;
-}
+import { git, makeRepo, strip, tempDir, waitFor } from "./helpers.ts";
 
 const TICKET = "# 01: Add\n\n**What to build:** add\n\n**Blocked by:** None (can start immediately)\n\n**Status:** ready-for-agent\n\n- [ ] 2 + 3 is 5\n";
 
@@ -51,11 +25,7 @@ async function resolveScript(cwd: string, ticket: string) {
 }
 
 describe("scripts/ticket/resolve.sh", () => {
-  const dir = () => {
-    const d = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-resolve-")));
-    roots.push(d);
-    return d;
-  };
+  const dir = () => tempDir("agent-fab-resolve-");
 
   it("sets a bold Status line to resolved and changes nothing else", async () => {
     const d = dir();
@@ -96,7 +66,7 @@ describe("implement-ticket workflow", () => {
     assert.deepEqual(diagnostics, []);
     assert.equal(workflow!.name, TICKET_WORKFLOW);
     assert.match(str(workflow!.attrs, "goal") ?? "", /\{\{ inputs\.ticket \}\}/);
-    const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
+    const manager = new RunManager({ repo: makeRepo({ "README.md": "x" }) });
     const info = manager.listWorkflows().find((w) => w.name === TICKET_WORKFLOW)!;
     assert.deepEqual(info.inputs.sort(), ["ticket"]);
   });
@@ -149,7 +119,7 @@ describe("starting a ticket", () => {
   });
 
   it("prefills the start dialog with implement-ticket, the title as task and the ticket path", () => {
-    const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
+    const manager = new RunManager({ repo: makeRepo({ "README.md": "x" }) });
     let submitted: { workflowPath: string; title: string; inputs: Record<string, string> } | undefined;
     const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), (req) => (submitted = req), () => {}, {
       workflow: TICKET_WORKFLOW,
@@ -166,7 +136,7 @@ describe("starting a ticket", () => {
   });
 
   it("keeps the ticket when another workflow is chosen, and fills its fields of the same name", () => {
-    const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
+    const manager = new RunManager({ repo: makeRepo({ "README.md": "x" }) });
     let submitted: { workflowPath: string; inputs: Record<string, string> } | undefined;
     const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), (req) => (submitted = req), () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
     // to the workflow field, then to another one
@@ -181,7 +151,7 @@ describe("starting a ticket", () => {
 
 describe("starting a ticket twice", () => {
   it("createRun refuses a second run for a ticket while the first one is still being started", async () => {
-    const repo = tempRepo({ ".scratch/calc/issues/01-add.md": TICKET });
+    const repo = makeRepo({ ".scratch/calc/issues/01-add.md": TICKET });
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));
     let failing = true;
@@ -209,7 +179,7 @@ describe("starting a ticket twice", () => {
   });
 
   it("the start dialog ignores a second ⏎ while the run is being started, and accepts input again after a failure", () => {
-    const manager = new RunManager({ repo: tempRepo({ "README.md": "x" }) });
+    const manager = new RunManager({ repo: makeRepo({ "README.md": "x" }) });
     let submits = 0;
     const dialog = new StartTicketDialog(manager.listWorkflows().filter(isTicketWorkflow), () => submits++, () => {}, { workflow: TICKET_WORKFLOW, inputs: { task: "01: Add", ticket: "t.md" } });
     dialog.handleInput("\r");
@@ -217,7 +187,7 @@ describe("starting a ticket twice", () => {
     dialog.handleInput("\x13");
     assert.equal(submits, 1);
     assert.equal(dialog.isStarting, true);
-    assert.match(strip(dialog.render(120)), /Starting … \(creating the worktree\)/);
+    assert.match(strip(dialog.render(120)), /Starting … \(creating the worktree or box\)/);
     dialog.setError("Model not reachable, run not started. kiro/x: 403 Forbidden");
     assert.equal(dialog.isStarting, false);
     assert.match(strip(dialog.render(120)), /403 Forbidden/);
@@ -228,7 +198,7 @@ describe("starting a ticket twice", () => {
 
 describe("a ticket run end to end (real git, fake pi)", () => {
   it("implements, checks, reviews, resolves the ticket in its branch, and the merge frees the next ticket", async () => {
-    const repo = tempRepo({
+    const repo = makeRepo({
       ".board/check.sh": "test -f add.txt\n",
       ".scratch/calc/issues/01-add.md": TICKET,
       ".scratch/calc/issues/02-mul.md": "# 02: Mul\n\n**Blocked by:** 01\n\n**Status:** ready-for-agent\n",
@@ -264,11 +234,7 @@ describe("a ticket run end to end (real git, fake pi)", () => {
     const state = await manager.createRun(info.path, "01: Add", { task: "01: Add", ticket: first.path });
     assert.equal(runForTicket(first, manager.list())?.id, state.id, "its line shows the run");
 
-    const start = Date.now();
-    while (manager.get(state.id)!.state.status === "running") {
-      if (Date.now() - start > 20_000) throw new Error("timeout");
-      await new Promise((r) => setTimeout(r, 20));
-    }
+    await waitFor(() => manager.get(state.id)!.state.status !== "running");
     const done = manager.get(state.id)!.state;
     assert.equal(done.status, "succeeded", done.error);
     assert.deepEqual(done.history.map((s) => s.nodeId), ["start", "implement", "checks", "review", "resolve", "exit"]);

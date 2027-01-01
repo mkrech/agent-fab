@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { type LlmSessionOptions, ModelError } from "../src/engine/types.ts";
 import { PiRpcProcess, PiSession, checkModel } from "../src/exec/pi-rpc.ts";
+import type { Sandbox } from "../src/exec/sandbox.ts";
+import { createTestBox } from "./box.ts";
+import { makeRepo, tempDir, waitFor } from "./helpers.ts";
 
 // A fake `pi --mode rpc`: answers commands as JSON lines. FAKE_PI_MODE decides how it answers a
 // prompt, FAKE_PI_SLEEP starts a `sleep` child like a dev server started by pi's bash tool.
@@ -57,6 +59,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], { stdio: ["ignore", "inherit", "inherit"] });
         process.exit(5);
       }
+      if (mode === "exit-reason") {
+        ok({});
+        return void process.stderr.write("Sandbox: too much was sent\\n", () => process.exit(1));
+      }
       if (mode === "wait") {
         waiting = true;
         lastText = "";
@@ -87,7 +93,7 @@ let dir: string;
 let fakePi: string;
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), "agent-fab-rpc-"));
+  dir = tempDir("agent-fab-rpc-");
   fakePi = join(dir, "fake-pi.mjs");
   writeFileSync(fakePi, FAKE_PI);
   chmodSync(fakePi, 0o755);
@@ -114,15 +120,6 @@ function alive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
-}
-
-async function waitFor(check: () => boolean, ms = 3000): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (check()) return true;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  return check();
 }
 
 const T = { timeout: 15_000 };
@@ -244,6 +241,37 @@ describe("PiSession model", () => {
     assert.equal(silent.model, undefined, "pi without a model in get_state tells nothing");
     await silent.close();
   });
+
+  it("looks for the session to resume in the box, whose files the host does not see", T, async () => {
+    const box = await createTestBox().open({ id: "resume", repo: makeRepo({ "a.txt": "a\n" }), branch: "main", base: "main", prepareHome: () => {}, limits: { memory: 0, cpus: 1 } });
+    // the box has the file under a name the host does not know
+    const asked: string[] = [];
+    const sandbox: Sandbox = {
+      ...box,
+      spawn(command, args, options) {
+        if (command !== "test") return box.spawn(command, args, options);
+        asked.push(args.at(-1)!);
+        return box.spawn("test", ["-n", args.at(-1) === "/sandbox/there.jsonl" ? "yes" : ""], options);
+      },
+    };
+    const open = (resume: string) => PiSession.open({ ...sessionOptions({ FAKE_PI_SESSION_FILE: resume }), resume }, dir, fakePi, [], sandbox);
+    const there = await open("/sandbox/there.jsonl");
+    assert.equal(there.resumed, true);
+    await there.close();
+    const onHostOnly = join(dir, "host-only.jsonl");
+    writeFileSync(onHostOnly, "{}\n");
+    const gone = await open(onHostOnly);
+    assert.equal(gone.resumed, false, "a file of the host does not count");
+    await gone.close();
+    assert.deepEqual(asked, ["/sandbox/there.jsonl", onHostOnly]);
+    await box.stopAll?.();
+  });
+
+  it("says why pi, or the sandbox around it, ended during a stage", T, async () => {
+    const session = await PiSession.open(sessionOptions({ FAKE_PI_MODE: "exit-reason" }), dir, fakePi);
+    await assert.rejects(session.prompt("go"), /pi exited during the stage: Sandbox: too much was sent/);
+    await session.close();
+  });
 });
 
 describe("PiRpcProcess", () => {
@@ -254,11 +282,11 @@ describe("PiRpcProcess", () => {
     let childPid: number | undefined;
     try {
       await proc.start();
-      assert.ok(await waitFor(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8")) > 0), "fake pi did not start its child");
+      await waitFor(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8")) > 0, "fake pi did not start its child", 3000);
       childPid = Number(readFileSync(pidFile, "utf8"));
       assert.equal(alive(childPid), true, "the child of pi is running");
       await proc.stop();
-      assert.ok(await waitFor(() => !alive(childPid!)), "child of pi still running after stop()");
+      await waitFor(() => !alive(childPid!), "child of pi still running after stop()", 3000);
       childPid = undefined;
     } finally {
       await proc.stop().catch(() => {});

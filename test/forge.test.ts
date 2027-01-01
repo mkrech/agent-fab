@@ -1,11 +1,9 @@
 // Forge scripts (examples/workflows/scripts/forge): push, PR/MR and CI with fake gh/glab, real git.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { BUNDLED_WORKFLOWS } from "../src/board/manager.ts";
 import { runShell } from "../src/exec/local.ts";
 import { extractDirective } from "../src/workflow/routing.ts";
@@ -15,14 +13,7 @@ import { selectNext } from "../src/workflow/select.ts";
 import { renderDetail } from "../src/tui/detail-view.ts";
 import { runKeys } from "../src/tui/list-view.ts";
 import { statusLine } from "../src/tui/run-status.ts";
-
-const roots: string[] = [];
-after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
-});
-
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", ...args], { cwd, encoding: "utf8" });
+import { git, makeRepo, strip as plain, tempDir } from "./helpers.ts";
 
 /** Fake gh and glab: log their arguments, answer from FAKE_* variables */
 const FAKE = `#!/bin/sh
@@ -78,17 +69,11 @@ esac
 
 /** Repo with origin (path contains the forge name), main pushed and a run branch with a plan */
 function setup(forge = "github") {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-forge-")));
-  roots.push(root);
+  const root = tempDir("agent-fab-forge-");
   const origin = join(root, forge, "origin.git");
   mkdirSync(origin, { recursive: true });
-  git(origin, "init", "--bare", "-q");
-  const repo = join(root, "repo");
-  mkdirSync(repo);
-  git(repo, "init", "-q");
-  writeFileSync(join(repo, "a.txt"), "a\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-q", "-m", "init");
+  git(origin, "init", "--bare", "-q", "-b", "main");
+  const repo = makeRepo({ "a.txt": "a\n" });
   git(repo, "remote", "add", "origin", origin);
   git(repo, "push", "-q", "origin", "main");
   git(repo, "switch", "-q", "-c", "run/r1");
@@ -374,7 +359,6 @@ describe("forge: line of a run delivered as PR/MR", () => {
       branch: "run/p1", baseBranch: "main", inputs: {},
     });
     state.status = "succeeded";
-    const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
     assert.ok(runKeys(state).includes("m merge"));
     state.context.pr_url = "https://github.com/o/r/pull/7";
     assert.equal(plain(statusLine(state, Date.now())), "✓ PR github.com/o/r/pull/7");

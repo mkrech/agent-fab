@@ -76,7 +76,7 @@ export function runShell(options: CommandOptions): Promise<CommandResult> {
 export interface LocalExecutorOptions {
   /** Run the agent and prompt nodes; the first is the default (a node picks another with agent=) */
   backends: readonly AgentBackend[];
-  /** The run's sandbox, opened once; default: the none provider at the command's or session's cwd */
+  /** The run's sandbox, asked for by every stage, so the caller shares one; default: the none provider at the command's or session's cwd */
   sandbox?: () => Promise<Sandbox> | Sandbox;
   /**
    * Where the run's git runs: default the worktree path on the host (none). A sandboxed run gives
@@ -97,24 +97,13 @@ export function pickBackend(backends: readonly AgentBackend[], agent: string | u
 
 export function createLocalExecutors(options: LocalExecutorOptions): Executors {
   const { backends } = options;
-  let sandboxPromise: Promise<Sandbox> | undefined;
-  const sandboxFor = (run: { id: string; worktree: string }): Promise<Sandbox> => {
-    if (!options.sandbox) return noneProvider.open(run);
-    if (!sandboxPromise) {
-      const pending = Promise.resolve().then(() => options.sandbox!());
-      sandboxPromise = pending;
-      // if opening failed, the next stage tries again instead of reusing the rejected promise
-      void pending.catch(() => {
-        if (sandboxPromise === pending) sandboxPromise = undefined;
-      });
-    }
-    return sandboxPromise;
-  };
+  const sandboxFor = async (run: { id: string; worktree: string }): Promise<Sandbox> => (options.sandbox ? options.sandbox() : noneProvider.open(run));
   return {
     ...(backends[0] ? { defaultAgent: backends[0].id } : {}),
-    openSession: async (sessionOptions: LlmSessionOptions) => {
-      const backend = pickBackend(backends, sessionOptions.agent);
-      const sandbox = await sandboxFor({ id: sessionOptions.runId, worktree: sessionOptions.cwd });
+    openSession: async (asked: LlmSessionOptions) => {
+      const backend = pickBackend(backends, asked.agent);
+      const sandbox = await sandboxFor({ id: asked.runId, worktree: asked.cwd });
+      const sessionOptions = { ...asked, cwd: sandbox.cwd };
       const open = backend.openSession as (options: LlmSessionOptions, sandbox?: Sandbox) => Promise<LlmSession>;
       return open.call(backend, sessionOptions, sandbox);
     },

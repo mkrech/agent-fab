@@ -1,4 +1,4 @@
-// Where tests make the directories that hold a control socket. A Unix socket's path may have at most
+// Where tests make their temporary folders, since some hold a control socket. A Unix socket's path may have at most
 // 103 bytes on macOS. There tmpdir() is often too long (about 55 after realpath), unless a sandbox
 // sets TMPDIR to its short private temporary directory: use tmpdir() when a test's folder and its
 // socket fit, otherwise /tmp on macOS.

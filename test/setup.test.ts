@@ -1,17 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { type Prompter, setupRepo } from "../src/board/setup.ts";
+import { git, tempDir, withEnv } from "./helpers.ts";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-fab-setup-")));
-after(() => rmSync(root, { recursive: true, force: true }));
+const root = tempDir("agent-fab-setup-");
 const BIN = resolve(import.meta.dirname, "../bin/agent-fab.ts");
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-const author = ["-c", "user.name=t", "-c", "user.email=t@t"];
 
 /** Answers in order; records the questions */
 function scripted(...answers: Array<boolean | string>): Prompter & { asked: string[] } {
@@ -37,19 +33,13 @@ async function setup(dir: string, options: { yes?: boolean; prompt?: Prompter; i
 /** Run `fn` with a PATH that has git and sh but no ruff, or a fake one that reports `findings` or fails */
 async function withRuff<T>(findings: number | "broken" | undefined, fn: () => Promise<T>): Promise<T> {
   const bin = mkdtempSync(join(root, "bin-"));
-  const gitDir = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+  const gitDir = git(root, "--exec-path");
   if (findings !== undefined) {
     const body = findings === "broken" ? "printf 'ruff failed\\n  Cause: bad config\\n' >&2; exit 2" : `echo '${JSON.stringify(Array(findings).fill({}))}'`;
     writeFileSync(join(bin, "ruff"), `#!/bin/sh\n${body}\n`);
     chmodSync(join(bin, "ruff"), 0o755);
   }
-  const before = process.env.PATH;
-  process.env.PATH = [bin, gitDir, "/usr/bin", "/bin"].join(":");
-  try {
-    return await fn();
-  } finally {
-    process.env.PATH = before;
-  }
+  return withEnv({ PATH: [bin, gitDir, "/usr/bin", "/bin"].join(":") }, fn);
 }
 
 describe("agent-fab init (guided setup)", () => {
@@ -78,7 +68,7 @@ describe("agent-fab init (guided setup)", () => {
     git(dir, "init", "-q", "-b", "main");
     writeFileSync(join(dir, "a.txt"), "hi\n");
     git(dir, "add", "-A");
-    git(dir, ...author, "commit", "-qm", "first");
+    git(dir, "commit", "-qm", "first");
     writeFileSync(join(dir, "a.txt"), "changed\n");
     writeFileSync(join(dir, "b.txt"), "new\n");
     git(dir, "add", "b.txt");
@@ -104,7 +94,7 @@ describe("agent-fab init (guided setup)", () => {
     const dir = join(root, "no-commit");
     mkdirSync(dir);
     git(dir, "init", "-q", "-b", "main");
-    git(dir, ...author, "commit", "-q", "--allow-empty", "-m", "first");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "first");
     const r = await setup(dir, { prompt: scripted("pi", false) });
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /not committed/);

@@ -99,7 +99,7 @@ export interface Autopilot {
 
 export interface Board {
   readonly repo: string;
-  /** Sandbox provider new runs of this board use, e.g. "none" or "srt"; a daemon keeps the one it started with */
+  /** Sandbox provider new runs of this board use, e.g. "none"; a daemon keeps the one it started with */
   readonly sandbox?: string;
   /** Hosts from .board/config.json sandboxHosts every process of a run may reach */
   readonly sandboxHosts?: readonly string[];

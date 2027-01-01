@@ -1,15 +1,14 @@
 // Which workflow a ticket's Workflow: line names (src/board/ticket-workflow.ts).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { listWorkflowsOf } from "../src/board/manager.ts";
 import { workflowFileName, workflowOf, workflowProblem } from "../src/board/ticket-workflow.ts";
+import { tempDir } from "./helpers.ts";
 
-const root = mkdtempSync(join(tmpdir(), "agent-fab-names-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+const root = tempDir("agent-fab-names-");
 
 const graph = (name: string, prompt: string) => `digraph ${name} { start [shape=Mdiamond] exit [shape=Msquare] a [prompt="${prompt}"] start -> a -> exit }`;
 const TICKET = "{{ inputs.ticket }}";

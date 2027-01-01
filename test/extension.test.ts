@@ -1,8 +1,7 @@
 // The pi extension against real control servers, loaded with a stand-in for pi's ExtensionAPI.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import extension from "../extension/agent-fab.ts";
@@ -11,13 +10,13 @@ import { BoardClient } from "../src/control/client.ts";
 import { socketPath } from "../src/control/protocol.ts";
 import { boardRunning } from "../src/control/start.ts";
 import { type ControlServer, startControlServer } from "../src/control/server.ts";
-import { SHORT_TMP } from "./short-tmp.ts";
+import { git, tempDir } from "./helpers.ts";
 
 interface Tool {
   execute(id: string, params: Record<string, unknown>, signal?: unknown, onUpdate?: unknown, ctx?: unknown): Promise<{ content: { type: string; text: string }[] }>;
 }
 
-const root = realpathSync(mkdtempSync(join(SHORT_TMP, "agent-fab-ext-")));
+const root = tempDir("agent-fab-ext-");
 const sockets = join(root, "sockets");
 const servers: ControlServer[] = [];
 const tools: Record<string, Tool> = {};
@@ -80,7 +79,6 @@ after(async () => {
   for (const s of servers) await s.close();
   if (savedSocketDir === undefined) delete process.env.AGENT_FAB_SOCKET_DIR;
   else process.env.AGENT_FAB_SOCKET_DIR = savedSocketDir;
-  rmSync(root, { recursive: true, force: true });
 });
 
 const text = async (tool: string, params: Record<string, unknown>) => (await tools[tool]!.execute("t", params)).content[0]!.text;
@@ -182,7 +180,7 @@ describe("pi extension starts the daemon of pi's repo", () => {
   const gitRepo = (name: string, board: boolean) => {
     const repo = join(root, name);
     mkdirSync(join(repo, "src"), { recursive: true });
-    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+    git(repo, "init", "-q", "-b", "main");
     if (board) mkdirSync(join(repo, ".board"));
     return repo;
   };

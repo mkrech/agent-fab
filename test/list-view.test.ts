@@ -12,6 +12,7 @@ import { BoardApp } from "../src/tui/app.ts";
 import { SELECTED_BG, STRIPE_BG, withBg } from "../src/tui/draw.ts";
 import { BANNER, buildRows, type ListInput, type ListRow, lastEvent, listHeader, listKeys, nextWanting, renderList, rowDetail, rowWindow, zebraStripes } from "../src/tui/list-view.ts";
 import { CURRENT, formatVersion } from "../src/version.ts";
+import { strip as plain, waitFor } from "./helpers.ts";
 
 function ticket(feature: string, number: string, title: string, over: Partial<Ticket> = {}): Ticket {
   return {
@@ -76,7 +77,6 @@ function pass(over: Partial<AutoPass> = {}): AutoPass {
 const input = (over: Partial<ListInput>): ListInput => ({ tickets: [], runs: [], passes: [], allDone: false, filter: "", folds: new Map(), ...over });
 const ids = (rows: readonly ListRow[]) =>
   rows.map((r) => (r.kind === "ticket" ? `${r.id}${r.run ? ` #${r.run.id}` : ""}${r.held ? " held" : ""}${r.plan ? ` ${r.plan}` : ""}` : r.id));
-const plain = (lines: string[]) => lines.map((l) => stripTerminalSequences(l).trimEnd()).join("\n");
 
 describe("buildRows", () => {
   const aoc = [
@@ -593,7 +593,7 @@ describe("the list in the app", () => {
     assert.match(screen(), /▶▸ calc/);
     assert.doesNotMatch(screen(), /01 {2}Add/);
     app.handleInput("s");
-    for (let i = 0; i < 50 && !calls.includes("preview calc"); i++) await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => calls.includes("preview calc"), 5_000);
     assert.deepEqual(calls, ["preview calc"]);
   });
 
@@ -625,7 +625,7 @@ describe("the list in the app", () => {
     app.handleInput(" ");
     assert.match(screen(), /▶ ○ +01 {2}Add/, "unchecked: no box, nothing checked in calc");
     app.handleInput("s");
-    for (let i = 0; i < 50 && calls.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => calls.length > 0, 5_000);
     assert.deepEqual(calls, ["preview aoc aoc/14"]);
     app.handleInput("\x1b");
     app.handleInput("\x1b");
@@ -655,7 +655,7 @@ describe("the list in the app", () => {
     app.handleInput("d");
     assert.match(screen(), /Run r13 \(run r13, cancelled\) goes too/);
     app.handleInput("y");
-    for (let i = 0; i < 50 && calls.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => calls.length >= 2, 5_000);
     assert.deepEqual(calls, ["discard r13", "discard p1"]);
     assert.doesNotMatch(screen(), /autopilot p1/);
   });
